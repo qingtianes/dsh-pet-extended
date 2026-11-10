@@ -79,3 +79,53 @@
 | "本机只有一个 DSH 实例，3080 不是 DSH（是 svchost）" | **错。** 本机有**两个**在用实例：桌面端 + :3080 web 端 CLI。3080 是 svchost **portproxy** 转发到 DSH，它**就是** DSH |
 | "本机那个 QQBot（1906177419）跟小鱼无关" | 对，但**要补一句**：它是 PC 端实例的通道，PC 端人格是**鲸鱼娘（她的姐姐）**，不是小鱼 |
 | "新版桌宠连的是沙盒、没有目标" | 目标一直是明确的：**桌宠在 PC、桥在 NAS DSH、绑小鱼会话**。我把沙盒当成了目标 |
+| "本机验证是接错了桥" | **错。** 第一阶段就该在**本机桌面端**做桥插件设计与验证，验证通过才接 NAS。错的是我辩论时把阶段搞混 |
+
+---
+
+## 六、三端同步的真相（2026-11-11 05:50 只读观察所得）
+
+### 旧桌宠的做法（不是同步的关键）
+
+`server/chat.js`：`POST {bridgeUrl}` → **立刻**返回 `{ok:true, sessionId}`，
+回复**不通过 HTTP 回来**，而是由桥把回复写进 `pets.<id>.say` 叶子变成气泡。
+所以桌宠这一端靠"推送"，不靠等响应。
+
+### 真正的开关在 QQBot（关键发现）
+
+`@tencent-connect/dsh-qqbot@0.5.5` 的出站逻辑：
+
+```js
+// lib/transport/outbound.js
+行44-45:  const record = this.manager.findBySessionId(session.header.id)
+          if (record === undefined) return      // ← 没有 QQ 记录就什么都不发
+行96-97:  const record = this.manager.findBySessionId(agentId)
+          if (record === undefined) return
+行213:    await this.bot.sendMarkdown(record.replyTarget, chunk)
+```
+
+- `record` = 「这个会话对应的 QQ 回信目标」，在 **QQ 入站消息**时建立
+  （`lib/commands/session.js:28` 写 `replyTarget: { scope, targetId, msgId }`）
+- record 在，则该会话**每一条** assistant 回复都会发到 QQ —— 包括桥注入的轮次
+- record 是**内存态**（没找到落盘的状态文件）→ **DSH 一重启就没了**
+
+### 由此解释今天所有现象
+
+| 现象 | 原因 |
+|---|---|
+| 主人"启动前先用 QQ 问在不在"，之后三端就同步 | 那一句建立了 record |
+| DSH 重启（端口换过多次）后，桌宠发起的轮次 QQ 收不到 | record 丢了，QQBot 直接 return |
+| 旧桌宠在 NAS 上一直三端同步 | 小鱼天天在 QQ 上聊，record 一直在 |
+| 在 DSH 界面打字时 QQ 能收到 | record 在，且是同一会话 |
+
+### 第一阶段的实操结论（验证三端同步的正确顺序）
+
+```
+① 先在 QQ 里给这个 bot 发一句话   ← 建立 record
+② 再从桌宠发
+③ 这时 QQ / DSH / 桌宠 三端才会拿到同一条回复
+```
+
+**这不是 bug，是 QQBot 的设计。** 我们桥的 `expectReply` 只影响"气泡兜底要不要推"，
+**不影响 QQ 出站** —— QQ 出站由 QQBot 自己订阅 `session/event` 完成，与桥无关。
+
