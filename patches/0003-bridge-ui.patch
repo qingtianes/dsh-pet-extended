@@ -783,10 +783,10 @@ index 8e00556..89de85b 100644
 +</body></html>`;
 diff --git a/src/standalone/settings-page/script/bridge.ts b/src/standalone/settings-page/script/bridge.ts
 new file mode 100644
-index 0000000..6140989
+index 0000000..af4a329
 --- /dev/null
 +++ b/src/standalone/settings-page/script/bridge.ts
-@@ -0,0 +1,291 @@
+@@ -0,0 +1,340 @@
 +/**
 + * 设置页「连接 DSH」卡片的前端脚本。
 + *
@@ -1013,30 +1013,79 @@ index 0000000..6140989
 +      ));
 +    }
 +
-+    setDot('warn');
-+    api('GET')
-+      .then(function (state) {
-+        render(state);
-+        if (state && (state.mode === 'own' || state.mode === 'bridge')) { dialogMode = state.mode; paintDialogMode(); }
-+        if (state && state.connected && state.url) {
-+          try {
-+            var u = new URL(state.url);
-+            if (u.hostname === '127.0.0.1' || u.hostname === 'localhost') {
-+              setWhere('local');
-+            } else {
-+              setWhere('remote');
-+              hostEl.value = u.hostname;
-+            }
-+            if (u.port) portEl.value = u.port;
-+          } catch (e) { /* 地址不合法就不回填 */ }
-+        } else {
++    /**
++     * 复查连接状态。
++     *
++     * 为什么要能重复调用：以前只在打开设置页时查一次，之后不再查 ——
++     * DSH 重启换了端口，页面还停在旧的「已连接 · 老地址」上，绿灯也一直亮着，
++     * 用户完全看不出来其实已经断了。现在：打开时查、窗口重新聚焦时查、每 30 秒查一次。
++     * 查询期间一律黄灯（自愈扫描可能要十几秒）。
++     */
++    var checking = false;
++
++    /** 用户正在这张卡里输入（端口/地址/配对码）—— 这时绝不能动他的输入框 */
++    function isEditingBridgeInputs() {
++      var a = document.activeElement;
++      if (!a) return false;
++      if (a === portEl || a === hostEl || a === codeEl) return true;
++      // 下拉菜单展开时也算"正在操作"
++      var cell = a.closest ? a.closest('#bridge-card') : null;
++      return cell !== null && cell !== undefined;
++    }
++
++    /** 只在这两个条件下才自动复查，别在别人看不见的时候瞎忙 */
++    function shouldAutoRefresh() {
++      if (document.hidden) return false;
++      var panel = document.getElementById('panel-config');
++      if (panel && panel.hidden) return false;       // 在「对话」页就完全不查
++      if (document.querySelector('.selectMenu')) return false; // 有下拉展开着
++      if (isEditingBridgeInputs()) return false;     // 有人正在填东西
++      return true;
++    }
++
++    function refreshBridgeStatus(force) {
++      if (checking) return;
++      if (force !== true && !shouldAutoRefresh()) return;
++      checking = true;
++      setDot('warn');
++      api('GET')
++        .then(function (state) {
++          render(state);
++          if (state && (state.mode === 'own' || state.mode === 'bridge')) { dialogMode = state.mode; paintDialogMode(); }
++          if (state && state.connected && state.url) {
++            try {
++              var u = new URL(state.url);
++              if (u.hostname === '127.0.0.1' || u.hostname === 'localhost') {
++                setWhere('local');
++              } else {
++                setWhere('remote');
++                hostEl.value = u.hostname;
++              }
++              // 用户在填东西时绝不覆盖他的输入框（30 秒轮询会把手打的端口冲掉）
++              if (force === true || !isEditingBridgeInputs()) {
++                if (u.port) portEl.value = u.port;
++              }
++            } catch (e) { /* 地址不合法就不回填 */ }
++          } else {
++            setWhere('local');
++          }
++        })
++        .catch(function (e) {
++          stateEl.textContent = '读取连接状态失败：' + (e && e.message ? e.message : '');
++          setDot('bad');
 +          setWhere('local');
-+        }
-+      })
-+      .catch(function (e) {
-+        stateEl.textContent = '读取连接状态失败：' + (e && e.message ? e.message : '');
-+        setWhere('local');
-+      });
++        })
++        .then(function () { checking = false; });
++    }
++
++    refreshBridgeStatus(true);
++    // 窗口重新聚焦 / 标签页切回来时复查（最便宜、最对症：用户回来就能看到真实状态）
++    window.addEventListener('focus', function () { refreshBridgeStatus(false); });
++    document.addEventListener('visibilitychange', function () {
++      if (!document.hidden) refreshBridgeStatus(false);
++    });
++    // 兜底定时复查（30 秒一次；查询本身有 checking 互斥，不会叠加）
++    setInterval(function () { refreshBridgeStatus(false); }, 30000);
 +
 +    hostEl.addEventListener('input', function () { syncCodeVisibility(); });
 +
