@@ -186,9 +186,6 @@ const PATCHES = [
       'src/standalone/server/provider-settings.ts',
       'src/standalone/server/voice-handler.ts',
       'src/standalone/server/speech-handler.ts',
-      'src/standalone/settings-page/script/provider-card.ts',
-      'src/standalone/settings-page/script/voice-tts.ts',
-      'src/standalone/settings-page/script/speech-stt.ts',
     ],
     header: `# Patch 0005 —— 设置页「语音朗读」「语音识别」：选完服务商就能用
 #
@@ -283,6 +280,35 @@ const PATCHES = [
 # 因为那些文件本来就承载对应功能；本补丁只加两个新文件。
 #
 # 应用：git apply 0001..0007（按序）&& npx tsdown
+`,
+  },
+  {
+    id: '0008',
+    file: '0008-settings-integration.patch',
+    files: [
+      'src/standalone/settings-page/script/provider-tables.ts',
+      'src/standalone/settings-page/script/globals.ts',
+    ],
+    header: `# Patch 0008 —— 把语音与对话开关并进上游原本的设置卡片
+#
+# 上游版本：dsh-pet 0.4.7
+#
+# 之前的做法是另开「语音朗读」「语音识别」两张独立卡片 —— 结构是错的：
+# 上游**本来就有**「语音」卡片（globals.ts 的 voiceCard），那才是补语音输出的地方。
+#
+# 现在改成：
+#   「语音」卡片   ← 在里面加「语音服务商」（内置 edge + 10 家）+ 该家字段
+#                   再在音色/音量/三个播报开关之后加「语音识别」（默认用本机 DSH 的识别）
+#   「全局开关」   ← 加「默认对话」：走 DSH 绑定会话 / 走桌宠自己的 LLM 模型
+#                   并标注：碎碎念、余额查询、任务通知依赖桌宠自己的模型配置
+#   「连接 DSH」   ← 只负责连桥，不再塞对话方式
+#   「模型连接」   ← 就是"桌宠自己的 AI"的配置（上游原样，不动）
+#
+# 新增文件 provider-tables.ts 是两张服务商表（id 与字段名必须与 host/voice/*
+# 里各适配器读的一致，放一处才不会两边漂）。globals.ts 是上游文件，这里加了
+# 服务商选择、字段渲染、配置读写三个助手。
+#
+# 应用：git apply 0001..0008（按序）&& npx tsdown
 `,
   },
 ]

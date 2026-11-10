@@ -1,0 +1,259 @@
+# Patch 0008 —— 把语音与对话开关并进上游原本的设置卡片
+#
+# 上游版本：dsh-pet 0.4.7
+#
+# 之前的做法是另开「语音朗读」「语音识别」两张独立卡片 —— 结构是错的：
+# 上游**本来就有**「语音」卡片（globals.ts 的 voiceCard），那才是补语音输出的地方。
+#
+# 现在改成：
+#   「语音」卡片   ← 在里面加「语音服务商」（内置 edge + 10 家）+ 该家字段
+#                   再在音色/音量/三个播报开关之后加「语音识别」（默认用本机 DSH 的识别）
+#   「全局开关」   ← 加「默认对话」：走 DSH 绑定会话 / 走桌宠自己的 LLM 模型
+#                   并标注：碎碎念、余额查询、任务通知依赖桌宠自己的模型配置
+#   「连接 DSH」   ← 只负责连桥，不再塞对话方式
+#   「模型连接」   ← 就是"桌宠自己的 AI"的配置（上游原样，不动）
+#
+# 新增文件 provider-tables.ts 是两张服务商表（id 与字段名必须与 host/voice/*
+# 里各适配器读的一致，放一处才不会两边漂）。globals.ts 是上游文件，这里加了
+# 服务商选择、字段渲染、配置读写三个助手。
+#
+# 应用：git apply 0001..0008（按序）&& npx tsdown
+
+diff --git a/src/standalone/settings-page/script/globals.ts b/src/standalone/settings-page/script/globals.ts
+index 0010bab..3678500 100644
+--- a/src/standalone/settings-page/script/globals.ts
++++ b/src/standalone/settings-page/script/globals.ts
+@@ -3,45 +3,158 @@
+  *
+  * 全部读写 state.globals（main 条目的全局字段），由 ./pets 的保存一并提交。
+  * 卡片按 builder 数组返回，渲染时机由 ./pets 决定——这里不自己找容器。
+  * @module dsh-pet/src/standalone/settings-page/script/globals
+  */
+ 
++import type { ProviderDef } from './provider-tables.ts'
++
+ /** 生成全局卡片片段。 */
+-export function globalsScript(): string {
++export function globalsScript(tts: ReadonlyArray<ProviderDef>, stt: ReadonlyArray<ProviderDef>): string {
+   return `
+ function globalCards() {
+   return [globalFlagsCard, voiceCard, fontCard, physicsCard, motionCard, modelCard, advancedCard];
+ }
+ 
+ function setGlobal(key, value) {
+   state.globals[key] = value;
+ }
+ 
++const TTS_TABLE = ${JSON.stringify(tts)};
++const STT_TABLE = ${JSON.stringify(stt)};
++
++/** 带令牌调本机接口（TOKEN 由 core.ts 在最外层声明）。 */
++function providerApi(endpoint, method, body) {
++  const init = { method: method, credentials: 'same-origin', cache: 'no-store', headers: {} };
++  init.headers['X-DSH-Pet-Token'] = TOKEN;
++  if (body) {
++    init.headers['Content-Type'] = 'application/json';
++    init.body = JSON.stringify(body);
++  }
++  return fetch(endpoint, init).then((r) => r.json().catch(() => null).then((d) => {
++    if (!r.ok) throw new Error((d && (d.message || d.error)) || ('HTTP ' + r.status));
++    return d;
++  }));
++}
++
++/** 按服务商渲染它的字段到指定容器；values 里已有的值优先（密钥是占位符）。 */
++function renderProviderFields(boxId, table, providerId, values) {
++  const box = document.getElementById(boxId);
++  if (!box) return;
++  box.innerHTML = '';
++  let def = null;
++  for (const item of table) { if (item.id === providerId) def = item; }
++  if (!def || !def.fields || def.fields.length === 0) return;
++  for (const f of def.fields) {
++    const key = f[0], label = f[1], dflt = f[2], secret = f[3] === 1;
++    const input = make('input', { type: secret ? 'password' : 'text', id: 'pv-' + boxId + '-' + key });
++    input.setAttribute('data-field', key);
++    const shown = values && typeof values[key] === 'string' ? values[key] : dflt;
++    if (typeof shown === 'string') input.value = shown;
++    if (secret) {
++      input.placeholder = values && values[key] ? '已保存（不动就沿用）' : '粘贴 API Key';
++      input.autocomplete = 'new-password';
++    }
++    box.appendChild(make('div', { class: 'field' }, [
++      make('label', { for: input.id, text: label }),
++      input,
++    ]));
++  }
++}
++
++/** 收集某个容器里用户填的字段。 */
++function collectProviderFields(boxId) {
++  const box = document.getElementById(boxId);
++  const out = {};
++  if (!box) return out;
++  for (const input of box.querySelectorAll('input[data-field]')) {
++    const k = input.getAttribute('data-field');
++    const v = String(input.value || '').trim();
++    if (v !== '') out[k] = v;
++  }
++  return out;
++}
++
++/** 读回云服务商的已存配置，填进下拉与字段。 */
++function loadProviderConfig() {
++  providerApi('/standalone-ai/voice', 'GET').then((d) => {
++    state.ttsProvider = (d && d.providerId) || '';
++    state.ttsFields = (d && d.fields) || {};
++    const sel = document.getElementById('g-tts-provider');
++    if (sel) sel.value = state.ttsProvider;
++    renderProviderFields('g-tts-fields', TTS_TABLE, state.ttsProvider, state.ttsFields);
++  }).catch(() => {});
++  providerApi('/standalone-ai/speech', 'GET').then((d) => {
++    state.sttProvider = (d && d.providerId) || 'dsh_local';
++    state.sttFields = (d && d.fields) || {};
++    const sel = document.getElementById('g-stt-provider');
++    if (sel) sel.value = state.sttProvider;
++    renderProviderFields('g-stt-fields', STT_TABLE, state.sttProvider, state.sttFields);
++  }).catch(() => {});
++  providerApi('/standalone-ai/bridge', 'GET').then((d) => {
++    state.dialogMode = (d && d.mode) || 'bridge';
++    const sel = document.getElementById('g-dialog-mode');
++    if (sel) sel.value = state.dialogMode;
++  }).catch(() => {});
++}
++
++/** 保存语音/识别的服务商选择（含当前字段）。 */
++function saveProvider(kind, providerId) {
++  const isTts = kind === 'voice';
++  const boxId = isTts ? 'g-tts-fields' : 'g-stt-fields';
++  const fields = collectProviderFields(boxId);
++  providerApi('/standalone-ai/' + kind, 'POST', { providerId: providerId, fields: fields })
++    .then((d) => {
++      if (!(d && d.ok)) return;
++      if (isTts) { state.ttsProvider = providerId; state.ttsFields = d.fields || {}; }
++      else { state.sttProvider = providerId; state.sttFields = d.fields || {}; }
++      renderProviderFields(boxId, isTts ? TTS_TABLE : STT_TABLE, providerId, (d && d.fields) || {});
++    })
++    .catch(() => {});
++}
++
+ function globalFlagsCard() {
+   const g = state.globals;
+   return card('全局开关', '对所有宠物生效；保存后立即写盘。', [
+     toggleRow('g-notify', '系统通知', '对话完成、生成失败、权限申请等事件弹出系统通知。', g.notificationsEnabled, (value) => setGlobal('notificationsEnabled', value)),
+     toggleRow('g-click', '点击音效', '点击宠物时播放内置音效。', g.clickSoundEnabled, (value) => setGlobal('clickSoundEnabled', value)),
+     toggleRow('g-whisper-image', '碎碎念配图', '碎碎念时允许模型挑一张表情包。', g.whisperImageEnabled, (value) => setGlobal('whisperImageEnabled', value)),
+     toggleRow('g-chat-image', '对话配图', '对话时把表情包清单交给模型按语境选图。', g.chatImageEnabled, (value) => setGlobal('chatImageEnabled', value)),
+     toggleRow('g-chat-anim', '对话动作联动', '对话时让模型挑一个动作当场表演。', g.chatAnimationEnabled, (value) => setGlobal('chatAnimationEnabled', value)),
+     toggleRow('g-confine', '锁定在当前屏幕', '抛掷与自主漫游只在当前所在的这块屏幕里活动。', g.confineToScreen, (value) => setGlobal('confineToScreen', value)),
+     toggleRow('g-tray', '系统托盘图标', '桌面模式常驻托盘；关掉后只能从任务栏找回。', g.trayEnabled, (value) => setGlobal('trayEnabled', value)),
++    // [PATCH] 默认对话：只切"对话走哪边"，不影响别的功能
++    selectField('g-dialog-mode', '默认对话', 'bridge', [
++      { value: 'bridge', label: '走 DSH 绑定会话（桌面上的她就是 QQ 里那个她）' },
++      { value: 'own', label: '走桌宠自己的 LLM 模型（原作者方案，全新角色）' },
++    ], (value) => {
++      providerApi('/standalone-ai/bridge', 'POST', { mode: value }).catch(() => {});
++      markDirty(false);
++    }),
++    make('p', { class: 'fieldHint', text: '这一项只切「对话」走哪边。碎碎念、余额查询、任务通知这几项依赖桌宠自己的模型配置 —— 要用它们，请把下面「模型连接」完整填好。' }),
++    (setTimeout(() => loadProviderConfig(), 0), null),
+   ]);
+ }
+ 
+ function voiceCard() {
+   const g = state.globals;
+   return card('语音', '四类语音各一个开关，互不从属；音色与音量共用。', [
+     toggleRow('g-voice', '手动播报', '右键菜单与斜杠命令触发的碎碎念、对话回复念出来。', g.voiceEnabled, (value) => setGlobal('voiceEnabled', value)),
++    // [PATCH] 语音服务商：内置 edge 以外的嗓子都在这里选；选了就把该家的字段列出来
++    selectField('g-tts-provider', '语音服务商', '', TTS_TABLE.map((p) => ({ value: p.id, label: p.name })), (value) => saveProvider('voice', value)),
++    make('div', { id: 'g-tts-fields' }),
++    make('p', { class: 'fieldHint', text: '选「内置 edge」不用填任何东西；想换成她真正的声音就选一家（克隆音色只有阿里云百炼那类服务提供）。改完要重启桌宠才生效。' }),
+     selectField('g-voice-name', '音色', g.voiceName, VOICES.map((voice) => ({ value: voice.id, label: voice.name + ' · ' + voice.tag })), (value) => setGlobal('voiceName', value)),
+     numberField('g-voice-volume', '音量（0–1）', g.voiceVolume, (value) => setGlobal('voiceVolume', clampNumber(value, 0, 1, 1)), { min: 0, max: 1, step: 0.05 }),
+     toggleRow('g-voice-whisper', '周期碎碎念也念出来', '定时生成的那句碎碎念念出来。', g.voiceWhisperEnabled, (value) => setGlobal('voiceWhisperEnabled', value)),
+     toggleRow('g-voice-todo', '待办提醒也念出来', '到点的待办提醒念出来。', g.voiceTodoEnabled, (value) => setGlobal('voiceTodoEnabled', value)),
+     toggleRow('g-voice-notify', '通知播报', '任务完成、出错、等你确认时念一句配置的工作状态文案；页面被藏起来也照样念。', g.voiceNotifyEnabled, (value) => setGlobal('voiceNotifyEnabled', value)),
++    // [PATCH] 语音识别（她"听见"你说话）—— 排在上面语音输出之后
++    selectField('g-stt-provider', '语音识别', 'dsh_local', STT_TABLE.map((p) => ({ value: p.id, label: p.name })), (value) => saveProvider('speech', value)),
++    make('div', { id: 'g-stt-fields' }),
++    make('p', { class: 'fieldHint', text: '默认用你本机 DSH 里已经开好的识别（不用另配 Key）。只有想换云端或离线方案时才选下面那些。' }),
+   ]);
+ }
+ 
+ function fontCard() {
+   const g = state.globals;
+   return card('外观与字体', '气泡、悬浮提示与对话窗共用的字体。', [
+diff --git a/src/standalone/settings-page/script/provider-tables.ts b/src/standalone/settings-page/script/provider-tables.ts
+new file mode 100644
+index 0000000..0e74e79
+--- /dev/null
++++ b/src/standalone/settings-page/script/provider-tables.ts
+@@ -0,0 +1,68 @@
++/**
++ * [PATCH 0009] 语音服务商表：TTS 与 STT 各一份，设置页与后端共用同一份定义。
++ *
++ * 为什么抽出来：服务商的选择与字段渲染要放进**上游原本的「语音」卡片**里
++ * （不是另开一张卡），所以那张卡的生成脚本需要这张表；
++ * 而表里的 id 与字段名又必须与 `host/voice/http-tts-impl.ts`、`http-stt-impl.ts`
++ * 里各适配器读的完全一致 —— 放一处才不会两边漂。
++ *
++ * @module dsh-pet/src/standalone/settings-page/script/provider-tables
++ */
++
++/** 一家服务商：字段是 [key, 标签, 默认值, 是否密钥?] */
++export interface ProviderDef {
++  readonly id: string
++  readonly name: string
++  readonly fields: ReadonlyArray<readonly [string, string, string, (1 | undefined)?]>
++}
++
++/** TTS 服务商（id 必须与 http-tts-impl.ts 的 IMPL 对齐） */
++export const TTS_PROVIDERS: ReadonlyArray<ProviderDef> = [
++  { id: '', name: '内置 edge（免费，不用填任何东西）', fields: [] },
++  { id: 'openai_tts', name: 'OpenAI TTS', fields: [
++    ['apiBase', '接口地址', 'https://api.openai.com/v1'], ['apiKey', 'API Key', '', 1],
++    ['model', '模型', 'tts-1'], ['voice', '音色', 'alloy'] ] },
++  { id: 'mimo_tts', name: '小米 MiMo TTS', fields: [
++    ['apiBase', '接口地址', 'https://api.xiaomimimo.com/v1'], ['apiKey', 'API Key', '', 1],
++    ['model', '模型', ''], ['voice', '音色', ''] ] },
++  { id: 'minimax_tts', name: 'MiniMax 海螺 TTS', fields: [
++    ['apiBase', '接口地址', 'https://api.minimax.chat/v1/t2a_v2'], ['apiKey', 'API Key', '', 1],
++    ['groupId', 'Group ID', ''], ['voiceId', '音色 ID', ''], ['model', '模型', 'speech-02-hd'] ] },
++  { id: 'volcengine_tts', name: '火山引擎语音合成', fields: [
++    ['apiBase', '接口地址', 'https://openspeech.bytedance.com/api/v1/tts'],
++    ['appid', 'App ID', ''], ['apiKey', 'Access Token', '', 1],
++    ['cluster', 'Cluster', 'volcano_tts'], ['voiceType', '音色', ''] ] },
++  { id: 'fishaudio_tts', name: 'Fish Audio TTS', fields: [
++    ['apiBase', '接口地址', 'https://api.fish.audio/v1'], ['apiKey', 'API Key', '', 1],
++    ['referenceId', '音色 / Reference ID', ''], ['model', '模型', ''] ] },
++  { id: 'elevenlabs_tts', name: 'ElevenLabs TTS', fields: [
++    ['apiBase', '接口地址', 'https://api.elevenlabs.io/v1'], ['apiKey', 'API Key', '', 1],
++    ['voiceId', '音色 ID', ''], ['model', '模型', 'eleven_multilingual_v2'] ] },
++  { id: 'azure_tts', name: '微软 Azure 语音服务', fields: [
++    ['region', '区域（如 eastasia）', 'eastasia'], ['subscriptionKey', '订阅密钥', '', 1],
++    ['voice', '音色', 'zh-CN-XiaoxiaoNeural'] ] },
++  { id: 'gemini_tts', name: 'Google Gemini TTS', fields: [
++    ['apiKey', 'API Key', '', 1], ['model', '模型', 'gemini-2.5-flash-preview-tts'],
++    ['voiceName', '音色', 'Kore'] ] },
++  { id: 'gsv_tts', name: 'GPT-SoVITS（本地自托管）', fields: [
++    ['apiBase', '接口地址', 'http://127.0.0.1:9880'], ['referAudioPath', '参考音频路径', ''],
++    ['promptText', '参考音频的文本', ''] ] },
++  { id: 'gsvi_tts', name: 'GPT-SoVITS 推理 API', fields: [
++    ['apiBase', '接口地址', 'http://127.0.0.1:8000'], ['apiKey', 'API Key', '', 1],
++    ['character', '角色名', ''] ] },
++]
++
++/** STT 服务商（id 必须与 http-stt-impl.ts 对齐；dsh_local 走桥、用 DSH 自带的识别） */
++export const STT_PROVIDERS: ReadonlyArray<ProviderDef> = [
++  { id: 'dsh_local', name: '用本机 DSH 已经开好的识别（推荐，不用 Key）', fields: [] },
++  { id: '', name: '不用语音识别', fields: [] },
++  { id: 'whisper', name: 'OpenAI Whisper', fields: [
++    ['apiBase', '接口地址', 'https://api.openai.com/v1'], ['apiKey', 'API Key', '', 1],
++    ['model', '模型', 'whisper-1'], ['timeout', '超时（秒）', '60'] ] },
++  { id: 'xinference_stt', name: 'Xinference（本地/自建）', fields: [
++    ['apiBase', '接口地址', 'http://127.0.0.1:9997'], ['apiKey', 'API Key', '', 1],
++    ['model', '模型', 'whisper-1'] ] },
++  { id: 'mimo_stt', name: '小米 MiMo 识别', fields: [
++    ['apiBase', '接口地址', 'https://api.xiaomimimo.com/v1'], ['apiKey', 'API Key', '', 1],
++    ['model', '模型', 'mimo-v2.5-asr'] ] },
++]
