@@ -179,6 +179,39 @@ const PATCHES = [
 #
 `,
   },
+  {
+    id: '0005',
+    file: '0005-voice-ui.patch',
+    files: [
+      'src/standalone/server/voice-handler.ts',
+      'src/standalone/settings-page/script/voice-tts.ts',
+    ],
+    header: `# Patch 0005 —— 设置页「语音朗读」：12 家服务商，选完就能用
+#
+# 上游版本：dsh-pet 0.4.7
+#
+# 为什么：0004 把 11 家 TTS 接进了运行时，但用户只能手写 voice.json —— 那不叫能用。
+# 这个补丁补上界面：选服务商 → 自动列该家需要的字段 → 保存 → 念一句试试（当场出声）。
+#
+# 落点（新增两个文件）：
+#   src/standalone/server/voice-handler.ts          读写 <DSH_HOME>/dsh-pet/voice.json
+#   src/standalone/settings-page/script/voice-tts.ts 卡片交互
+#
+# 注意：接线（listener.ts / settings-page.ts / chrome.ts）在补丁 0003 里 ——
+# 那些文件同时承载「连接 DSH」和「语音朗读」两块，所以先打 0003 再打 0005。
+#
+# 密钥处理与上游 AI 设置一致：接口只回占位符 __SAVED__，保存时不动它就沿用旧密钥。
+#
+# 应用：git apply 0001..0005（按序）&& npx tsdown
+#
+# 验证：
+#   GET  /standalone-ai/voice           → { providerId:'', providers:[10 家] }
+#   POST /standalone-ai/voice {openai}  → voice.json 写入，回显 apiKey 是 __SAVED__
+#   切回内置（providerId:''）            → voice.json 变空，走内置 edge
+#   页面：11 个选项、默认 0 个字段、切 OpenAI 出 4 个字段（API Key 是 password 类型）
+#
+`,
+  },
 ]
 
 const onlyIdx = process.argv.indexOf('--only')
@@ -207,7 +240,8 @@ for (const p of PATCHES) {
       cpSync(src, dst)
     }
     execFileSync('git', ['add', '-A'], { cwd: tmp })
-    execFileSync('git', ['commit', '-q', '-m', 'base'], { cwd: tmp })
+    // 全是新文件的补丁（如 0005）：原始版没有任何文件，允许空提交
+    execFileSync('git', ['commit', '-q', '--allow-empty', '-m', 'base'], { cwd: tmp })
 
     // 3. 覆盖成打过补丁的版本
     for (const rel of p.files) {

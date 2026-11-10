@@ -529,10 +529,10 @@ index 0000000..9d397b0
 +  )
 +}
 diff --git a/src/standalone/server/listener.ts b/src/standalone/server/listener.ts
-index 51e5cbf..f0436f4 100644
+index 51e5cbf..62aeaa3 100644
 --- a/src/standalone/server/listener.ts
 +++ b/src/standalone/server/listener.ts
-@@ -12,24 +12,27 @@ import { settingsPage, settingsScript, settingsStyle } from '../settings-page.ts
+@@ -12,24 +12,29 @@ import { settingsPage, settingsScript, settingsStyle } from '../settings-page.ts
  import { readChatPanelScript } from '../chat-panel-asset.ts';
  import { readSettingsIcon } from '../icon.ts';
  import { MAX_REQUEST_BYTES, MAX_SETTINGS_BYTES, boundedRequest } from '../request-body.ts';
@@ -542,7 +542,8 @@ index 51e5cbf..f0436f4 100644
 -import { balanceHandler, modelsHandler, settingsHandler, testHandler } from './handlers.ts';
 +import { balanceHandler, modelsHandler, settingsHandler, testHandler } from './handlers.ts'
 +import { bridgeHandler } from './bridge-handler.ts'
-+import { handleFindBridge } from './find-bridge.ts';
++import { handleFindBridge } from './find-bridge.ts'
++import { voiceSettingsHandler } from './voice-handler.ts';
  import { fail, matches, sendAsset, sendIcon, sendJson } from './respond.ts';
  
  /** 组装请求分发器：先处理探针、设置页与停机，再交给插件路由。 */
@@ -555,13 +556,14 @@ index 51e5cbf..f0436f4 100644
    const models = modelsHandler(options.ai);
    const balance = balanceHandler(options.ai);
 +  const bridge = bridgeHandler();
++  const voiceSettings = voiceSettingsHandler();
    return (req, res, pathname) => {
      const method = req.method ?? 'GET';
      if (method === 'OPTIONS') {
        res.writeHead(204);
        res.end();
        return;
-@@ -112,12 +115,24 @@ function dispatch(
+@@ -112,12 +117,28 @@ function dispatch(
        return;
      }
      if (pathname === '/standalone-ai/models') {
@@ -576,6 +578,10 @@ index 51e5cbf..f0436f4 100644
 +      void handleFindBridge(res).catch((error: unknown) => fail(res, error, options.logger));
 +      return;
 +    }
++    if (pathname === '/standalone-ai/voice') {
++      void voiceSettings(req, res).catch((error: unknown) => fail(res, error, options.logger));
++      return;
++    }
 +    if (pathname === '/standalone-ai/bridge') {
 +      void bridge(req, res).catch((error: unknown) => fail(res, error, options.logger));
 +      return;
@@ -587,10 +593,10 @@ index 51e5cbf..f0436f4 100644
      const route = options.routes.find((candidate) => matches(candidate, pathname));
      if (!route) {
 diff --git a/src/standalone/settings-page.ts b/src/standalone/settings-page.ts
-index f18b1b1..277a8c2 100644
+index f18b1b1..ced12db 100644
 --- a/src/standalone/settings-page.ts
 +++ b/src/standalone/settings-page.ts
-@@ -14,12 +14,13 @@ import { ROUTE_SEGMENT } from '../shared/constants.ts';
+@@ -14,12 +14,14 @@ import { ROUTE_SEGMENT } from '../shared/constants.ts';
  import { DEFAULT_FONT, FONT_PRESETS } from '../shared/fonts.ts';
  import { DEFAULT_PHYSICS } from '../shared/physics.ts';
  import { DEFAULT_WEIGHTS } from '../shared/weights.ts';
@@ -598,13 +604,14 @@ index f18b1b1..277a8c2 100644
  import { avatarScript } from './settings-page/script/avatar.ts';
  import { bootScript } from './settings-page/script/boot.ts';
 +import { bridgeScript } from './settings-page/script/bridge.ts';
++import { voiceTtsScript } from './settings-page/script/voice-tts.ts';
  import { coreScript } from './settings-page/script/core.ts';
  import { globalsScript } from './settings-page/script/globals.ts';
  import { modelPickerScript } from './settings-page/script/model-picker.ts';
  import { overlayScript } from './settings-page/script/overlay.ts';
  import { petCardScript } from './settings-page/script/pet-card.ts';
  import { petsScript } from './settings-page/script/pets.ts';
-@@ -49,10 +50,11 @@ export const settingsScript = [
+@@ -49,10 +51,12 @@ export const settingsScript = [
    avatarScript({ logoUrl: LOGO_URL, maxSide: AVATAR_MAX_SIDE_PX }),
    petCardScript(),
    petsScript(),
@@ -612,21 +619,29 @@ index f18b1b1..277a8c2 100644
    modelPickerScript(),
    aiScript(),
 +  bridgeScript(),
++  voiceTtsScript(),
    bootScript(),
    'boot();',
    '})();',
  ].join('\n');
 diff --git a/src/standalone/settings-page/chrome.ts b/src/standalone/settings-page/chrome.ts
-index 8e00556..01269fe 100644
+index 8e00556..2b7d572 100644
 --- a/src/standalone/settings-page/chrome.ts
 +++ b/src/standalone/settings-page/chrome.ts
-@@ -27,12 +27,23 @@ export const settingsPage = `<!doctype html>
+@@ -27,12 +27,30 @@ export const settingsPage = `<!doctype html>
  <div class="topbar"><h1 class="pageTitle" id="page-title">对话</h1><span class="dirty" id="dirty" hidden>有未保存的改动</span></div>
  <div class="options">
  <section class="panel" id="panel-config" role="tabpanel" aria-labelledby="tab-config" hidden>
  <div class="scroll">
  <div id="pet-cards"><p class="empty">正在读取本机配置…</p></div>
  <div class="footer"><p class="status" id="pet-status" role="status" aria-live="polite"></p><button class="btn primary" id="pet-save" type="button" disabled>保存</button></div>
++<div class="card" id="voice-card"><div class="cardHead"><h2 class="cardTitle">语音朗读</h2></div>
++<p class="cardHint">她的声音从这里选。默认用内置 edge —— 免费、不用 Key、装好就能念。</p>
++<div class="field"><label for="voice-provider">服务商</label><select id="voice-provider"></select><p class="fieldHint">想换成"她真正的声音"，选你买过的那家（克隆音色只有阿里云百炼那类服务有）。</p></div>
++<div id="voice-fields"></div>
++<div class="testRow"><button id="voice-save" class="btn" type="button">保存语音设置</button><button id="voice-test" class="btn ghost" type="button">念一句试试</button><span id="voice-result" class="status" role="status" aria-live="polite"></span></div>
++<p class="fieldHint">保存后需要重启桌宠才生效（语音实现是启动时注册的）。</p>
++</div>
 +<div class="card" id="bridge-card"><div class="cardHead"><h2 class="cardTitle">连接 DSH</h2></div>
 +<p class="cardHint">连上之后，你在桌宠里说的话会进到 DSH / QQ 里的那个对话，回复也从那边回来 —— 桌面上的她同一个她，同一份记忆。</p>
 +<p class="status" id="bridge-state" role="status" aria-live="polite">正在读取…</p>

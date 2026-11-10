@@ -1,0 +1,423 @@
+# Patch 0005 —— 设置页「语音朗读」：12 家服务商，选完就能用
+#
+# 上游版本：dsh-pet 0.4.7
+#
+# 为什么：0004 把 11 家 TTS 接进了运行时，但用户只能手写 voice.json —— 那不叫能用。
+# 这个补丁补上界面：选服务商 → 自动列该家需要的字段 → 保存 → 念一句试试（当场出声）。
+#
+# 落点（新增两个文件）：
+#   src/standalone/server/voice-handler.ts          读写 <DSH_HOME>/dsh-pet/voice.json
+#   src/standalone/settings-page/script/voice-tts.ts 卡片交互
+#
+# 注意：接线（listener.ts / settings-page.ts / chrome.ts）在补丁 0003 里 ——
+# 那些文件同时承载「连接 DSH」和「语音朗读」两块，所以先打 0003 再打 0005。
+#
+# 密钥处理与上游 AI 设置一致：接口只回占位符 __SAVED__，保存时不动它就沿用旧密钥。
+#
+# 应用：git apply 0001..0005（按序）&& npx tsdown
+#
+# 验证：
+#   GET  /standalone-ai/voice           → { providerId:'', providers:[10 家] }
+#   POST /standalone-ai/voice {openai}  → voice.json 写入，回显 apiKey 是 __SAVED__
+#   切回内置（providerId:''）            → voice.json 变空，走内置 edge
+#   页面：11 个选项、默认 0 个字段、切 OpenAI 出 4 个字段（API Key 是 password 类型）
+#
+
+diff --git a/src/standalone/server/voice-handler.ts b/src/standalone/server/voice-handler.ts
+new file mode 100644
+index 0000000..318ccda
+--- /dev/null
++++ b/src/standalone/server/voice-handler.ts
+@@ -0,0 +1,164 @@
++/**
++ * [PATCH 0005] 「语音朗读」设置：读写 <DSH_HOME>/dsh-pet/voice.json。
++ *
++ * 与上游的 AI 设置保持同一套规矩：**密钥永不回显**。
++ * 读的时候把密钥字段换成占位符 SAVED，保存时值仍为 SAVED 就表示"沿用原来的"。
++ *
++ * 支持的 providerId 与字段名必须和 http-tts-impl.ts 里各适配器读的一致，
++ * 写错了那边会拿不到值 → 合成失败，所以这份表是唯一的接线依据。
++ *
++ * @module dsh-pet/src/standalone/server/voice-handler
++ */
++import { type IncomingMessage, type ServerResponse } from 'node:http'
++import { readFile, writeFile, mkdir } from 'node:fs/promises'
++import { join } from 'node:path'
++import { petHome } from './bridge-repair.ts'
++import { rejectRequest } from '../request-security.ts'
++import { sendJson } from './respond.ts'
++
++/** 密钥类字段：读的时候不回显，写的时候收到占位符就沿用旧值 */
++const SECRET_FIELDS = new Set(['apiKey', 'subscriptionKey'])
++
++/** 密钥占位符 */
++const SAVED = '__SAVED__'
++
++/** 允许的服务商（与 http-tts-impl.ts 的 IMPL 对齐；空串 = 内置 edge） */
++export const VOICE_PROVIDERS = [
++  'openai_tts',
++  'mimo_tts',
++  'minimax_tts',
++  'volcengine_tts',
++  'fishaudio_tts',
++  'elevenlabs_tts',
++  'azure_tts',
++  'gemini_tts',
++  'gsv_tts',
++  'gsvi_tts',
++] as const
++
++/** voice.json 路径 */
++function voiceFile(): string {
++  return join(petHome(), 'voice.json')
++}
++
++/** 读请求体 */
++async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
++  const chunks: Buffer[] = []
++  await new Promise<void>((resolve, reject) => {
++    req.on('data', (c: Buffer) => chunks.push(Buffer.from(c)))
++    req.once('end', resolve)
++    req.once('error', reject)
++  })
++  const text = Buffer.concat(chunks).toString('utf8')
++  if (text === '') return {}
++  const parsed: unknown = JSON.parse(text)
++  return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
++    ? (parsed as Record<string, unknown>)
++    : {}
++}
++
++/** 读已保存的配置（原文，含密钥） */
++async function readRaw(): Promise<{ providerId: string; fields: Record<string, unknown> }> {
++  try {
++    const json = JSON.parse(await readFile(voiceFile(), 'utf8')) as {
++      providerId?: unknown
++      fields?: unknown
++    }
++    const providerId = typeof json.providerId === 'string' ? json.providerId : ''
++    const rawFields = json.fields
++    const fields =
++      rawFields !== null && typeof rawFields === 'object' && !Array.isArray(rawFields)
++        ? (rawFields as Record<string, unknown>)
++        : {}
++    return { providerId, fields }
++  } catch {
++    return { providerId: '', fields: {} }
++  }
++}
++
++/** 对外视图：密钥打码 */
++function redact(fields: Record<string, unknown>): Record<string, unknown> {
++  const out: Record<string, unknown> = {}
++  for (const [k, v] of Object.entries(fields)) {
++    out[k] = SECRET_FIELDS.has(k) && typeof v === 'string' && v !== '' ? SAVED : v
++  }
++  return out
++}
++
++/**
++ * 处理器：GET 读配置 / POST 保存。
++ */
++export function voiceSettingsHandler(): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
++  return async (req, res) => {
++    if (req.method === 'GET') {
++      const cfg = await readRaw()
++      sendJson(res, 200, {
++        providerId: cfg.providerId,
++        fields: redact(cfg.fields),
++        providers: VOICE_PROVIDERS,
++        secretPlaceholder: SAVED,
++      })
++      return
++    }
++
++    if (req.method !== 'POST') {
++      rejectRequest(res, 405, '仅支持 GET 或 POST')
++      return
++    }
++    if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
++      rejectRequest(res, 415, '请使用 JSON')
++      return
++    }
++
++    let body: Record<string, unknown>
++    try {
++      body = await readJsonBody(req)
++    } catch {
++      sendJson(res, 400, { ok: false, message: '请求格式无效' })
++      return
++    }
++
++    const providerId = String(body.providerId ?? '').trim()
++    const isBuiltin = providerId === ''
++    if (!isBuiltin && !(VOICE_PROVIDERS as readonly string[]).includes(providerId)) {
++      sendJson(res, 200, { ok: false, message: '不认识的服务商：' + providerId })
++      return
++    }
++
++    const incoming =
++      body.fields !== null && typeof body.fields === 'object' && !Array.isArray(body.fields)
++        ? (body.fields as Record<string, unknown>)
++        : {}
++
++    // 占位符 = 沿用旧密钥
++    const old = await readRaw()
++    const fields: Record<string, unknown> = {}
++    for (const [k, v] of Object.entries(incoming)) {
++      if (typeof v === 'string' && v.trim() === '') continue
++      if (v === SAVED) {
++        if (typeof old.fields[k] === 'string') fields[k] = old.fields[k]
++        continue
++      }
++      fields[k] = v
++    }
++
++    try {
++      await mkdir(petHome(), { recursive: true })
++      await writeFile(
++        voiceFile(),
++        JSON.stringify({ providerId: isBuiltin ? '' : providerId, fields }, null, 2),
++        { encoding: 'utf8', mode: 0o600 },
++      )
++    } catch {
++      sendJson(res, 200, { ok: false, message: '写不进配置，检查磁盘权限' })
++      return
++    }
++
++    sendJson(res, 200, {
++      ok: true,
++      providerId: isBuiltin ? '' : providerId,
++      fields: redact(fields),
++      note: '改完要重启桌宠才生效（语音实现是启动时注册的）',
++    })
++  }
++}
+diff --git a/src/standalone/settings-page/script/voice-tts.ts b/src/standalone/settings-page/script/voice-tts.ts
+new file mode 100644
+index 0000000..8a9d4de
+--- /dev/null
++++ b/src/standalone/settings-page/script/voice-tts.ts
+@@ -0,0 +1,222 @@
++/**
++ * [PATCH 0005] 设置页「语音朗读」卡片的前端脚本。
++ *
++ * 目标：不再让用户手写 voice.json。
++ *   · 选服务商（默认内置 edge，免费、不用填）
++ *   · 选完自动列该家需要的字段（值都预填好默认，只有 Key 要自己粘）
++ *   · 保存 → 写 <DSH_HOME>/dsh-pet/voice.json
++ *   · 「念一句试试」→ 直接调本机 /voice/speak 播出来（当场验，不用等对话）
++ *
++ * 密钥处理与上游 AI 设置一致：服务端只回占位符，保存时不动它就沿用原来的。
++ * @module dsh-pet/src/standalone/settings-page/script/voice-tts
++ */
++
++/** 返回「语音朗读」卡片的脚本源码（拼进整页脚本）。 */
++export function voiceTtsScript(): string {
++  return `
++  /* ---- 语音朗读（TTS）--------------------------------------------------- */
++  (function voiceCard() {
++    var providerEl = document.getElementById('voice-provider');
++    var fieldsEl = document.getElementById('voice-fields');
++    var saveBtn = document.getElementById('voice-save');
++    var testBtn = document.getElementById('voice-test');
++    var resultEl = document.getElementById('voice-result');
++    if (!providerEl || !fieldsEl || !saveBtn || !resultEl) return;
++
++    // 每家需要的字段：[key, 标签, 默认值, 是否密钥]
++    // key 必须与 http-tts-impl.ts 里各适配器读的字段名一致，否则那边拿不到值
++    var PROVIDERS = [
++      { id: '', name: '内置 edge（免费，不用填任何东西）', fields: [] },
++      { id: 'openai_tts', name: 'OpenAI TTS', fields: [
++        ['apiBase', '接口地址', 'https://api.openai.com/v1'], ['apiKey', 'API Key', '', 1],
++        ['model', '模型', 'tts-1'], ['voice', '音色', 'alloy'] ] },
++      { id: 'mimo_tts', name: '小米 MiMo TTS', fields: [
++        ['apiBase', '接口地址', 'https://api.xiaomimimo.com/v1'], ['apiKey', 'API Key', '', 1],
++        ['model', '模型', ''], ['voice', '音色', ''] ] },
++      { id: 'minimax_tts', name: 'MiniMax 海螺 TTS', fields: [
++        ['apiBase', '接口地址', 'https://api.minimax.chat/v1/t2a_v2'], ['apiKey', 'API Key', '', 1],
++        ['groupId', 'Group ID', ''], ['voiceId', '音色 ID', ''], ['model', '模型', 'speech-02-hd'] ] },
++      { id: 'volcengine_tts', name: '火山引擎语音合成', fields: [
++        ['apiBase', '接口地址', 'https://openspeech.bytedance.com/api/v1/tts'],
++        ['appid', 'App ID', ''], ['apiKey', 'Access Token', '', 1],
++        ['cluster', 'Cluster', 'volcano_tts'], ['voiceType', '音色', ''] ] },
++      { id: 'fishaudio_tts', name: 'Fish Audio TTS', fields: [
++        ['apiBase', '接口地址', 'https://api.fish.audio/v1'], ['apiKey', 'API Key', '', 1],
++        ['referenceId', '音色 / Reference ID', ''], ['model', '模型', ''] ] },
++      { id: 'elevenlabs_tts', name: 'ElevenLabs TTS', fields: [
++        ['apiBase', '接口地址', 'https://api.elevenlabs.io/v1'], ['apiKey', 'API Key', '', 1],
++        ['voiceId', '音色 ID', ''], ['model', '模型', 'eleven_multilingual_v2'] ] },
++      { id: 'azure_tts', name: '微软 Azure 语音服务', fields: [
++        ['region', '区域（如 eastasia）', 'eastasia'], ['subscriptionKey', '订阅密钥', '', 1],
++        ['voice', '音色', 'zh-CN-XiaoxiaoNeural'] ] },
++      { id: 'gemini_tts', name: 'Google Gemini TTS', fields: [
++        ['apiKey', 'API Key', '', 1], ['model', '模型', 'gemini-2.5-flash-preview-tts'],
++        ['voiceName', '音色', 'Kore'] ] },
++      { id: 'gsv_tts', name: 'GPT-SoVITS（本地自托管）', fields: [
++        ['apiBase', '接口地址', 'http://127.0.0.1:9880'], ['referAudioPath', '参考音频路径', ''],
++        ['promptText', '参考音频的文本', ''] ] },
++      { id: 'gsvi_tts', name: 'GPT-SoVITS 推理 API', fields: [
++        ['apiBase', '接口地址', 'http://127.0.0.1:8000'], ['apiKey', 'API Key', '', 1],
++        ['character', '角色名', ''] ] }
++    ];
++
++    var current = null;   // 当前服务商定义
++    var savedValues = {}; // 服务端回来的值（含密钥占位符）
++
++    function say(text, kind) {
++      resultEl.textContent = text || '';
++      resultEl.dataset.kind = kind || '';
++    }
++
++    function api(method, body) {
++      var init = { method: method, credentials: 'same-origin', cache: 'no-store', headers: {} };
++      init.headers['X-DSH-Pet-Token'] = TOKEN;
++      if (body) {
++        init.headers['Content-Type'] = 'application/json';
++        init.body = JSON.stringify(body);
++      }
++      return fetch('/standalone-ai/voice', init).then(function (r) {
++        return r.json().catch(function () { return null; }).then(function (data) {
++          if (!r.ok) {
++            if (r.status === 403) throw new Error('打开凭据已失效，请从桌宠菜单重新打开设置');
++            throw new Error((data && (data.message || data.error)) || '本机接口出错');
++          }
++          return data;
++        });
++      });
++    }
++
++    function findProvider(id) {
++      for (var i = 0; i < PROVIDERS.length; i += 1) {
++        if (PROVIDERS[i].id === id) return PROVIDERS[i];
++      }
++      return PROVIDERS[0];
++    }
++
++    function renderFields() {
++      fieldsEl.innerHTML = '';
++      if (!current || current.fields.length === 0) {
++        var tip = document.createElement('p');
++        tip.className = 'fieldHint';
++        tip.textContent = '用内置 edge 就行：免费、无需 Key、装好就能念。想换成"她的真声音"再选上面那些。';
++        fieldsEl.appendChild(tip);
++        return;
++      }
++      for (var i = 0; i < current.fields.length; i += 1) {
++        var def = current.fields[i];
++        var key = def[0];
++        var label = def[1];
++        var hint = def[2];
++        var isSecret = def[3] === 1;
++
++        var field = document.createElement('div');
++        field.className = 'field';
++
++        var lab = document.createElement('label');
++        lab.textContent = label;
++        lab.setAttribute('for', 'voice-f-' + key);
++        field.appendChild(lab);
++
++        var input = document.createElement('input');
++        input.id = 'voice-f-' + key;
++        input.type = isSecret ? 'password' : 'text';
++        input.setAttribute('data-field', key);
++        input.spellcheck = false;
++        var val = savedValues[key];
++        if (typeof val === 'string') input.value = val;
++        else if (typeof hint === 'string') input.value = hint;
++        if (isSecret) {
++          input.placeholder = typeof val === 'string' && val !== '' ? '已保存（不动就沿用）' : '粘贴 API Key';
++          input.autocomplete = 'new-password';
++        }
++        field.appendChild(input);
++        fieldsEl.appendChild(field);
++      }
++    }
++
++    function selectProvider(id) {
++      current = findProvider(id);
++      providerEl.value = current.id;
++      renderFields();
++    }
++
++    function collect() {
++      var out = {};
++      var inputs = fieldsEl.querySelectorAll('input[data-field]');
++      for (var i = 0; i < inputs.length; i += 1) {
++        var k = inputs[i].getAttribute('data-field');
++        var v = String(inputs[i].value || '').trim();
++        if (v !== '') out[k] = v;
++      }
++      return out;
++    }
++
++    // 服务商下拉
++    for (var p = 0; p < PROVIDERS.length; p += 1) {
++      var opt = document.createElement('option');
++      opt.value = PROVIDERS[p].id;
++      opt.textContent = PROVIDERS[p].name;
++      providerEl.appendChild(opt);
++    }
++    providerEl.addEventListener('change', function () {
++      selectProvider(providerEl.value);
++      say('');
++    });
++
++    saveBtn.addEventListener('click', function () {
++      saveBtn.disabled = true;
++      say('正在保存…');
++      api('POST', { providerId: current ? current.id : '', fields: collect() })
++        .then(function (data) {
++          if (data && data.ok) {
++            savedValues = data.fields || {};
++            say(data.note || '已保存', 'ok');
++          } else {
++            say((data && data.message) || '保存失败', 'err');
++          }
++        })
++        .catch(function (e) { say('保存失败：' + (e && e.message ? e.message : ''), 'err'); })
++        .then(function () { saveBtn.disabled = false; });
++    });
++
++    if (testBtn) {
++      testBtn.addEventListener('click', function () {
++        testBtn.disabled = true;
++        say('正在合成…');
++        fetch(API + '/voice/speak?pet=main&surface=any', {
++          method: 'POST',
++          headers: { 'X-DSH-Pet-Token': TOKEN, 'Content-Type': 'application/json' },
++          body: JSON.stringify({ text: '爸爸你听，我是小鱼。', pet: 'main', surface: 'any' }),
++        })
++          .then(function (r) {
++            if (!r.ok) {
++              return r.json().catch(function () { return null; }).then(function (d) {
++                throw new Error((d && (d.message || d.reason)) || ('合成失败 HTTP ' + r.status));
++              });
++            }
++            return r.blob();
++          })
++          .then(function (blob) {
++            var url = URL.createObjectURL(blob);
++            var audio = new Audio(url);
++            audio.onended = function () { URL.revokeObjectURL(url); };
++            audio.play();
++            say('念出来了 ✓（如果没声音，检查系统音量）', 'ok');
++          })
++          .catch(function (e) { say((e && e.message) || '合成失败', 'err'); })
++          .then(function () { testBtn.disabled = false; });
++      });
++    }
++
++    api('GET')
++      .then(function (data) {
++        savedValues = (data && data.fields) || {};
++        selectProvider((data && data.providerId) || '');
++      })
++      .catch(function (e) {
++        say('读取语音配置失败：' + (e && e.message ? e.message : ''), 'err');
++        selectProvider('');
++      });
++  })();
++`
++}
