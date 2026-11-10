@@ -20,10 +20,10 @@
 # 应用：git apply 0001..0008（按序）&& npx tsdown
 
 diff --git a/src/standalone/settings-page/script/globals.ts b/src/standalone/settings-page/script/globals.ts
-index 0010bab..4b151b2 100644
+index 0010bab..31aad99 100644
 --- a/src/standalone/settings-page/script/globals.ts
 +++ b/src/standalone/settings-page/script/globals.ts
-@@ -3,45 +3,243 @@
+@@ -3,45 +3,253 @@
   *
   * 全部读写 state.globals（main 条目的全局字段），由 ./pets 的保存一并提交。
   * 卡片按 builder 数组返回，渲染时机由 ./pets 决定——这里不自己找容器。
@@ -241,21 +241,34 @@ index 0010bab..4b151b2 100644
  
  function voiceCard() {
    const g = state.globals;
-   return card('语音', '四类语音各一个开关，互不从属；音色与音量共用。', [
-     toggleRow('g-voice', '手动播报', '右键菜单与斜杠命令触发的碎碎念、对话回复念出来。', g.voiceEnabled, (value) => setGlobal('voiceEnabled', value)),
-+    // [PATCH] 语音服务商：内置 edge 以外的嗓子都在这里选；选了就把该家的字段列出来。
+-  return card('语音', '四类语音各一个开关，互不从属；音色与音量共用。', [
+-    toggleRow('g-voice', '手动播报', '右键菜单与斜杠命令触发的碎碎念、对话回复念出来。', g.voiceEnabled, (value) => setGlobal('voiceEnabled', value)),
++  return card('语音', '分三段：输出用哪家嗓子、输出的全局设置、以及她怎么听见你。', [
++    // ===== 输出 =====
++    make('div', { class: 'groupTitle', text: '输出' }),
 +    make('div', { class: 'field' }, [
 +      make('label', { for: 'tts-provider-host', text: '语音服务商' }),
 +      make('div', { id: 'tts-provider-host' }),
-+      make('p', { class: 'fieldHint', text: '选「内置 edge」不用填任何东西；想换成她真正的声音就选一家（克隆音色只有阿里云百炼那类服务提供）。改完要重启桌宠才生效。' }),
++      make('p', { class: 'fieldHint', text: '内置 edge 免费、不用填任何东西。想换成她真正的声音就选一家（克隆音色只有阿里云百炼那类服务提供）。改完要重启桌宠才生效。' }),
 +    ]),
 +    make('div', { id: 'g-tts-fields' }),
++
++    make('hr', { class: 'groupSep' }),
++
++    // ===== 输出全局设置 =====
++    make('div', { class: 'groupTitle', text: '输出 · 全局设置' }),
      selectField('g-voice-name', '音色', g.voiceName, VOICES.map((voice) => ({ value: voice.id, label: voice.name + ' · ' + voice.tag })), (value) => setGlobal('voiceName', value)),
-     numberField('g-voice-volume', '音量（0–1）', g.voiceVolume, (value) => setGlobal('voiceVolume', clampNumber(value, 0, 1, 1)), { min: 0, max: 1, step: 0.05 }),
+-    numberField('g-voice-volume', '音量（0–1）', g.voiceVolume, (value) => setGlobal('voiceVolume', clampNumber(value, 0, 1, 1)), { min: 0, max: 1, step: 0.05 }),
++    rangeField('g-voice-volume', '音量', g.voiceVolume, (value) => setGlobal('voiceVolume', value), '所有语音共用这一个音量，内置与第三方服务商都适用。'),
++    toggleRow('g-voice', '手动播报', '右键菜单与斜杠命令触发的碎碎念、对话回复念出来。', g.voiceEnabled, (value) => setGlobal('voiceEnabled', value)),
      toggleRow('g-voice-whisper', '周期碎碎念也念出来', '定时生成的那句碎碎念念出来。', g.voiceWhisperEnabled, (value) => setGlobal('voiceWhisperEnabled', value)),
      toggleRow('g-voice-todo', '待办提醒也念出来', '到点的待办提醒念出来。', g.voiceTodoEnabled, (value) => setGlobal('voiceTodoEnabled', value)),
      toggleRow('g-voice-notify', '通知播报', '任务完成、出错、等你确认时念一句配置的工作状态文案；页面被藏起来也照样念。', g.voiceNotifyEnabled, (value) => setGlobal('voiceNotifyEnabled', value)),
-+    // [PATCH] 语音识别（她"听见"你说话）—— 排在上面语音输出之后
++
++    make('hr', { class: 'groupSep' }),
++
++    // ===== 输入 =====
++    make('div', { class: 'groupTitle', text: '输入' }),
 +    make('div', { class: 'field' }, [
 +      make('label', { for: 'stt-provider-host', text: '语音识别' }),
 +      make('div', { id: 'stt-provider-host' }),
