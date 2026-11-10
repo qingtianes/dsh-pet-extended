@@ -46,10 +46,10 @@ index 1c73c88..ccede2d 100644
  `;
  }
 diff --git a/src/standalone/settings-page/script/globals.ts b/src/standalone/settings-page/script/globals.ts
-index 0010bab..c9da9db 100644
+index 0010bab..bf1da1b 100644
 --- a/src/standalone/settings-page/script/globals.ts
 +++ b/src/standalone/settings-page/script/globals.ts
-@@ -3,45 +3,253 @@
+@@ -3,45 +3,255 @@
   *
   * 全部读写 state.globals（main 条目的全局字段），由 ./pets 的保存一并提交。
   * 卡片按 builder 数组返回，渲染时机由 ./pets 决定——这里不自己找容器。
@@ -248,7 +248,7 @@ index 0010bab..c9da9db 100644
 +    // [PATCH] 默认对话：只切"对话走哪边"，不影响别的功能。
 +    // 自定义下拉要挂到宿主 div 上（createSelect 才有 setValue，直接改 DOM 的 value 无效）。
 +    make('div', { class: 'field' }, [
-+      make('span', { class: 'fieldLabel', text: '默认对话' }),
++      make('span', { class: 'fieldLabelStrong', text: '默认对话对象' }),
 +      make('div', { id: 'dialog-mode-host' }, [
 +        radioRow('dialog-mode', 'bridge', '走 DSH 绑定会话', '桌面上的她就是 QQ/DSH 里那个她，同一份记忆。', (state.dialogMode || 'bridge') === 'bridge', function (v) {
 +          state.dialogMode = v;
@@ -278,13 +278,15 @@ index 0010bab..c9da9db 100644
 +      make('p', { class: 'fieldHint', text: '内置 edge 免费、不用填任何东西。想换成她真正的声音就选一家（克隆音色只有阿里云百炼那类服务提供）。改完要重启桌宠才生效。' }),
 +    ]),
 +    make('div', { id: 'g-tts-fields' }),
++    // 音色属于「输出」：它是「选哪家嗓子」的一部分（且只对内置 edge 有效，
++    // 选第三方时这一行会被 syncVoiceNameRow 隐藏）。
+     selectField('g-voice-name', '音色', g.voiceName, VOICES.map((voice) => ({ value: voice.id, label: voice.name + ' · ' + voice.tag })), (value) => setGlobal('voiceName', value)),
+-    numberField('g-voice-volume', '音量（0–1）', g.voiceVolume, (value) => setGlobal('voiceVolume', clampNumber(value, 0, 1, 1)), { min: 0, max: 1, step: 0.05 }),
 +
 +    make('hr', { class: 'groupSep' }),
 +
 +    // ===== 输出全局设置 =====
 +    make('div', { class: 'groupTitle', text: '输出 - 全局设置' }),
-     selectField('g-voice-name', '音色', g.voiceName, VOICES.map((voice) => ({ value: voice.id, label: voice.name + ' · ' + voice.tag })), (value) => setGlobal('voiceName', value)),
--    numberField('g-voice-volume', '音量（0–1）', g.voiceVolume, (value) => setGlobal('voiceVolume', clampNumber(value, 0, 1, 1)), { min: 0, max: 1, step: 0.05 }),
 +    rangeField('g-voice-volume', '音量', g.voiceVolume, (value) => setGlobal('voiceVolume', value), '所有语音共用这一个音量，内置与第三方服务商都适用。'),
 +    toggleRow('g-voice', '手动播报', '右键菜单与斜杠命令触发的碎碎念、对话回复念出来。', g.voiceEnabled, (value) => setGlobal('voiceEnabled', value)),
      toggleRow('g-voice-whisper', '周期碎碎念也念出来', '定时生成的那句碎碎念念出来。', g.voiceWhisperEnabled, (value) => setGlobal('voiceWhisperEnabled', value)),
@@ -445,10 +447,10 @@ index c57e225..7112c3c 100644
    ].concat(kids || []));
  }
 diff --git a/src/standalone/settings-page/style.ts b/src/standalone/settings-page/style.ts
-index 3bc94b3..8f8e8e9 100644
+index 3bc94b3..c08e8b8 100644
 --- a/src/standalone/settings-page/style.ts
 +++ b/src/standalone/settings-page/style.ts
-@@ -163,9 +163,18 @@ input:disabled,select:disabled,textarea:disabled{background:var(--dsw-static-neu
+@@ -163,9 +163,20 @@ input:disabled,select:disabled,textarea:disabled{background:var(--dsw-static-neu
    .navLabel{flex:none}
    .sideFoot{display:none}
    .topbar{height:48px;padding:0 16px}
@@ -459,6 +461,8 @@ index 3bc94b3..8f8e8e9 100644
 +.groupTitle{display:block;margin:0 0 6px;font-size:13px;font-weight:500;line-height:1.4;color:var(--dsw-alias-label-primary)}
 +/* 分段线用 l3（12% 黑）而不是 l1（4% 黑）：l1 在白卡片上几乎看不见，
 +   l1 是给同一列表内"行与行"用的淡分隔，跨段落要更清楚一点。 */
++/* [PATCH] 黑字版字段标签：与 .fieldLabel 同字号同字重，只把颜色换成主文字色 */
++.fieldLabelStrong{display:block;margin:0 0 6px;font-size:13px;font-weight:500;line-height:1.4;color:var(--dsw-alias-label-primary)}
 +.groupSep{border:0;border-top:1px solid var(--dsw-alias-border-l3);margin:16px 0 14px}
 +/* [PATCH] 音量滑条：0–100%，数值右对齐等宽 */
 +.rangeField{display:flex;align-items:center;gap:12px}
