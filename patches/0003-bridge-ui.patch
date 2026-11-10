@@ -31,10 +31,10 @@
 
 diff --git a/src/standalone/server/bridge-handler.ts b/src/standalone/server/bridge-handler.ts
 new file mode 100644
-index 0000000..bd37b12
+index 0000000..ebaad84
 --- /dev/null
 +++ b/src/standalone/server/bridge-handler.ts
-@@ -0,0 +1,256 @@
+@@ -0,0 +1,259 @@
 +/**
 + * 「连接 DSH」的服务端处理器：把设置页填的地址 + 6 位配对码变成一条可用的桥连接。
 + *
@@ -56,7 +56,7 @@ index 0000000..bd37b12
 +import { rejectRequest } from '../request-security.ts'
 +import { sendJson } from './respond.ts'
 +// [PATCH 0006] 连接自愈：DSH 端口每次重启都变，保存的地址会悄悄失效
-+import { repairBridge } from './bridge-repair.ts'
++import { repairBridge, checkBridge } from './bridge-repair.ts'
 +import { dialogModePath, type DialogMode } from '../../host/dialog-mode.ts'
 +
 +/** 连接超时：短码换密钥要跨网络，给宽一点。 */
@@ -163,7 +163,10 @@ index 0000000..bd37b12
 +    if (req.method === 'GET') {
 +      // 不能只读配置文件：DSH 重启后端口变了，配置里那个地址其实已经没人，
 +      // 界面却还显示"已连接"——用户看到的就是"明明连着却聊不通"。
-+      const r = await repairBridge()
++      // ?repair=0 → 只探测（给几秒一次的轮询用，绝不在轮询里跑 13 秒的端口扫描）
++      const reqUrl = new URL(String(req.url || ''), 'http://localhost')
++      const wantRepair = reqUrl.searchParams.get('repair') !== '0'
++      const r = wantRepair ? await repairBridge() : await checkBridge()
 +      let mode: DialogMode | null = null
 +      try {
 +        const raw = JSON.parse(await readFile(dialogModePath(petHome()), 'utf8')) as { mode?: unknown }
@@ -293,10 +296,10 @@ index 0000000..bd37b12
 +}
 diff --git a/src/standalone/server/bridge-repair.ts b/src/standalone/server/bridge-repair.ts
 new file mode 100644
-index 0000000..26590df
+index 0000000..a2363f5
 --- /dev/null
 +++ b/src/standalone/server/bridge-repair.ts
-@@ -0,0 +1,172 @@
+@@ -0,0 +1,186 @@
 +/**
 + * 桥连接的自愈：验证 + 自动重新发现端口。
 + *
@@ -443,6 +446,20 @@ index 0000000..26590df
 +  readonly reachable: boolean
 +  /** 是否发生了自动修复（端口变了、已改写到配置里） */
 +  readonly repaired: boolean
++}
++
++/**
++ * 只探测、不扫描：给"每几秒一次"的状态轮询用。
++ *
++ * 为什么单独分出来：完整自愈探不通时要扫 1~65535 的端口（约 13 秒），
++ * 每 4 秒跑一次那是不可能接受的。轮询只问"现在通不通"，真要不通时再由
++ * 调用方决定要不要触发一次完整自愈。
++ */
++export async function checkBridge(): Promise<RepairResult> {
++  const saved = await readSavedBridge()
++  if (!saved.ok) return { url: '', reachable: false, repaired: false }
++  const reachable = await probeBridge(saved.url)
++  return { url: saved.url, reachable, repaired: false }
 +}
 +
 +/**
@@ -783,10 +800,10 @@ index 8e00556..89de85b 100644
 +</body></html>`;
 diff --git a/src/standalone/settings-page/script/bridge.ts b/src/standalone/settings-page/script/bridge.ts
 new file mode 100644
-index 0000000..af4a329
+index 0000000..037227f
 --- /dev/null
 +++ b/src/standalone/settings-page/script/bridge.ts
-@@ -0,0 +1,340 @@
+@@ -0,0 +1,356 @@
 +/**
 + * 设置页「连接 DSH」卡片的前端脚本。
 + *
@@ -1022,6 +1039,8 @@ index 0000000..af4a329
 +     * 查询期间一律黄灯（自愈扫描可能要十几秒）。
 +     */
 +    var checking = false;
++    /** 上次触发完整自愈的时间（每分钟最多一次） */
++    var lastRepairTry = 0;
 +
 +    /** 用户正在这张卡里输入（端口/地址/配对码）—— 这时绝不能动他的输入框 */
 +    function isEditingBridgeInputs() {
@@ -1047,10 +1066,24 @@ index 0000000..af4a329
 +      if (checking) return;
 +      if (force !== true && !shouldAutoRefresh()) return;
 +      checking = true;
-+      setDot('warn');
-+      api('GET')
++      // 轮询只做轻探测（?repair=0）；force 时才做完整自愈（可能扫描十几秒）
++      if (force === true) setDot('warn');
++      api('GET', null, force === true ? '/standalone-ai/bridge' : '/standalone-ai/bridge?repair=0')
 +        .then(function (state) {
 +          render(state);
++          // 探测到不通 → 触发一次完整自愈（黄灯 + 扫端口 + 改写配置）
++          // 每分钟最多一次，避免 DSH 真的关着时每 4 秒扫一遍
++          if (!(state && state.connected) && force !== true) {
++            if (Date.now() - lastRepairTry > 60000) {
++              lastRepairTry = Date.now();
++              // 先让红灯亮够 2 秒（没连上要看得见），再进入黄灯自愈
++              setTimeout(function () {
++                stateEl.textContent = '正在重新连接（DSH 端口可能变了）…';
++                refreshBridgeStatus(true);
++              }, 2000);
++              return;
++            }
++          }
 +          if (state && (state.mode === 'own' || state.mode === 'bridge')) { dialogMode = state.mode; paintDialogMode(); }
 +          if (state && state.connected && state.url) {
 +            try {
@@ -1085,7 +1118,7 @@ index 0000000..af4a329
 +      if (!document.hidden) refreshBridgeStatus(false);
 +    });
 +    // 兜底定时复查（30 秒一次；查询本身有 checking 互斥，不会叠加）
-+    setInterval(function () { refreshBridgeStatus(false); }, 30000);
++    setInterval(function () { refreshBridgeStatus(false); }, 4000);
 +
 +    hostEl.addEventListener('input', function () { syncCodeVisibility(); });
 +
