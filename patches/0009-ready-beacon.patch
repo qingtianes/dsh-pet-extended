@@ -26,10 +26,10 @@
 
 diff --git a/src/host/bridge-ready.ts b/src/host/bridge-ready.ts
 new file mode 100644
-index 0000000..f8d5417
+index 0000000..f0281bd
 --- /dev/null
 +++ b/src/host/bridge-ready.ts
-@@ -0,0 +1,77 @@
+@@ -0,0 +1,81 @@
 +/**
 + * [PATCH 0009] 渲染端就绪报到：告诉桥"我现在真的能画了"。
 + *
@@ -64,18 +64,22 @@ index 0000000..f8d5417
 +}
 +
 +/** 已经报到成功 */
-+let done = false
++/** 上次报到成功的时间（心跳用：桥重载后最多等 HEARTBEAT_MS 就恢复推送） */
++let lastOkAt = 0
 +/** 上次尝试时间（失败退避用） */
 +let lastAttempt = 0
 +/** 失败后多久再试 */
 +const RETRY_COOLDOWN_MS = 60_000
++/** 心跳间隔：桥重载后最多等这么久就恢复推送 */
++const HEARTBEAT_MS = 60_000
 +
 +/**
 + * 向桥报到一次（幂等）。
 + * @param userRoot - dsh-pet 用户数据目录
 + */
 +export async function notifyBridgeReady(userRoot: string): Promise<void> {
-+  if (done) return
++  const now0 = Date.now()
++  if (lastOkAt > 0 && now0 - lastOkAt < HEARTBEAT_MS) return
 +  const now = Date.now()
 +  if (now - lastAttempt < RETRY_COOLDOWN_MS) return
 +  lastAttempt = now
@@ -83,13 +87,13 @@ index 0000000..f8d5417
 +  const cfg = await readBridgeConfig(userRoot)
 +  // 没配桥（独立自己跑）：不必再试，省得每轮都读文件
 +  if (cfg === null) {
-+    done = true
++    lastOkAt = Date.now()
 +    return
 +  }
 +
 +  const base = cfg.url.replace(/\/+$/, '')
 +  if (base === '') {
-+    done = true
++    lastOkAt = Date.now()
 +    return
 +  }
 +  const headers: Record<string, string> = { 'content-type': 'application/json' }
@@ -102,13 +106,13 @@ index 0000000..f8d5417
 +      body: JSON.stringify({}),
 +      signal: AbortSignal.timeout(5000),
 +    })
-+    if (r.ok) done = true
++    if (r.ok) lastOkAt = Date.now()
 +  } catch {
 +    // 桥没起 / 还没配对：下次轮询再试
 +  }
 +}
 diff --git a/src/host/index.ts b/src/host/index.ts
-index 2c94cbc..e15dba1 100644
+index 2c94cbc..4c9fde7 100644
 --- a/src/host/index.ts
 +++ b/src/host/index.ts
 @@ -17,13 +17,14 @@ import { createBalancePoll } from './plugin/balance-poll.ts';
@@ -127,7 +131,7 @@ index 2c94cbc..e15dba1 100644
  import type { PetRouteDeps } from './routes/types.ts';
  
  /** 插件行 id（与 cordis.patch.yml 一致） */
-@@ -103,16 +104,27 @@ export function apply(ctx: any): void {
+@@ -103,16 +104,28 @@ export function apply(ctx: any): void {
      ...balancePoll,
      ...desktopHelper,
      ...sessionNotify,
@@ -137,7 +141,8 @@ index 2c94cbc..e15dba1 100644
 +    // [PATCH 0009] 渲染端第一次轮询时向桥报到（桥据此决定何时开始推气泡）
 +    // [PATCH 0009] 启动即自愈连桥：DSH 重启换了端口也能自己修好，不必等用户开设置页
 +    onSurfaceAlive: () => {
-+      void notifyBridgeReady(userRoot)
++      // 报到只是旁路：失败（桥没起/网络抖动/代码 bug）绝不能让宿主崩掉
++      void notifyBridgeReady(userRoot).catch(() => {})
 +    },
      voice: createVoiceService({ userRoot, log }),
      // 语音识别：能力来自宿主（DSH 的 speechToText），没启用时服务自己在调用时回 unsupported
@@ -147,7 +152,7 @@ index 2c94cbc..e15dba1 100644
 +  // 等渲染端第一次轮询时再由 onSurfaceAlive 正式报到。
 +  void ensureBridgeConnected().then((url) => {
 +    if (url !== '') log.info(`[dsh-pet] 桥已就绪：${url}`);
-+  });
++  }).catch(() => {});
 +
    const httpRoute = createHttpRoute(deps);
    registerHttpRoute(ctx, httpRoute.handlePetRoute);
