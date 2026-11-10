@@ -31,10 +31,10 @@
 
 diff --git a/src/standalone/server/bridge-handler.ts b/src/standalone/server/bridge-handler.ts
 new file mode 100644
-index 0000000..ebaad84
+index 0000000..5d193c6
 --- /dev/null
 +++ b/src/standalone/server/bridge-handler.ts
-@@ -0,0 +1,259 @@
+@@ -0,0 +1,193 @@
 +/**
 + * 「连接 DSH」的服务端处理器：把设置页填的地址 + 6 位配对码变成一条可用的桥连接。
 + *
@@ -59,105 +59,36 @@ index 0000000..ebaad84
 +import { repairBridge, checkBridge } from './bridge-repair.ts'
 +import { dialogModePath, type DialogMode } from '../../host/dialog-mode.ts'
 +
-+/** 连接超时：短码换密钥要跨网络，给宽一点。 */
-+const CONNECT_TIMEOUT_MS = 15_000
-+
-+/** dsh-pet 的用户数据目录（与 memory.json 同一个）。 */
-+function petHome(): string {
-+  const root = process.env.DSH_HOME?.trim() || join(homedir(), '.dsh')
-+  return join(root, 'dsh-pet')
-+}
-+
-+function bridgeFile(): string {
-+  return join(petHome(), 'bridge.json')
-+}
-+
-+/** 读请求体并解析成 JSON。 */
-+async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
-+  const chunks: Buffer[] = []
-+  await new Promise<void>((resolve, reject) => {
-+    req.on('data', (chunk: Buffer) => chunks.push(Buffer.from(chunk)))
-+    req.once('end', resolve)
-+    req.once('error', reject)
-+  })
-+  const text = Buffer.concat(chunks).toString('utf8')
-+  if (!text) return {}
-+  const parsed: unknown = JSON.parse(text)
-+  return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
-+    ? (parsed as Record<string, unknown>)
-+    : {}
-+}
-+
-+/** base 是不是指向本机（本机可以自动取配对码，不用人抄）。 */
-+function isLocalBase(base: string): boolean {
-+  try {
-+    const u = new URL(base)
-+    return u.hostname === '127.0.0.1' || u.hostname === 'localhost' || u.hostname === '[::1]' || u.hostname === '::1'
-+  } catch {
-+    return false
-+  }
-+}
-+
 +/**
-+ * base 是不是「本机或内网」——这类可以直接自动取配对码。
++ * [PATCH] 工具通道自检：**桥 → 桌宠的写接口**需要 x-dsh-pet-token。
 + *
-+ * 依据：桥那边的配对页**只对内网/本机开放**（公网访问一律 403），
-+ * 所以内网自动取码并不会扩大暴露面；公网/域名则必须人抄一次。
++ * 为什么单独显示：连接状态绿只代表"桥探得通"，不代表"她调 pet_say 能成"。
++ * 这两件事用的是**不同的凭据**（桥用配对密钥；写桌宠用 runtime token），
++ * 之前 tools.js 压根没带 token，界面全绿但她的工具永远失败 —— 用户完全看不出来。
++ *
++ * 怎么探而不改桌面：打一次 body 为空的 /broadcast。鉴权在参数校验之前，
++ *   403                        → 令牌被拒
++ *   200 / 400(bad-request)     → 令牌有效（text 为空必然被拒，不会有副作用）
 + */
-+function isPrivateBase(base: string): boolean {
-+  if (isLocalBase(base)) return true
++async function probeToolChannel(bridgeUrl: string): Promise<'ok' | 'token-rejected' | 'unreachable'> {
++  if (bridgeUrl === '') return 'unreachable'
 +  try {
-+    const host = new URL(base).hostname
-+    if (host.startsWith('10.')) return true
-+    if (host.startsWith('192.168.')) return true
-+    const m = /^172\.(\d+)\./.exec(host)
-+    if (m !== null) {
-+      const second = Number(m[1])
-+      if (second >= 16 && second <= 31) return true
-+    }
-+    return false
++    // 问桥：桥自己会用 runtime token 去探一次桌宠写接口（见 routes.js 的 /health.petToken）。
++    // 为什么不在桌宠进程里自己调自己：那样会在同一进程里再打一次自己的 HTTP，
++    // 实测会把进程打崩（连接被强断）。让桥（另一个进程）去探，安全且更贴近真实链路。
++    const res = await fetch(bridgeUrl.replace(/\/+$/, '') + '/health', {
++      signal: AbortSignal.timeout(6000),
++    })
++    if (!res.ok) return 'unreachable'
++    const j = (await res.json()) as { petToken?: unknown }
++    if (j.petToken === 'ok') return 'ok'
++    if (j.petToken === 'rejected') return 'token-rejected'
++    return 'unreachable'
 +  } catch {
-+    return false
++    return 'unreachable'
 +  }
 +}
 +
-+/**
-+ * 本机时自己去桥的配对页拿短码 —— 这样"这台电脑"这条路用户一个数字都不用填。
-+ * 非本机不走这里（跨网络自动取码等于把凭据公开）。
-+ */
-+async function fetchShortCodeLocally(base: string): Promise<string> {
-+  try {
-+    const r = await fetch(`${base}/pair?json=1`, { signal: AbortSignal.timeout(CONNECT_TIMEOUT_MS) })
-+    if (!r.ok) return ''
-+    const json = (await r.json()) as { shortCode?: unknown }
-+    return typeof json.shortCode === 'string' ? json.shortCode : ''
-+  } catch {
-+    return ''
-+  }
-+}
-+
-+/** 把用户填的 base 规范成 `<...>/pet-bridge`。 */
-+function normalizeBase(raw: string): string {
-+  const base = raw.trim().replace(/\/+$/, '')
-+  if (base === '') return ''
-+  if (/\/pet-bridge$/.test(base)) return base
-+  return `${base}/pet-bridge`
-+}
-+
-+/** 读当前连接状态：**永不返回密钥本身**。 */
-+async function readState(): Promise<{ connected: boolean; url?: string }> {
-+  try {
-+    const json = JSON.parse(await readFile(bridgeFile(), 'utf8')) as { url?: unknown }
-+    if (typeof json.url === 'string' && json.url !== '') return { connected: true, url: json.url }
-+    return { connected: false }
-+  } catch {
-+    return { connected: false }
-+  }
-+}
-+
-+/**
-+ * 处理器：GET 读状态 / POST 连接 / DELETE 断开。
-+ */
 +export function bridgeHandler(): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
 +  return async (req, res) => {
 +    if (req.method === 'GET') {
@@ -174,7 +105,10 @@ index 0000000..ebaad84
 +      } catch {
 +        mode = null
 +      }
-+      sendJson(res, 200, { connected: r.reachable, url: r.url, repaired: r.repaired, mode })
++      // [PATCH] toolChannel：桥 → 桌宠写接口的令牌自检。连接绿只说明"桥探得通"，
++      // 不代表"她调 pet_say 能成" —— 那是另一套凭据（runtime token），必须单独显示。
++      const toolChannel = r.reachable ? await probeToolChannel(r.url) : 'unreachable'
++      sendJson(res, 200, { connected: r.reachable, url: r.url, repaired: r.repaired, mode, toolChannel })
 +      return
 +    }
 +
@@ -673,7 +607,7 @@ index f18b1b1..08ca04c 100644
    '})();',
  ].join('\n');
 diff --git a/src/standalone/settings-page/chrome.ts b/src/standalone/settings-page/chrome.ts
-index 8e00556..b93a560 100644
+index 8e00556..4a29983 100644
 --- a/src/standalone/settings-page/chrome.ts
 +++ b/src/standalone/settings-page/chrome.ts
 @@ -1,55 +1,66 @@
@@ -766,7 +700,7 @@ index 8e00556..b93a560 100644
 +<div class="footer"><p class="status" id="pet-status" role="status" aria-live="polite"></p><button class="btn primary" id="pet-save" type="button" disabled>保存</button></div>
 +<div class="card" id="bridge-card"><div class="cardHead"><h2 class="cardTitle">连接 DSH 桥插件</h2></div>
 +<p class="cardHint">如需使用：先去 GitHub（地址：__________）下载桥插件，装到目标 DSH 里，再回这里连上。<br>目的是让桌宠接上你养的那条鱼 —— 你说的话进到 DSH / QQ 那个对话，回复也从那边回来，同一份记忆。</p>
-+<div class="statusRow"><span class="statusDot isWarn" id="bridge-dot" aria-hidden="true"></span><p class="status" id="bridge-state" role="status" aria-live="polite">正在检查连接…</p></div>
++<div class="statusRow"><span class="statusDot isWarn" id="bridge-dot" aria-hidden="true"></span><p class="status" id="bridge-state" role="status" aria-live="polite">正在检查连接…</p></div><div class="statusRow"><span class="statusDot" id="bridge-tool-dot" aria-hidden="true"></span><p class="status" id="bridge-tool-state" role="status" aria-live="polite">工具通道：检查中…</p></div>
 +<div class="field"><span class="fieldLabel" id="bridge-where-label">DSH 在哪台机器</span><div id="bridge-where-host"></div></div>
 +<div class="field" id="bridge-remote-host" hidden><label for="bridge-host">地址</label><input id="bridge-host" type="text" maxlength="200" spellcheck="false" placeholder="192.168.1.9 或 your-domain.com" aria-describedby="bridge-host-note"><p class="fieldHint" id="bridge-host-note">局域网填内网 IP；用域名就填域名（域名会自动走 https）。</p></div>
 +<div class="field"><label for="bridge-port">端口</label><input id="bridge-port" type="number" min="1" max="65535" inputmode="numeric" placeholder="自动查找" aria-describedby="bridge-port-note"><p class="fieldHint" id="bridge-port-note">一般不用管：选「这台电脑」时桌宠会自己查端口。查不到再手填（DSH 网页地址栏里那个数字）。</p></div>
@@ -800,10 +734,10 @@ index 8e00556..b93a560 100644
 +</body></html>`;
 diff --git a/src/standalone/settings-page/script/bridge.ts b/src/standalone/settings-page/script/bridge.ts
 new file mode 100644
-index 0000000..037227f
+index 0000000..5aa1773
 --- /dev/null
 +++ b/src/standalone/settings-page/script/bridge.ts
-@@ -0,0 +1,356 @@
+@@ -0,0 +1,379 @@
 +/**
 + * 设置页「连接 DSH」卡片的前端脚本。
 + *
@@ -826,6 +760,8 @@ index 0000000..037227f
 +  (function bridgeCard() {
 +    var stateEl = document.getElementById('bridge-state');
 +    var dotEl = document.getElementById('bridge-dot');
++    var toolDotEl = document.getElementById('bridge-tool-dot');
++    var toolStateEl = document.getElementById('bridge-tool-state');
 +    var whereHost = document.getElementById('bridge-where-host');
 +    var codeToggleHost = document.getElementById('bridge-code-toggle-host');
 +    var hostField = document.getElementById('bridge-remote-host');
@@ -851,6 +787,25 @@ index 0000000..037227f
 +     * 点灯：ok=绿(已就绪) / warn=黄(正在连、或自愈中) / bad=红(没连上)
 +     * 绿与黄带呼吸动画（CSS 里按 prefers-reduced-motion 自动降级）
 +     */
++    /**
++     * 第二条状态：工具通道（她调 pet_say / pet_action / pet_move 能不能成）。
++     * 和上面那条不是同一件事：连接绿灯只说明"桥探得通"，
++     * 写桌宠用的是 runtime token，两套凭据。
++     */
++    function paintToolChannel(kind) {
++      if (!toolDotEl || !toolStateEl) return;
++      if (kind === 'ok') {
++        toolDotEl.className = 'statusDot isOk';
++        toolStateEl.textContent = '工具通道正常 —— 她能让你看见气泡、演动作、走路';
++      } else if (kind === 'token-rejected') {
++        toolDotEl.className = 'statusDot isBad';
++        toolStateEl.textContent = '工具通道不通：桌宠拒绝了令牌（她的 pet_say 会失败）—— 从桌面托盘菜单重新打开设置一次即可恢复';
++      } else {
++        toolDotEl.className = 'statusDot isBad';
++        toolStateEl.textContent = '工具通道：桌宠没有响应';
++      }
++    }
++
 +    function setDot(kind) {
 +      if (!dotEl) return;
 +      dotEl.className = 'statusDot' + (kind === 'ok' ? ' isOk' : kind === 'warn' ? ' isWarn' : ' isBad');
@@ -909,6 +864,7 @@ index 0000000..037227f
 +    function render(state) {
 +      if (state && state.connected) {
 +        setDot('ok');
++        paintToolChannel(state.toolChannel);
 +        // repaired = DSH 端口变了、桌宠自己找到了新端口 —— 得让用户知道发生了什么
 +        stateEl.textContent =
 +          (state.repaired ? '已连接（端口变了，已自动重连）· ' : '已连接 · ') + state.url;
@@ -917,6 +873,7 @@ index 0000000..037227f
 +        if (disconnectBtn) disconnectBtn.hidden = false;
 +      } else {
 +        setDot('bad');
++        paintToolChannel('unreachable');
 +        stateEl.textContent = state && state.url
 +          ? '连接已断开（DSH 可能重启过、端口变了）—— 点「连接」重新找一次'
 +          : '未连接 —— 现在只有桌宠自己说话，接不到你的小鱼';
