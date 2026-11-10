@@ -34,6 +34,24 @@
 #   实测：HTTP 200、content-type audio/mpeg、1644 字节
 #
 
+diff --git a/package.json b/package.json
+index 378ee6e..31d88fc 100644
+--- a/package.json
++++ b/package.json
+@@ -104,12 +104,13 @@
+   "dependencies": {
+     "@andresaya/edge-tts": "^1.9.1",
+     "@anthropic-ai/sdk": "0.135.0",
+     "@electron-internal/extract-zip": "^1.0.5",
+     "@electron/get": "^5.1.0",
+     "openai": "7.39.0",
++    "ws": "^8.18.0",
+     "zod": "4.6.7"
+   },
+   "dsh": {
+     "bundle": {
+       "patch": "./cordis.patch.yml"
+     },
 diff --git a/src/host/plugin/setup.ts b/src/host/plugin/setup.ts
 index d64aa71..e9966d0 100644
 --- a/src/host/plugin/setup.ts
@@ -80,7 +98,7 @@ index d64aa71..e9966d0 100644
        register: registerBalanceProvider,
 diff --git a/src/host/voice/http-tts-impl.ts b/src/host/voice/http-tts-impl.ts
 new file mode 100644
-index 0000000..329c30d
+index 0000000..c4f2371
 --- /dev/null
 +++ b/src/host/voice/http-tts-impl.ts
 @@ -0,0 +1,557 @@
@@ -498,7 +516,7 @@ index 0000000..329c30d
 +
 +  // 动态取 ws：只用它连一次，不值得为它在顶层强依赖
 +  const { WebSocket } = await import('ws').catch(() => {
-+    throw new Error('百炼需要 ws 依赖（node_modules 里没有 ws）')
++    throw new Error('百炼需要 ws 依赖：在桌宠目录执行 npm i ws（本补丁已把它写进 package.json，重新 npm i 即可）')
 +  })
 +
 +  const taskId = randomUUID()

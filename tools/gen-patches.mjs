@@ -141,6 +141,9 @@ const PATCHES = [
       'src/host/voice/http-tts-impl.ts',
       'src/host/voice/http-tts.ts',
       'src/host/plugin/setup.ts',
+      // 百炼（WebSocket 克隆音色）要 ws：openai 7.x 只把它标成 optional peer，
+      // 干净安装不会有 → 必须由我们在 package.json 里显式声明
+      'package.json',
     ],
     header: `# Patch 0004 —— 独立模式接上 11 家第三方 TTS
 #
@@ -428,6 +431,10 @@ for (const p of PATCHES) {
   const tmp = mkdtempSync(path.join(tmpdir(), 'patch-selfcheck-'))
   try {
     cpSync(path.join(PRISTINE, 'src'), path.join(tmp, 'src'), { recursive: true })
+    // package.json 也在补丁范围内（ws 依赖），自检必须一起比
+    if (fs.existsSync(path.join(PRISTINE, 'package.json'))) {
+      cpSync(path.join(PRISTINE, 'package.json'), path.join(tmp, 'package.json'))
+    }
     run('git', ['init', '-q'], { cwd: tmp })
     const files = fs
       .readdirSync(OUT_DIR)
@@ -448,6 +455,12 @@ for (const p of PATCHES) {
       }
       dfs(root)
       return out.sort()
+    }
+    if (fs.existsSync(path.join(PATCHED, 'package.json')) && fs.existsSync(path.join(tmp, 'package.json'))) {
+      const a = fs.readFileSync(path.join(PATCHED, 'package.json'), 'utf8').replace(/\r\n/g, '\n')
+      const b = fs.readFileSync(path.join(tmp, 'package.json'), 'utf8').replace(/\r\n/g, '\n')
+      console.log(a === b ? '  ✓ package.json 一致（含 ws 依赖）' : '  ✗ package.json 不一致！')
+      if (a !== b) process.exitCode = 1
     }
     const mine = walk(path.join(PATCHED, 'src'))
     const theirs = walk(path.join(tmp, 'src'))
