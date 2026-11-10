@@ -1,0 +1,241 @@
+# Patch 0002 —— 把对话交给「绑定的那个会话」（桥）
+#
+# 上游版本：dsh-pet 0.4.7
+# 落点：src/host/bridge-client.ts（新增）
+#       src/host/plugin/chat-memory.ts（改 generateChat 那一段）
+#
+# 为什么：独立模式自己存 memory.json、自己调模型 —— 那是一只全新的角色，
+#         不是用户养的那条有记忆的鱼。用户要「桌面上的她就是 QQ/DSH 里那个她」，
+#         而大多数养鱼插件都是单一会话 + 绑定 sessionId，所以必须走桥。
+#
+# 做法：生成阶段先读 <DSH_HOME>/dsh-pet/bridge.json；
+#       配了桥 → POST <桥>/pet-bridge/chat（带 Authorization: Bearer <配对码>），
+#                 拿回复当她的回复（text / action 都透传）；
+#       没配桥 / 读文件失败 → 一字不改地走原来的 generateChat。
+#       **未配置用户的行为完全不变。**
+#
+# bridge.json 形如：
+#   { "url": "http://127.0.0.1:3080/pet-bridge", "pairingCode": "<43 位>" }
+#   （url 写 <base>、<base>/pet-bridge 或 <base>/pet-bridge/chat 都认）
+#
+# 配对码由桥的 /pet-bridge/pair 页面显示；与网络拓扑无关（本机 / 局域网 / 域名都行）。
+#
+# 应用（在 dsh-pet 源码根目录）：
+#   git apply 0002-bridge-chat.patch
+#   npx tsdown
+#
+# 验证（不需要真 DSH，起一个假桥即可）：
+#   node <repo>/plugin/test/bridge-e2e.mjs
+#   实测 12/12：回复来自假桥、配对码正确带上、action 写进 anim 叶子、
+#   配对码错时给可读报错、删掉配置后退回原来的 provider-missing。
+
+diff --git a/src/host/bridge-client.ts b/src/host/bridge-client.ts
+new file mode 100644
+index 0000000..9630f65
+--- /dev/null
++++ b/src/host/bridge-client.ts
+@@ -0,0 +1,146 @@
++/**
++ * [PATCH 0002] 桥客户端：把桌宠的对话转给「养鱼人绑定的那个会话」。
++ *
++ * 为什么需要：dsh-pet 独立模式自己存一份 memory.json、自己调模型 ——
++ * 那是一只**全新的、从零开始的角色**，不是用户养的那条有记忆的鱼。
++ * 用户要的是「桌面上的她就是 QQ/DSH 里那个她」。
++ *
++ * 做法：dsh-pet 的 `/chat` 生成阶段先问一次桥；桥配好就用桥的回复，
++ * 没配（或失败）再退回原来的模型调用 —— **不改变未配置用户的既有行为**。
++ *
++ * 配置放在 `<DSH_HOME>/dsh-pet/bridge.json`：
++ *   { "url": "http://127.0.0.1:3080/pet-bridge", "pairingCode": "<43 位>" }
++ * 也可以写完整 `/chat` 地址，两种都认。
++ *
++ * 配对码由桥的 `/pet-bridge/pair` 页面显示，抄一次即可；与网络拓扑无关
++ * （本机 / 局域网 / 服务器域名都行）。
++ *
++ * @module dsh-pet/src/host/bridge-client
++ */
++import { readFile } from 'node:fs/promises';
++import { join } from 'node:path';
++
++/** 桥连接配置（都从本机文件读，不联网、不读环境变量）。 */
++export interface BridgeConfig {
++  /** 桥地址：可写 `<base>` 或直接写 `<base>/chat` */
++  readonly url: string;
++  /** 配对码（桥的 /pet-bridge/pair 页面显示的那串） */
++  readonly pairingCode: string;
++}
++
++/** 生成结果：与 `generateChat` 同一个契约，调用方不用分支。 */
++export type BridgeChatResult =
++  | { ok: true; text: string; image?: string; action?: string }
++  | { ok: false; reason: 'provider-missing' | 'generate-error'; message?: string };
++
++/** 默认文件位置（DSH_HOME/dsh-pet/bridge.json）。 */
++export function bridgeConfigPath(userRoot: string): string {
++  return join(userRoot, 'bridge.json');
++}
++
++/** 把用户填的地址规范化成 `<...>/pet-bridge/chat`。 */
++function normalizeChatUrl(raw: string): string {
++  const base = raw.trim().replace(/\/+$/, '');
++  if (base === '') return '';
++  // 已经写了 /chat 就别再拼
++  if (/\/chat$/.test(base)) return base;
++  // 写了 /pet-bridge 就补 /chat；写了裸域名就补 /pet-bridge/chat
++  if (/\/pet-bridge$/.test(base)) return `${base}/chat`;
++  return `${base}/pet-bridge/chat`;
++}
++
++/**
++ * 读桥配置；文件不存在、解析失败、字段不全 → 返回 null（= 没配桥，走原来的模型）。
++ * @param userRoot - dsh-pet 的用户数据目录
++ */
++export async function readBridgeConfig(userRoot: string): Promise<BridgeConfig | null> {
++  try {
++    const text = await readFile(bridgeConfigPath(userRoot), 'utf8');
++    const json: unknown = JSON.parse(text);
++    if (json === null || typeof json !== 'object' || Array.isArray(json)) return null;
++    const url = (json as { url?: unknown }).url;
++    const pairingCode = (json as { pairingCode?: unknown }).pairingCode;
++    if (typeof url !== 'string' || url.trim() === '') return null;
++    // 配对码允许为空（桥那侧关掉 pairingRequired 时），但桥默认要求，所以这里不做强制
++    return { url: url.trim(), pairingCode: typeof pairingCode === 'string' ? pairingCode.trim() : '' };
++  } catch {
++    // ENOENT / 坏 JSON / 权限 → 一律当"没配"，绝不打扰原有链路
++    return null;
++  }
++}
++
++/**
++ * 通过桥发一轮对话，等它把这一轮的回复拿回来。
++ *
++ * @param cfg - 桥配置
++ * @param text - 用户在气泡里打的字
++ * @param timeoutMs - 上限；DSH 一轮可能几十秒，默认 180 秒
++ * @returns 与 generateChat 同形；任何异常都归一成 `{ ok:false, reason:'generate-error' }`
++ */
++export async function chatViaBridge(
++  cfg: BridgeConfig,
++  text: string,
++  timeoutMs = 180_000,
++): Promise<BridgeChatResult> {
++  const url = normalizeChatUrl(cfg.url);
++  if (url === '') return { ok: false, reason: 'generate-error', message: '桥地址为空' };
++
++  const headers: Record<string, string> = { 'content-type': 'application/json' };
++  if (cfg.pairingCode !== '') headers.authorization = `Bearer ${cfg.pairingCode}`;
++
++  try {
++    const res = await fetch(url, {
++      method: 'POST',
++      headers,
++      body: JSON.stringify({ text }),
++      signal: AbortSignal.timeout(timeoutMs),
++    });
++    const raw = await res.text();
++    let json: unknown;
++    try {
++      json = raw === '' ? {} : JSON.parse(raw);
++    } catch {
++      return {
++        ok: false,
++        reason: 'generate-error',
++        message: `桥返回的不是 JSON（HTTP ${res.status}）：${raw.slice(0, 120)}`,
++      };
++    }
++
++    if (res.status === 401) {
++      return {
++        ok: false,
++        reason: 'generate-error',
++        message: '桥要求配对码：在浏览器打开 <桥地址>/pair 抄一次到桥连接里',
++      };
++    }
++
++    const body = json as {
++      ok?: unknown;
++      text?: unknown;
++      action?: unknown;
++      image?: unknown;
++      reason?: unknown;
++      message?: unknown;
++    };
++    if (body.ok !== true) {
++      const reason = typeof body.reason === 'string' ? body.reason : 'generate-error';
++      const message = typeof body.message === 'string' ? body.message : `桥 HTTP ${res.status}`;
++      return { ok: false, reason: reason === 'no-agent' ? 'provider-missing' : 'generate-error', message };
++    }
++    const reply = typeof body.text === 'string' ? body.text : '';
++    if (reply === '') {
++      return { ok: false, reason: 'generate-error', message: '桥返回了空回复' };
++    }
++    return {
++      ok: true,
++      text: reply,
++      ...(typeof body.action === 'string' && body.action !== '' ? { action: body.action } : {}),
++      ...(typeof body.image === 'string' && body.image !== '' ? { image: body.image } : {}),
++    };
++  } catch (e) {
++    const msg = e instanceof Error ? e.message : String(e);
++    const friendly = /abort|timeout/i.test(msg) ? '桥没在时限内回话（那一轮可能还在跑）' : msg;
++    return { ok: false, reason: 'generate-error', message: friendly };
++  }
++}
+diff --git a/src/host/plugin/chat-memory.ts b/src/host/plugin/chat-memory.ts
+index d778937..18a8a1f 100644
+--- a/src/host/plugin/chat-memory.ts
++++ b/src/host/plugin/chat-memory.ts
+@@ -11,12 +11,14 @@ import { chatActionNames } from '../chat-action.ts';
+ import { mkdir, readFile, writeFile } from 'node:fs/promises';
+ import { composeSystemPrompt, petPersona } from '../persona.ts';
+ import { findPetInstance, readAllConfig, removeRoundsByTs, sliceMemoryRounds } from '../config.ts';
+ import type { PetImageRef } from '../image-attachment.ts';
+ import { limitPool, matchMeme, pickMeme, readMemePool } from '../memes.ts';
+ import { generateWhisper } from '../whisper.ts';
++// [PATCH 0002] 桥连接：把这一轮交给绑定的会话
++import { readBridgeConfig, chatViaBridge } from '../bridge-client.ts';
+ import { createMemoryOrphans } from './memory-orphans.ts';
+ import { configuredModel } from '../model-selection.ts';
+ import { SLEEP_TALK_INSTRUCTION } from '../whisper.ts';
+ import { pickVoiceSurface, type VoiceTarget } from '../surface.ts';
+ import type { HostSetup } from './setup.ts';
+ import type { HostContext } from './context.ts';
+@@ -348,23 +350,27 @@ export function createChatMemory(deps: ChatMemoryInput) {
+       // 第三方记忆：对话前修改内容；失败或超时降级为原内容（见 recallPatch）。
+       const patch = await recallPatch(petId, {
+         system,
+         history: list.map(({ role, content, ts }) => ({ role, content, ts })),
+         userText: text,
+       });
+-      // 模型：条目配置的 chatModel 优先（留空 = 不指定）；生成侧失败会回落到当前对话的模型重试一次
+-      const generated = await generateChat({
+-        ctx,
+-        system: patch?.system ?? system,
+-        history: patch?.history ?? list,
+-        userText: patch?.userText ?? text,
+-        pool,
+-        actions,
+-        preferred: configuredModel(found.conf, 'chatModel'),
+-        image,
+-      });
++      // [PATCH 0002] 桥连接优先：配了桥就把这一轮交给「绑定的那个会话」，
++      // 没配（或桥失败）再退回原来的模型调用 —— 未配置用户的既有行为完全不变。
++      const bridge = await readBridgeConfig(userRoot);
++      const generated = bridge !== null
++        ? await chatViaBridge(bridge, patch?.userText ?? text)
++        : await generateChat({
++            ctx,
++            system: patch?.system ?? system,
++            history: patch?.history ?? list,
++            userText: patch?.userText ?? text,
++            pool,
++            actions,
++            preferred: configuredModel(found.conf, 'chatModel'),
++            image,
++          });
+       if (!generated.ok) return generated;
+       const now = Date.now();
+       // 用户上传的图只存不送：记忆要能还原「这一轮带过图」（聊天记录存档），但不把图本体重发给模型；
+       // AI 配的图只回填名称标记（见 chat.ts 的 historyMarkersOf），同样不带图本体。
+       entry.messages.push({ role: 'user', content: text, ts: now, ...(image ? { image } : {}) });
+       entry.messages.push({

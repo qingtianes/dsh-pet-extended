@@ -1,0 +1,160 @@
+#!/usr/bin/env node
+/**
+ * 从「上游原始源码」和「我们打过补丁的源码」生成标准 patch 文件。
+ *
+ * 做法：临时 git 仓库里先提交原始版，再覆盖成打过补丁的版本，git diff 出来。
+ * 这样新增文件 / 修改文件都能正确表达，且路径是标准的 a/ b/ 前缀（-p1 可直接应用）。
+ *
+ * 用法：
+ *   node tools/gen-patches.mjs                     # 生成全部
+ *   node tools/gen-patches.mjs --only 0002         # 只生成某个
+ *
+ * 依赖：
+ *   原始源码  <PRISTINE>/src          （npm 包解压后的 package/src）
+ *   打过补丁  <PATCHED>/src           （upstream/src）
+ */
+import fs from 'node:fs'
+import path from 'node:path'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, cpSync, writeFileSync, mkdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+
+const PRISTINE = 'E:/DHS/_ref/dsh-pet-npm/package'
+const PATCHED = 'E:/DHS/dafeiyu-pet-047/upstream'
+const OUT_DIR = 'E:/DHS/dafeiyu-pet-047/patches'
+
+/** 补丁定义：一个补丁 = 一组文件 + 头部说明 */
+const PATCHES = [
+  {
+    id: '0001',
+    file: '0001-chat-panel-missing-t.patch',
+    files: ['src/standalone/settings-page/chat-mount.ts'],
+    header: `# Patch 0001 —— 独立模式「对话」面板空白（上游 bug）
+#
+# 上游版本：dsh-pet 0.4.7
+# 落点：src/standalone/settings-page/chat-mount.ts
+#
+# 现象：设置页「对话」整块空白。消息其实都写进了 <DSH_HOME>/dsh-pet/memory.json，
+#       GET /dsh-pet-7340/chat?pet=main 也能读到，只是界面渲染不出来。
+#
+# 原因：client/chat/runtime.ts 的 ChatPanelRuntime 要求 h / useState / useEffect /
+#       useRef / t 五个成员，而 chat-mount.ts 只注入了前四个（少 t = 文案翻译函数），
+#       又用 as unknown as 把类型检查绕过去了。面板首次渲染调 rt.t() 抛
+#       TypeError: t is not a function → React 整棵树崩 → #pet-chat-root 里空无一人。
+#
+# 修法：从 client/chat/locales 取字典（按浏览器语言挑一份），实现最小 t 并注入。
+#
+# 应用（在 dsh-pet 源码根目录）：
+#   git apply 0001-chat-panel-missing-t.patch
+#   npx tsdown
+#
+# 验证：重启独立模式，打开设置页「对话」，应看到标签、工具条与底部输入框
+#       （没有历史时显示「还没有聊过天」）；控制台不应再有 t is not a function。
+#
+# 已实测：git apply --check 干净、tsdown 构建通过、Playwright 确认渲染。
+`,
+  },
+  {
+    id: '0002',
+    file: '0002-bridge-chat.patch',
+    files: ['src/host/bridge-client.ts', 'src/host/plugin/chat-memory.ts'],
+    header: `# Patch 0002 —— 把对话交给「绑定的那个会话」（桥）
+#
+# 上游版本：dsh-pet 0.4.7
+# 落点：src/host/bridge-client.ts（新增）
+#       src/host/plugin/chat-memory.ts（改 generateChat 那一段）
+#
+# 为什么：独立模式自己存 memory.json、自己调模型 —— 那是一只全新的角色，
+#         不是用户养的那条有记忆的鱼。用户要「桌面上的她就是 QQ/DSH 里那个她」，
+#         而大多数养鱼插件都是单一会话 + 绑定 sessionId，所以必须走桥。
+#
+# 做法：生成阶段先读 <DSH_HOME>/dsh-pet/bridge.json；
+#       配了桥 → POST <桥>/pet-bridge/chat（带 Authorization: Bearer <配对码>），
+#                 拿回复当她的回复（text / action 都透传）；
+#       没配桥 / 读文件失败 → 一字不改地走原来的 generateChat。
+#       **未配置用户的行为完全不变。**
+#
+# bridge.json 形如：
+#   { "url": "http://127.0.0.1:3080/pet-bridge", "pairingCode": "<43 位>" }
+#   （url 写 <base>、<base>/pet-bridge 或 <base>/pet-bridge/chat 都认）
+#
+# 配对码由桥的 /pet-bridge/pair 页面显示；与网络拓扑无关（本机 / 局域网 / 域名都行）。
+#
+# 应用（在 dsh-pet 源码根目录）：
+#   git apply 0002-bridge-chat.patch
+#   npx tsdown
+#
+# 验证（不需要真 DSH，起一个假桥即可）：
+#   node <repo>/plugin/test/bridge-e2e.mjs
+#   实测 12/12：回复来自假桥、配对码正确带上、action 写进 anim 叶子、
+#   配对码错时给可读报错、删掉配置后退回原来的 provider-missing。
+`,
+  },
+]
+
+const onlyIdx = process.argv.indexOf('--only')
+const only = onlyIdx >= 0 ? process.argv[onlyIdx + 1] : null
+
+let generated = 0
+for (const p of PATCHES) {
+  if (only && !p.id.startsWith(only)) continue
+
+  const tmp = mkdtempSync(path.join(tmpdir(), 'patches-'))
+  try {
+    // 1. 空仓库
+    execFileSync('git', ['init', '-q'], { cwd: tmp })
+    execFileSync('git', ['config', 'core.autocrlf', 'false'], { cwd: tmp })
+    execFileSync('git', ['config', 'user.email', 'x@x'], { cwd: tmp })
+    execFileSync('git', ['config', 'user.name', 'x'], { cwd: tmp })
+
+    // 2. 只放这个补丁涉及的文件（原始版），提交
+    //    上游**不存在**的文件（我们新增的）不要建占位 —— 不建才会在 diff 里表现为 new file，
+    //    否则 git apply 会当成"修改已存在的文件"而报 No such file or directory。
+    for (const rel of p.files) {
+      const src = path.join(PRISTINE, rel)
+      if (!fs.existsSync(src)) continue
+      const dst = path.join(tmp, rel)
+      mkdirSync(path.dirname(dst), { recursive: true })
+      cpSync(src, dst)
+    }
+    execFileSync('git', ['add', '-A'], { cwd: tmp })
+    execFileSync('git', ['commit', '-q', '-m', 'base'], { cwd: tmp })
+
+    // 3. 覆盖成打过补丁的版本
+    for (const rel of p.files) {
+      const src = path.join(PATCHED, rel)
+      const dst = path.join(tmp, rel)
+      if (!fs.existsSync(src)) {
+        console.log(`  ! ${rel} 在 patched 里不存在，跳过`)
+        continue
+      }
+      mkdirSync(path.dirname(dst), { recursive: true })
+      cpSync(src, dst)
+    }
+
+    // 4. git diff（新增文件要 git add 才会出现在 diff 里）
+    execFileSync('git', ['add', '-A'], { cwd: tmp })
+    let diff = ''
+    try {
+      diff = execFileSync('git', ['diff', '--cached', '--unified=6'], { cwd: tmp, encoding: 'utf8' })
+    } catch (e) {
+      diff = String(e.stdout || '')
+    }
+
+    if (diff.trim() === '') {
+      console.log(`  ! ${p.id} 没有差异，跳过`)
+      continue
+    }
+
+    mkdirSync(OUT_DIR, { recursive: true })
+    const out = path.join(OUT_DIR, p.file)
+    writeFileSync(out, p.header + '\n' + diff, 'utf8')
+    const lines = (p.header + '\n' + diff).split('\n').length
+    console.log(`  ✓ ${p.file}  ${lines} 行，涉及 ${p.files.length} 个文件`)
+    generated += 1
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
+  }
+}
+
+console.log(`\n生成 ${generated} 个补丁 → ${OUT_DIR}`)

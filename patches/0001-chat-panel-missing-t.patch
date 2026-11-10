@@ -15,18 +15,12 @@
 #
 # 应用（在 dsh-pet 源码根目录）：
 #   git apply 0001-chat-panel-missing-t.patch
-#   # 或： patch -p1 < 0001-chat-panel-missing-t.patch
-#   npx tsdown        # 重新构建，约 0.6 秒/入口
+#   npx tsdown
 #
-# 验证：
-#   重启独立模式，打开设置页 →「对话」，应看到标签、工具条（人设/选择/记忆线/刷新/清空历史）
-#   与底部输入框；没有历史时显示「还没有聊过天」。
-#   浏览器控制台不应再出现 t is not a function。
+# 验证：重启独立模式，打开设置页「对话」，应看到标签、工具条与底部输入框
+#       （没有历史时显示「还没有聊过天」）；控制台不应再有 t is not a function。
 #
-# 已实测：dsh-pet 0.4.7 + npx tsdown 构建通过 + Playwright 打开页面确认渲染。
-#
-# 建议顺带反馈上游：把 chat-mount.ts 里的 as unknown as ChatPanelRuntime 去掉，
-# 让 TypeScript 自己做检查 —— 这个 bug 正是被强制转换掩盖的。
+# 已实测：git apply --check 干净、tsdown 构建通过、Playwright 确认渲染。
 
 diff --git a/src/standalone/settings-page/chat-mount.ts b/src/standalone/settings-page/chat-mount.ts
 index 926ec42..496f140 100644
