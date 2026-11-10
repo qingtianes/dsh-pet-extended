@@ -314,6 +314,42 @@ const PATCHES = [
 # 应用：git apply 0001..0008（按序）&& npx tsdown
 `,
   },
+  {
+    id: '0009',
+    file: '0009-ready-beacon.patch',
+    files: [
+      'src/host/bridge-ready.ts',
+      'src/host/routes/types.ts',
+      'src/host/routes/state.ts',
+      'src/host/index.ts',
+    ],
+    header: `# Patch 0009 —— 渲染端就绪报到 + 启动即自愈连桥
+#
+# 上游版本：dsh-pet 0.4.7
+#
+# 解决的现象：桌宠刚启动那十几秒，桥推来的气泡看不到。
+#   原因不是丢包 —— HTTP 能回 200，但 Electron 窗口还在加载、渲染端画不出来，
+#   而气泡只停留 8 秒，等窗口好了它已经过期。
+#
+# 做法（两件事）：
+#
+# ① 启动即确保连上桥（主人提的「自愈后的连接状态」）
+#    host 启动时跑一次 repairBridge()：探一次，探不通就自动扫端口并改写 bridge.json。
+#    所以 DSH 重启换了端口，桌宠一启动就自己修好，不必等用户去开设置页。
+#    实测日志：[dsh-pet] 桥已就绪：http://127.0.0.1:10166/pet-bridge
+#
+# ② 渲染端真的能画了才向桥报到
+#    判断依据不是猜的：前端每 1 秒轮询 /state，**宿主第一次收到 /state 就是渲染进程已在跑**。
+#    在 host/routes/state.ts 的 rest==='state' 分支加一个可选钩子 onSurfaceAlive，
+#    index.ts 把它接到 bridge-ready.ts → POST <桥>/ready。
+#    桥收到 ready 才开始推气泡；未就绪期间推的会攒下最后一条，就绪后补发。
+#    只报一次，失败退避 60 秒再试；没配桥就置位不再试。
+#
+# 实测：重启桌宠后桥日志出现「pet ready → 开始推气泡」（没有人工触发）。
+#
+# 应用：git apply 0001..0009（按序）&& npx tsdown
+`,
+  },
 ]
 
 const onlyIdx = process.argv.indexOf('--only')

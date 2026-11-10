@@ -1,0 +1,204 @@
+# Patch 0009 —— 渲染端就绪报到 + 启动即自愈连桥
+#
+# 上游版本：dsh-pet 0.4.7
+#
+# 解决的现象：桌宠刚启动那十几秒，桥推来的气泡看不到。
+#   原因不是丢包 —— HTTP 能回 200，但 Electron 窗口还在加载、渲染端画不出来，
+#   而气泡只停留 8 秒，等窗口好了它已经过期。
+#
+# 做法（两件事）：
+#
+# ① 启动即确保连上桥（主人提的「自愈后的连接状态」）
+#    host 启动时跑一次 repairBridge()：探一次，探不通就自动扫端口并改写 bridge.json。
+#    所以 DSH 重启换了端口，桌宠一启动就自己修好，不必等用户去开设置页。
+#    实测日志：[dsh-pet] 桥已就绪：http://127.0.0.1:10166/pet-bridge
+#
+# ② 渲染端真的能画了才向桥报到
+#    判断依据不是猜的：前端每 1 秒轮询 /state，**宿主第一次收到 /state 就是渲染进程已在跑**。
+#    在 host/routes/state.ts 的 rest==='state' 分支加一个可选钩子 onSurfaceAlive，
+#    index.ts 把它接到 bridge-ready.ts → POST <桥>/ready。
+#    桥收到 ready 才开始推气泡；未就绪期间推的会攒下最后一条，就绪后补发。
+#    只报一次，失败退避 60 秒再试；没配桥就置位不再试。
+#
+# 实测：重启桌宠后桥日志出现「pet ready → 开始推气泡」（没有人工触发）。
+#
+# 应用：git apply 0001..0009（按序）&& npx tsdown
+
+diff --git a/src/host/bridge-ready.ts b/src/host/bridge-ready.ts
+new file mode 100644
+index 0000000..f8d5417
+--- /dev/null
++++ b/src/host/bridge-ready.ts
+@@ -0,0 +1,77 @@
++/**
++ * [PATCH 0009] 渲染端就绪报到：告诉桥"我现在真的能画了"。
++ *
++ * 为什么需要：桌宠刚启动那十几秒，HTTP 已经能回 200，但 Electron 窗口还在加载，
++ * 渲染端画不出东西。而气泡只停留 8 秒 —— 桥在这段时间推的气泡等于白发，
++ * 用户看到的就是"没反应"。
++ *
++ * 怎么判断"渲染端活了"：前端每 1 秒轮询 /state，**第一次轮询到达宿主**就说明
++ * 渲染进程已经在跑了（这不是猜，是前端轮询机制本身决定的）。
++ * 所以不需要改渲染端代码，宿主在这一刻向桥报到即可。
++ *
++ * 只报一次：成功后置位，失败退避 60 秒再试（桥没连上时不打扰）。
++ *
++ * @module dsh-pet/src/host/bridge-ready
++ */
++import { readBridgeConfig } from './bridge-client.ts'
++import { repairBridge } from '../standalone/server/bridge-repair.ts'
++
++/**
++ * 启动即确保连上桥：探一次，探不通就自动扫端口并改写配置。
++ *
++ * 这样"DSH 重启后端口变了"不用等用户打开设置页才修 —— 桌宠一启动就自己修好。
++ * @returns 当前可达的桥地址（空 = 没连上）
++ */
++export async function ensureBridgeConnected(): Promise<string> {
++  try {
++    const fixed = await repairBridge()
++    return fixed.reachable ? fixed.url : ''
++  } catch {
++    return ''
++  }
++}
++
++/** 已经报到成功 */
++let done = false
++/** 上次尝试时间（失败退避用） */
++let lastAttempt = 0
++/** 失败后多久再试 */
++const RETRY_COOLDOWN_MS = 60_000
++
++/**
++ * 向桥报到一次（幂等）。
++ * @param userRoot - dsh-pet 用户数据目录
++ */
++export async function notifyBridgeReady(userRoot: string): Promise<void> {
++  if (done) return
++  const now = Date.now()
++  if (now - lastAttempt < RETRY_COOLDOWN_MS) return
++  lastAttempt = now
++
++  const cfg = await readBridgeConfig(userRoot)
++  // 没配桥（独立自己跑）：不必再试，省得每轮都读文件
++  if (cfg === null) {
++    done = true
++    return
++  }
++
++  const base = cfg.url.replace(/\/+$/, '')
++  if (base === '') {
++    done = true
++    return
++  }
++  const headers: Record<string, string> = { 'content-type': 'application/json' }
++  if (cfg.pairingCode !== '') headers.authorization = `Bearer ${cfg.pairingCode}`
++
++  try {
++    const r = await fetch(`${base}/ready`, {
++      method: 'POST',
++      headers,
++      body: JSON.stringify({}),
++      signal: AbortSignal.timeout(5000),
++    })
++    if (r.ok) done = true
++  } catch {
++    // 桥没起 / 还没配对：下次轮询再试
++  }
++}
+diff --git a/src/host/index.ts b/src/host/index.ts
+index 2c94cbc..e15dba1 100644
+--- a/src/host/index.ts
++++ b/src/host/index.ts
+@@ -17,13 +17,14 @@ import { createBalancePoll } from './plugin/balance-poll.ts';
+ import { createChatMemory } from './plugin/chat-memory.ts';
+ import { createSessionNotify } from './plugin/session-notify.ts';
+ import { createPetLookup } from './plugin/pet-lookup.ts';
+ import { createDownloadReport } from './plugin/download-report.ts';
+ import { createWorkStatusBridge } from './plugin/work-status-bridge.ts';
+ import { registerTodoReminders } from './plugin/todo-reminders.ts';
+-import { createVoiceService } from './voice/speak.ts';
++import { createVoiceService } from './voice/speak.ts'
++import { notifyBridgeReady, ensureBridgeConnected } from './bridge-ready.ts';
+ import { createHearService } from './voice/hear.ts';
+ import { TODO_FILE_NAME, TodoStore } from './todo/store.ts';
+ import { join } from 'node:path';
+ import type { PetRouteDeps } from './routes/types.ts';
+ 
+ /** 插件行 id（与 cordis.patch.yml 一致） */
+@@ -103,16 +104,27 @@ export function apply(ctx: any): void {
+     ...balancePoll,
+     ...desktopHelper,
+     ...sessionNotify,
+     ctx,
+     todos,
+     // 语音合成：缓存落 userRoot，失败只留日志，不打断宿主
++    // [PATCH 0009] 渲染端第一次轮询时向桥报到（桥据此决定何时开始推气泡）
++    // [PATCH 0009] 启动即自愈连桥：DSH 重启换了端口也能自己修好，不必等用户开设置页
++    onSurfaceAlive: () => {
++      void notifyBridgeReady(userRoot)
++    },
+     voice: createVoiceService({ userRoot, log }),
+     // 语音识别：能力来自宿主（DSH 的 speechToText），没启用时服务自己在调用时回 unsupported
+     speech: createHearService({ speechToText: () => setup.optionalService('speechToText') }),
+   };
++  // [PATCH 0009] 启动自愈 + 就绪上报链：先确保连上桥（修端口），
++  // 等渲染端第一次轮询时再由 onSurfaceAlive 正式报到。
++  void ensureBridgeConnected().then((url) => {
++    if (url !== '') log.info(`[dsh-pet] 桥已就绪：${url}`);
++  });
++
+   const httpRoute = createHttpRoute(deps);
+   registerHttpRoute(ctx, httpRoute.handlePetRoute);
+ 
+   registerSessionWatch({
+     ctx,
+     cancelTerminalCleanup,
+diff --git a/src/host/routes/state.ts b/src/host/routes/state.ts
+index f11ffe4..ba29c5f 100644
+--- a/src/host/routes/state.ts
++++ b/src/host/routes/state.ts
+@@ -63,12 +63,20 @@ export async function handleStateRoutes(deps: PetRouteDeps, input: RouteInput):
+   // 在这里触发外部调用或模型生成会把所有人的轮询拖死；也不碰磁盘（配置变更信号走 sections.config）。
+   //
+   // 长轮询：带 `?since=&timeout=`（成对必填）时，版本与当前相同就挂起，直到任意叶子被写过或超时；
+   // 不带 = 立刻返回全量。等待语义与 GET /playback/{id} 的 wait 同一套（上限同值、断线同一个 signal）。
+   if (rest === 'state') {
+     if (method !== 'GET') return methodNotAllowed();
++    // [PATCH 0009] 前端第一次轮询 = 渲染进程已在跑 → 通知桥可以开始推气泡了
++    if (typeof deps.onSurfaceAlive === 'function') {
++      try {
++        deps.onSurfaceAlive();
++      } catch {
++        /* 钩子出错不影响状态读取 */
++      }
++    }
+     const headers = { 'cache-control': 'no-cache, no-store' };
+     const parsed = parseStateWaitQuery(url.searchParams.get('since'), url.searchParams.get('timeout'));
+     // since/timeout 是业务参数：给错了是调用方的问题，但仍属「请求已进处理器」
+     if (parsed.kind === 'error') return failResult('bad-request', parsed.error);
+     const current = state.read();
+     // 两者都没传 → 立刻返回；已经有新东西 → 也立刻返回（别白等一整个 timeout）。
+diff --git a/src/host/routes/types.ts b/src/host/routes/types.ts
+index fcb40ce..1b9d76d 100644
+--- a/src/host/routes/types.ts
++++ b/src/host/routes/types.ts
+@@ -68,12 +68,17 @@ export type RouteHandler = (deps: PetRouteDeps, input: RouteInput) => Promise<Ro
+  */
+ export interface PetRouteDeps {
+   /** 配置路径集（内置默认 + 用户主配置 + 文件宠物目录）。 */
+   readonly configPaths: ConfigPaths;
+   /** 第三方右键菜单注册表（进程内存态）。 */
+   readonly menuRegistry: MenuRegistry;
++  /**
++   * [PATCH 0009] 前端第一次轮询 /state 时回调（= 渲染端已经活了）。
++   * 可选：没接就当没有，行为与上游一致。
++   */
++  readonly onSurfaceAlive?: () => void;
+   /** 轮询快照（前端 1s 轮询的唯一数据源）。 */
+   readonly state: PollStateStore;
+   /** 待办清单（单个 JSON 文件，读改写串行）。 */
+   readonly todos: TodoStore;
+   /** 工作状态联动快照。 */
+   readonly workStatus: WorkStatusStore;
