@@ -94,6 +94,7 @@ const PATCHES = [
     id: '0003',
     file: '0003-bridge-ui.patch',
     files: [
+      'src/standalone/server/bridge-repair.ts',
       'src/standalone/server/bridge-handler.ts',
       'src/standalone/server/find-bridge.ts',
       'src/standalone/server/listener.ts',

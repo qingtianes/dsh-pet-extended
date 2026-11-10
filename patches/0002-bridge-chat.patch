@@ -31,10 +31,10 @@
 
 diff --git a/src/host/bridge-client.ts b/src/host/bridge-client.ts
 new file mode 100644
-index 0000000..ae9937d
+index 0000000..d24b11a
 --- /dev/null
 +++ b/src/host/bridge-client.ts
-@@ -0,0 +1,148 @@
+@@ -0,0 +1,162 @@
 +/**
 + * [PATCH 0002] 桥客户端：把桌宠的对话转给「养鱼人绑定的那个会话」。
 + *
@@ -55,7 +55,9 @@ index 0000000..ae9937d
 + * @module dsh-pet/src/host/bridge-client
 + */
 +import { readFile } from 'node:fs/promises';
-+import { join } from 'node:path';
++import { join } from 'node:path'
++// [PATCH 0006] 连不通时自动重新发现（DSH 重启后端口会变）
++import { repairBridge, isLocalUrl } from '../standalone/server/bridge-repair.ts';
 +
 +/** 桥连接配置（都从本机文件读，不联网、不读环境变量）。 */
 +export interface BridgeConfig {
@@ -125,15 +127,27 @@ index 0000000..ae9937d
 +  const headers: Record<string, string> = { 'content-type': 'application/json' };
 +  if (cfg.pairingCode !== '') headers.authorization = `Bearer ${cfg.pairingCode}`;
 +
-+  try {
-+    const res = await fetch(url, {
++  const post = (target: string) =>
++    fetch(target, {
 +      method: 'POST',
 +      headers,
 +      // wait:true = 请桥把这一轮的回复正文一起返回（而不是只回"已投递"）。
 +      // 桌宠拿它当她的回复显示；不带这个的话桥会立刻返回空，界面上就只有空气泡。
 +      body: JSON.stringify({ text, wait: true }),
 +      signal: AbortSignal.timeout(timeoutMs),
-+    });
++    })
++
++  try {
++    let res: Response
++    try {
++      res = await post(url)
++    } catch (first) {
++      // 本机地址连不通 → 多半是 DSH 重启换了端口，扫一遍再说
++      if (!isLocalUrl(cfg.url)) throw first
++      const fixed = await repairBridge()
++      if (!fixed.reachable || fixed.url === '' || fixed.url === cfg.url) throw first
++      res = await post(normalizeChatUrl(fixed.url))
++    };
 +    const raw = await res.text();
 +    let json: unknown;
 +    try {
