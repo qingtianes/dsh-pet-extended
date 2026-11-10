@@ -20,7 +20,7 @@
 # 应用：git apply 0001..0008（按序）&& npx tsdown
 
 diff --git a/src/standalone/settings-page/script/globals.ts b/src/standalone/settings-page/script/globals.ts
-index 0010bab..31aad99 100644
+index 0010bab..c9da9db 100644
 --- a/src/standalone/settings-page/script/globals.ts
 +++ b/src/standalone/settings-page/script/globals.ts
 @@ -3,45 +3,253 @@
@@ -256,7 +256,7 @@ index 0010bab..31aad99 100644
 +    make('hr', { class: 'groupSep' }),
 +
 +    // ===== 输出全局设置 =====
-+    make('div', { class: 'groupTitle', text: '输出 · 全局设置' }),
++    make('div', { class: 'groupTitle', text: '输出 - 全局设置' }),
      selectField('g-voice-name', '音色', g.voiceName, VOICES.map((voice) => ({ value: voice.id, label: voice.name + ' · ' + voice.tag })), (value) => setGlobal('voiceName', value)),
 -    numberField('g-voice-volume', '音量（0–1）', g.voiceVolume, (value) => setGlobal('voiceVolume', clampNumber(value, 0, 1, 1)), { min: 0, max: 1, step: 0.05 }),
 +    rangeField('g-voice-volume', '音量', g.voiceVolume, (value) => setGlobal('voiceVolume', value), '所有语音共用这一个音量，内置与第三方服务商都适用。'),
