@@ -183,10 +183,14 @@ const PATCHES = [
     id: '0005',
     file: '0005-voice-ui.patch',
     files: [
+      'src/standalone/server/provider-settings.ts',
       'src/standalone/server/voice-handler.ts',
+      'src/standalone/server/speech-handler.ts',
+      'src/standalone/settings-page/script/provider-card.ts',
       'src/standalone/settings-page/script/voice-tts.ts',
+      'src/standalone/settings-page/script/speech-stt.ts',
     ],
-    header: `# Patch 0005 —— 设置页「语音朗读」：12 家服务商，选完就能用
+    header: `# Patch 0005 —— 设置页「语音朗读」「语音识别」：选完服务商就能用
 #
 # 上游版本：dsh-pet 0.4.7
 #
@@ -209,6 +213,44 @@ const PATCHES = [
 #   POST /standalone-ai/voice {openai}  → voice.json 写入，回显 apiKey 是 __SAVED__
 #   切回内置（providerId:''）            → voice.json 变空，走内置 edge
 #   页面：11 个选项、默认 0 个字段、切 OpenAI 出 4 个字段（API Key 是 password 类型）
+#
+`,
+  },
+  {
+    id: '0006',
+    file: '0006-http-stt.patch',
+    files: [
+      'src/host/voice/http-stt-impl.ts',
+      'src/host/voice/http-stt.ts',
+    ],
+    header: `# Patch 0006 —— 独立模式接上 3 家第三方语音识别（STT）
+#
+# 上游版本：dsh-pet 0.4.7
+#
+# 为什么必须打补丁：上游的识别来自「宿主自带的 speechToText」，而那只有 DSH 插件模式才有。
+# 独立模式里 BUILTIN_SPEECH_ID='dsh' 实际上不存在 —— 录音识别完全不通；
+# 独立模式又不加载第三方插件，speech.register 也走不通，只能自己挂。
+#
+# 已接（3 家远端）：
+#   whisper          OpenAI 标准 POST /audio/transcriptions（multipart）
+#   xinference_stt   同 whisper（Xinference 也提供 OpenAI 兼容接口）
+#   mimo_stt         音频以 base64 塞进 /chat/completions 的 messages
+#
+# 未接（要跑本地 Python 进程，不在 HTTP 这一层）：
+#   whisper_local / sensevoice_local
+#
+# 配置：<DSH_HOME>/dsh-pet/speech.json
+#   { "providerId": "whisper",
+#     "fields": { "apiBase": "https://api.openai.com/v1", "apiKey": "sk-...", "model": "whisper-1" } }
+#   文件不存在 / 坏了 → 当作没配，行为与未配置一致（独立模式下就是不可用）
+#
+# 注意：setup.ts 的接线在补丁 0004 里（同一个文件同时挂 TTS 与 STT）。
+#
+# 应用：git apply 0001..0006（按序）&& npx tsdown
+#
+# 验证（不需要真 Key）：node mock-stt.mjs 18798 起假识别服务，
+#   写 speech.json 指向它 → POST /dsh-pet-7340/voice/hear
+#   实测：{"ok":true,"text":"这是假识别服务返回的一句话"}
 #
 `,
   },

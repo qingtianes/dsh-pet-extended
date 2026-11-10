@@ -35,10 +35,10 @@
 #
 
 diff --git a/src/host/plugin/setup.ts b/src/host/plugin/setup.ts
-index d64aa71..f0e3b51 100644
+index d64aa71..e9966d0 100644
 --- a/src/host/plugin/setup.ts
 +++ b/src/host/plugin/setup.ts
-@@ -7,13 +7,14 @@
+@@ -7,13 +7,15 @@
   * @module dsh-pet/src/host/plugin/setup
   */
  import { existsSync } from 'node:fs';
@@ -47,14 +47,15 @@ index d64aa71..f0e3b51 100644
  import { listBalanceProviders, registerBalanceProvider } from '../balance/index.ts';
 -import { listVoiceProviders, registerVoiceProvider } from '../voice/registry.ts';
 +import { listVoiceProviders, registerVoiceProvider } from '../voice/registry.ts'
-+import { autoRegisterHttpTts } from '../voice/http-tts.ts';
++import { autoRegisterHttpTts } from '../voice/http-tts.ts'
++import { autoRegisterHttpStt } from '../voice/http-stt.ts';
  import { listSpeechProviders, registerSpeechProvider } from '../voice/speech-registry.ts';
  import { listChatMemoryProviders, registerChatMemoryProvider } from '../chat-memory-provider.ts';
  import { migrateUserConfig, type ConfigPaths } from '../config.ts';
  import { createFileLogger, isFileLogger, setDefaultLogger, type FileLogger, type LoggerLike } from '../log-file.ts';
  import { MenuRegistry } from '../menu.ts';
  import { PACKAGE_MEMES_DIR, PACKAGE_ROOT } from '../paths.ts';
-@@ -185,12 +186,18 @@ export function createHostSetup(ctx: HostSetupContext): HostSetup {
+@@ -185,12 +187,22 @@ export function createHostSetup(ctx: HostSetupContext): HostSetup {
    const state = new PollStateStore();
  
    // 第三方右键菜单注册表：进程内存态，不落盘，重启即空。
@@ -63,6 +64,10 @@ index d64aa71..f0e3b51 100644
  
 +  // [PATCH 0005] 独立模式不加载第三方插件，voice.register 那条路走不通 ——
 +  // 这里自己看 <userRoot>/voice.json，有配置就挂上 HTTP TTS，没配就照旧走内置 edge。
++  // [PATCH 0006] 识别同理：独立模式没有宿主自带 speechToText，有配置就自己挂
++  void autoRegisterHttpStt(userRoot).catch(() => {
++    /* 配置存在但注册失败：忽略，行为与未配置一致 */
++  })
 +  void autoRegisterHttpTts(userRoot).catch(() => {
 +    /* 配置存在但注册失败：退回内置，不打扰用户 */
 +  })
