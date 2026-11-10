@@ -656,7 +656,7 @@ index f18b1b1..08ca04c 100644
    '})();',
  ].join('\n');
 diff --git a/src/standalone/settings-page/chrome.ts b/src/standalone/settings-page/chrome.ts
-index 8e00556..92763ad 100644
+index 8e00556..ed5540d 100644
 --- a/src/standalone/settings-page/chrome.ts
 +++ b/src/standalone/settings-page/chrome.ts
 @@ -1,55 +1,66 @@
@@ -750,12 +750,12 @@ index 8e00556..92763ad 100644
 +<div class="card" id="bridge-card"><div class="cardHead"><h2 class="cardTitle">连接 DSH</h2></div>
 +<p class="cardHint">连上之后，你在桌宠里说的话会进到 DSH / QQ 里的那个对话，回复也从那边回来 —— 桌面上的她同一个她，同一份记忆。</p>
 +<p class="status" id="bridge-state" role="status" aria-live="polite">正在读取…</p>
-+<div class="field"><span class="fieldLabel">DSH 在哪台机器</span><div class="segmented" id="bridge-where"><button type="button" data-where="local" aria-pressed="true">这台电脑</button><button type="button" data-where="remote" aria-pressed="false">另一台电脑 / 服务器</button></div></div>
++<div class="field"><span class="fieldLabel" id="bridge-where-label">DSH 在哪台机器</span><div id="bridge-where-host"></div></div>
 +<div class="field" id="bridge-remote-host" hidden><label for="bridge-host">地址</label><input id="bridge-host" type="text" maxlength="200" spellcheck="false" placeholder="192.168.1.9 或 your-domain.com" aria-describedby="bridge-host-note"><p class="fieldHint" id="bridge-host-note">局域网填内网 IP；用域名就填域名（域名会自动走 https）。</p></div>
 +<div class="field"><label for="bridge-port">端口</label><input id="bridge-port" type="number" min="1" max="65535" inputmode="numeric" placeholder="自动查找" aria-describedby="bridge-port-note"><p class="fieldHint" id="bridge-port-note">一般不用管：选「这台电脑」时桌宠会自己查端口。查不到再手填（DSH 网页地址栏里那个数字）。</p></div>
 +<div class="field" id="bridge-code-field" hidden><label for="bridge-code">配对码</label><input id="bridge-code" type="text" inputmode="numeric" maxlength="6" autocomplete="off" placeholder="6 位数字" aria-describedby="bridge-code-note"><p class="fieldHint" id="bridge-code-link" hidden>打开这个页面就能看到：<a id="bridge-pair-url" href="#" target="_blank" rel="noreferrer"></a></p>
 +<p class="fieldHint" id="bridge-code-note"><strong>这个码由 DSH 那边生成</strong>：在 DSH 里打开桌宠桥的配对页，会看到一个 6 位数字，5 分钟内有效、用一次就作废。</p></div>
-+<p class="fieldHint" id="bridge-code-reveal"><button type="button" class="linkBtn" id="bridge-code-toggle">自动配对失败？手动填配对码</button></p>
++<div id="bridge-code-toggle-host"></div>
 +<div class="testRow"><button id="bridge-connect" class="btn" type="button">连接</button><button id="bridge-disconnect" class="btn ghost" type="button" hidden>断开</button><span id="bridge-result" class="status" role="status" aria-live="polite"></span></div>
 +</div>
 +<form id="settings" aria-describedby="privacy">
@@ -783,10 +783,10 @@ index 8e00556..92763ad 100644
 +</body></html>`;
 diff --git a/src/standalone/settings-page/script/bridge.ts b/src/standalone/settings-page/script/bridge.ts
 new file mode 100644
-index 0000000..7da376b
+index 0000000..0e6c203
 --- /dev/null
 +++ b/src/standalone/settings-page/script/bridge.ts
-@@ -0,0 +1,279 @@
+@@ -0,0 +1,283 @@
 +/**
 + * 设置页「连接 DSH」卡片的前端脚本。
 + *
@@ -808,20 +808,22 @@ index 0000000..7da376b
 +  /* ---- 连接 DSH -------------------------------------------------------- */
 +  (function bridgeCard() {
 +    var stateEl = document.getElementById('bridge-state');
-+    var whereEl = document.getElementById('bridge-where');
++    var whereHost = document.getElementById('bridge-where-host');
++    var codeToggleHost = document.getElementById('bridge-code-toggle-host');
++    var whereSelect = null;
 +    var hostField = document.getElementById('bridge-remote-host');
 +    var hostEl = document.getElementById('bridge-host');
 +    var portEl = document.getElementById('bridge-port');
 +    var codeEl = document.getElementById('bridge-code');
 +    var codeField = document.getElementById('bridge-code-field');
-+    var codeToggle = document.getElementById('bridge-code-toggle');
++
 +    var dialogModeEl = document.getElementById('dialog-mode');
 +    var codeLink = document.getElementById('bridge-code-link');
 +    var pairUrlEl = document.getElementById('bridge-pair-url');
 +    var connectBtn = document.getElementById('bridge-connect');
 +    var disconnectBtn = document.getElementById('bridge-disconnect');
 +    var resultEl = document.getElementById('bridge-result');
-+    if (!stateEl || !whereEl || !hostField || !hostEl || !portEl || !codeEl || !connectBtn || !resultEl) return;
++    if (!stateEl || !whereHost || !hostField || !hostEl || !portEl || !codeEl || !connectBtn || !resultEl) return;
 +
 +    var where = 'local';
 +    var finding = false;
@@ -916,11 +918,7 @@ index 0000000..7da376b
 +
 +    function setWhere(next) {
 +      where = next === 'remote' ? 'remote' : 'local';
-+      var buttons = whereEl.querySelectorAll('button');
-+      for (var i = 0; i < buttons.length; i += 1) {
-+        var on = buttons[i].getAttribute('data-where') === where;
-+        buttons[i].setAttribute('aria-pressed', on ? 'true' : 'false');
-+      }
++      if (whereSelect) whereSelect.setValue(where);
 +      hostField.hidden = where !== 'remote';
 +      // 本机/内网不用抄码：服务端会自己去桥要（见 server/bridge-handler.ts 的 fetchShortCodeLocally）
 +      syncCodeVisibility();
@@ -956,9 +954,6 @@ index 0000000..7da376b
 +      var show = needsCode || manualCode;
 +      if (codeField) codeField.hidden = !show;
 +      if (!show && codeEl) codeEl.value = '';
-+      if (codeToggle) {
-+        codeToggle.textContent = manualCode ? '收起（自动配对）' : '自动配对失败？手动填配对码';
-+      }
 +      // 手动填码时，直接把人需要的那个页面地址给出来（不然他不知道去哪看）
 +      if (codeLink && pairUrlEl) {
 +        var baseForLink = buildBase();
@@ -973,13 +968,6 @@ index 0000000..7da376b
 +      }
 +    }
 +
-+    if (codeToggle) {
-+      codeToggle.addEventListener('click', function () {
-+        manualCode = !manualCode;
-+        syncCodeVisibility();
-+        if (manualCode && codeEl) codeEl.focus();
-+      });
-+    }
 +
 +    function buildBase() {
 +      var port = String(portEl.value || '').trim() || '3080';
@@ -996,11 +984,27 @@ index 0000000..7da376b
 +      return scheme + raw + (hasPort ? '' : ':' + port);
 +    }
 +
-+    var whereButtons = whereEl.querySelectorAll('button');
-+    for (var b = 0; b < whereButtons.length; b += 1) {
-+      (function (btn) {
-+        btn.addEventListener('click', function () { setWhere(btn.getAttribute('data-where')); });
-+      })(whereButtons[b]);
++    // 用上游的 createSelect（与「接口协议」「余额查询服务商」同一套外观）
++    whereSelect = createSelect(
++      [
++        { value: 'local', label: '这台电脑' },
++        { value: 'remote', label: '另一台电脑 / 服务器' },
++      ],
++      'local',
++      function (picked) { setWhere(picked); },
++    );
++    whereHost.append(whereSelect.root);
++    whereSelect.root.firstElementChild.setAttribute('aria-labelledby', 'bridge-where-label');
++
++    // 手动填配对码：用上游的 toggleRow（与"全局开关"里所有开关同一套外观）
++    if (codeToggleHost) {
++      codeToggleHost.append(toggleRow(
++        'bridge-manual-code',
++        '手动填配对码',
++        '自动配对失败时用这个兜底：勾上就自己填 6 位码。',
++        false,
++        function (checked) { manualCode = checked; syncCodeVisibility(); },
++      ));
 +    }
 +
 +    api('GET')
