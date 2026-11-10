@@ -1,0 +1,140 @@
+# 新用户安装指南（跨环境验证过）
+
+> 目标：新用户在自己的机器上（本地 / 局域网 / 服务器域名）都能装好、连上、用起来。
+> 本文每一条都对应代码里的自动发现或配置项，**没有硬编码路径**。
+
+---
+
+## 一、两个组件
+
+| 组件 | 跑在哪 | 作用 |
+|---|---|---|
+| **桌宠**（dsh-pet 独立模式） | 用户自己的电脑 | 桌面上的她（气泡 / 动作 / 语音） |
+| **桥**（dsh-pet-bridge 插件） | 跑着小鱼会话的那个 DSH 里 | 把你的话投进会话、把回复送回桌面 |
+
+> 两个可以在同一台机器，也可以一个在本地一个在服务器 —— **靠配对码握对，不靠文件路径**。
+
+---
+
+## 二、装桥（DSH 侧）
+
+```powershell
+# 1. 放进 profile 的 node_modules
+copy dsh-pet-bridge  <DSH_HOME>\profiles\<profile>\node_modules\dsh-pet-bridge -Recurse
+
+# 2. profile 的 package.json 的 dependencies 里加一条
+#    "dsh-pet-bridge": "0.1.0"
+
+# 3. profile 的 cordis.patch.yml 末尾加：
+```
+
+```yaml
+- id: dsh-pet-bridge
+  name: dsh-pet-bridge
+  config:
+    petUrl: "http://127.0.0.1:18740/dsh-pet-7340"
+    scope: session
+    sessionIds: [ "<你要绑定的会话 id 前 8 位>" ]
+    dispatch: true
+    logPath: <DSH_HOME>/pet-bridge/bridge.log
+    pairingRequired: true
+    # petTokenFile 留空 = 自动发现（见第四节）
+```
+
+```powershell
+# 4. 重启 DSH
+```
+
+### 怎么找会话 id
+
+```powershell
+# 看 sessions 目录，或用桥的 /pet-bridge/sessions 路由
+dir <DSH_HOME>\sessions
+```
+
+`sessionIds` 填**前 8 位**就够（插件用「包含」匹配）。
+
+---
+
+## 三、配对（关键一步，拓扑无关）
+
+重启后，浏览器打开：
+
+```
+http://<桥的地址>/pet-bridge/pair
+```
+
+页面会给你两样东西：
+
+```
+① 桥地址   http://<host>:<port>/pet-bridge
+② 配对码   XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
+```
+
+把这两样抄进桌宠的「桥连接」（我们的补丁加的界面）。
+
+- **本机**：地址可能是 `http://127.0.0.1:3080/pet-bridge`
+- **局域网**：`http://192.168.x.x:3080/pet-bridge`
+- **服务器域名**：`https://your-domain.com/pet-bridge`
+
+> 配对码存在 `pairing.json`（和 `binding.json` 同目录），**重启不变**。
+> 想换就打开 `/pet-bridge/pair?regenerate=1`，换完桌宠那边要重新填。
+
+---
+
+## 四、令牌（只影响桥 → 桌宠的写操作）
+
+dsh-pet 独立模式对**写操作**要求 `x-dsh-pet-token`，这个令牌**每次启动随机生成**，
+所以不能用固定值。桥按下面顺序**自动找**：
+
+```
+1. 配置里手填的 petTokenFile（填了但文件不存在时，仍会退回下面自动找）
+2. <DSH_HOME 环境变量>/dsh-pet/standalone-runtime.json
+3. <用户主目录>/.dsh/dsh-pet/standalone-runtime.json      ← dsh-pet 默认位置
+4. <LOCALAPPDATA>/dsh-pet/standalone-runtime.json
+```
+
+**同机安装：什么都不用配。**
+**跨机安装：** 桥读不到对面机器的令牌文件 → 这时靠配对码那条链路（桌宠主动连桥），
+桥不需要反向调用桌宠的写接口；或者由我们的补丁提供"固定外部令牌"字段（见 PATCH-NOTES）。
+
+> 令牌会随桌宠重启变化，桥按 mtime 自动重读，**不需要重启 DSH**。
+
+---
+
+## 五、自测（不重启 DSH 也能跑）
+
+```powershell
+cd <dsh-pet-bridge>
+node test/routes.test.mjs    # 配对页 / 鉴权 / 换码 —— 起临时端口，不碰真服务
+node test/apply.test.mjs     # 用假 ctx 跑一遍 apply，验证不会把 DSH 弄挂
+```
+
+两个都是**纯 Node**，不依赖 DSH、不依赖 electron。装之前先跑一遍，
+两边都绿就基本可以放心重启。
+
+---
+
+## 六、常见问题
+
+| 现象 | 原因 | 处理 |
+|---|---|---|
+| `/pet-bridge/pair` 打不开 | 桥没加载 / webServer 不可用（headless 模式） | 看日志有没有「webServer 不可用」 |
+| 桌宠说「已连上桥」但没反应 | 会话 id 填错 | 用 `/pet-bridge/sessions` 对照 |
+| 回复出不来 | `dispatch: false` 或 petUrl 不对 | 检查配置；看 bridge.log |
+| 桥在服务器、桌宠在本地 | 令牌文件读不到 | 属正常；写操作走配对码链路 |
+| 401 pairing-required | 桌宠没带配对码 | 把配对码重新抄一次 |
+
+---
+
+## 七、可移植性检查表（改代码时对照）
+
+- [ ] 不写死任何绝对路径（`E:\DHS\...` 这类）
+- [ ] 不写死任何 IP（`192.168.x.x`）
+- [ ] 不假设 `<DSH_HOME>` 就是某个固定位置 —— 用环境变量 + 主目录候选
+- [ ] 令牌 / 配对码这类敏感值不写进日志
+- [ ] 默认值对所有用户都成立（`127.0.0.1`、空字符串、`true`）
+
+---
+
+*最后更新：2026-11-10*

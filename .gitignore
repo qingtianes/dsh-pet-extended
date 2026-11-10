@@ -1,0 +1,11 @@
+# 上游源码与构建产物：不入库（npm pack 可取，见 patches/README.md）
+upstream/
+# 测试用 DSH_HOME（含 electron 200MB）
+test-home/
+# 截图与快照
+_shots/
+snapshots/
+# 依赖
+node_modules/
+# 日志
+*.log
