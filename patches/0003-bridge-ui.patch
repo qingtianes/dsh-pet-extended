@@ -783,10 +783,10 @@ index 8e00556..ed5540d 100644
 +</body></html>`;
 diff --git a/src/standalone/settings-page/script/bridge.ts b/src/standalone/settings-page/script/bridge.ts
 new file mode 100644
-index 0000000..0e6c203
+index 0000000..c4b6374
 --- /dev/null
 +++ b/src/standalone/settings-page/script/bridge.ts
-@@ -0,0 +1,283 @@
+@@ -0,0 +1,277 @@
 +/**
 + * 设置页「连接 DSH」卡片的前端脚本。
 + *
@@ -810,7 +810,6 @@ index 0000000..0e6c203
 +    var stateEl = document.getElementById('bridge-state');
 +    var whereHost = document.getElementById('bridge-where-host');
 +    var codeToggleHost = document.getElementById('bridge-code-toggle-host');
-+    var whereSelect = null;
 +    var hostField = document.getElementById('bridge-remote-host');
 +    var hostEl = document.getElementById('bridge-host');
 +    var portEl = document.getElementById('bridge-port');
@@ -918,7 +917,8 @@ index 0000000..0e6c203
 +
 +    function setWhere(next) {
 +      where = next === 'remote' ? 'remote' : 'local';
-+      if (whereSelect) whereSelect.setValue(where);
++      const dots = whereHost.querySelectorAll('input[name="bridge-where"]');
++      for (let i = 0; i < dots.length; i += 1) dots[i].checked = dots[i].value === where;
 +      hostField.hidden = where !== 'remote';
 +      // 本机/内网不用抄码：服务端会自己去桥要（见 server/bridge-handler.ts 的 fetchShortCodeLocally）
 +      syncCodeVisibility();
@@ -984,17 +984,11 @@ index 0000000..0e6c203
 +      return scheme + raw + (hasPort ? '' : ':' + port);
 +    }
 +
-+    // 用上游的 createSelect（与「接口协议」「余额查询服务商」同一套外观）
-+    whereSelect = createSelect(
-+      [
-+        { value: 'local', label: '这台电脑' },
-+        { value: 'remote', label: '另一台电脑 / 服务器' },
-+      ],
-+      'local',
-+      function (picked) { setWhere(picked); },
++    // 二选一用单选按钮（空 心圆 / 选中实心点），复用上游 rowCheck 的 DOM 与类名
++    whereHost.append(
++      radioRow('bridge-where', 'local', '这台电脑', 'DSH 就在这台机器上，端口一般不用管。', true, function () { setWhere('local'); }),
++      radioRow('bridge-where', 'remote', '另一台电脑 / 服务器', '填内网 IP 或域名；端口自动查，查不到再手填。', false, function () { setWhere('remote'); }),
 +    );
-+    whereHost.append(whereSelect.root);
-+    whereSelect.root.firstElementChild.setAttribute('aria-labelledby', 'bridge-where-label');
 +
 +    // 手动填配对码：用上游的 toggleRow（与"全局开关"里所有开关同一套外观）
 +    if (codeToggleHost) {
