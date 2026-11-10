@@ -31,10 +31,10 @@
 
 diff --git a/src/standalone/server/bridge-handler.ts b/src/standalone/server/bridge-handler.ts
 new file mode 100644
-index 0000000..0cd75a5
+index 0000000..bd37b12
 --- /dev/null
 +++ b/src/standalone/server/bridge-handler.ts
-@@ -0,0 +1,234 @@
+@@ -0,0 +1,256 @@
 +/**
 + * 「连接 DSH」的服务端处理器：把设置页填的地址 + 6 位配对码变成一条可用的桥连接。
 + *
@@ -57,6 +57,7 @@ index 0000000..0cd75a5
 +import { sendJson } from './respond.ts'
 +// [PATCH 0006] 连接自愈：DSH 端口每次重启都变，保存的地址会悄悄失效
 +import { repairBridge } from './bridge-repair.ts'
++import { dialogModePath, type DialogMode } from '../../host/dialog-mode.ts'
 +
 +/** 连接超时：短码换密钥要跨网络，给宽一点。 */
 +const CONNECT_TIMEOUT_MS = 15_000
@@ -163,7 +164,14 @@ index 0000000..0cd75a5
 +      // 不能只读配置文件：DSH 重启后端口变了，配置里那个地址其实已经没人，
 +      // 界面却还显示"已连接"——用户看到的就是"明明连着却聊不通"。
 +      const r = await repairBridge()
-+      sendJson(res, 200, { connected: r.reachable, url: r.url, repaired: r.repaired })
++      let mode: DialogMode | null = null
++      try {
++        const raw = JSON.parse(await readFile(dialogModePath(petHome()), 'utf8')) as { mode?: unknown }
++        if (raw.mode === 'bridge' || raw.mode === 'own') mode = raw.mode
++      } catch {
++        mode = null
++      }
++      sendJson(res, 200, { connected: r.reachable, url: r.url, repaired: r.repaired, mode })
 +      return
 +    }
 +
@@ -192,6 +200,20 @@ index 0000000..0cd75a5
 +      body = await readJsonBody(req)
 +    } catch {
 +      sendJson(res, 400, { ok: false, message: '请求格式无效' })
++      return
++    }
++
++    // 只改对话方式（不动连接）
++    if (typeof body.mode === 'string' && body.base === undefined) {
++      const mode = body.mode === 'own' ? 'own' : 'bridge'
++      try {
++        await mkdir(petHome(), { recursive: true })
++        await writeFile(dialogModePath(petHome()), JSON.stringify({ mode }, null, 2), 'utf8')
++      } catch {
++        sendJson(res, 200, { ok: false, message: '写不进配置，检查磁盘权限' })
++        return
++      }
++      sendJson(res, 200, { ok: true, mode })
 +      return
 +    }
 +
@@ -633,10 +655,10 @@ index f18b1b1..8f43f22 100644
    '})();',
  ].join('\n');
 diff --git a/src/standalone/settings-page/chrome.ts b/src/standalone/settings-page/chrome.ts
-index 8e00556..c2ad94b 100644
+index 8e00556..e45d238 100644
 --- a/src/standalone/settings-page/chrome.ts
 +++ b/src/standalone/settings-page/chrome.ts
-@@ -27,12 +27,37 @@ export const settingsPage = `<!doctype html>
+@@ -27,12 +27,38 @@ export const settingsPage = `<!doctype html>
  <div class="topbar"><h1 class="pageTitle" id="page-title">对话</h1><span class="dirty" id="dirty" hidden>有未保存的改动</span></div>
  <div class="options">
  <section class="panel" id="panel-config" role="tabpanel" aria-labelledby="tab-config" hidden>
@@ -666,6 +688,7 @@ index 8e00556..c2ad94b 100644
 +<div class="field" id="bridge-code-field" hidden><label for="bridge-code">配对码</label><input id="bridge-code" type="text" inputmode="numeric" maxlength="6" autocomplete="off" placeholder="6 位数字" aria-describedby="bridge-code-note"><p class="fieldHint" id="bridge-code-link" hidden>打开这个页面就能看到：<a id="bridge-pair-url" href="#" target="_blank" rel="noreferrer"></a></p>
 +<p class="fieldHint" id="bridge-code-note"><strong>这个码由 DSH 那边生成</strong>：在 DSH 里打开桌宠桥的配对页，会看到一个 6 位数字，5 分钟内有效、用一次就作废。</p></div>
 +<p class="fieldHint" id="bridge-code-reveal"><button type="button" class="linkBtn" id="bridge-code-toggle">自动配对失败？手动填配对码</button></p>
++<div class="field"><span class="fieldLabel">对话走哪边</span><div class="segmented" id="dialog-mode"><button type="button" data-mode="bridge" aria-pressed="true">跟她聊（DSH 里的那个会话）</button><button type="button" data-mode="own" aria-pressed="false">用桌宠自己的 AI</button></div><p class="fieldHint" id="dialog-mode-note">「跟她聊」= 你说的话进到你在 QQ/DSH 里那个会话，回复也从那儿回来 —— 桌面上的她同一个她、同一份记忆。<br>「自己的 AI」= 原作者方案：桌宠自己存记忆、自己调模型，是一个全新角色。</p></div>
 +<div class="testRow"><button id="bridge-connect" class="btn" type="button">连接</button><button id="bridge-disconnect" class="btn ghost" type="button" hidden>断开</button><span id="bridge-result" class="status" role="status" aria-live="polite"></span></div>
 +</div>
  <form id="settings" aria-describedby="privacy">
@@ -676,10 +699,10 @@ index 8e00556..c2ad94b 100644
  <div class="field"><label for="model">模型名称</label><div class="combo" id="model-combo"><input id="model" name="model" type="text" maxlength="200" placeholder="填写或拉取服务商的模型 ID，例如 deepseek-chat" spellcheck="false" aria-describedby="model-note"><button id="model-toggle" class="comboToggle" type="button" aria-label="拉取并选择模型" aria-haspopup="listbox" aria-expanded="false"></button></div><p class="fieldHint" id="model-note">可以直接手填；点右侧箭头向端点拉取可用列表后选择。拉取只用本次填写的地址与密钥，不会保存。</p><p class="status" id="model-result" role="status" aria-live="polite"></p></div>
 diff --git a/src/standalone/settings-page/script/bridge.ts b/src/standalone/settings-page/script/bridge.ts
 new file mode 100644
-index 0000000..2dae682
+index 0000000..7da376b
 --- /dev/null
 +++ b/src/standalone/settings-page/script/bridge.ts
-@@ -0,0 +1,251 @@
+@@ -0,0 +1,279 @@
 +/**
 + * 设置页「连接 DSH」卡片的前端脚本。
 + *
@@ -708,6 +731,7 @@ index 0000000..2dae682
 +    var codeEl = document.getElementById('bridge-code');
 +    var codeField = document.getElementById('bridge-code-field');
 +    var codeToggle = document.getElementById('bridge-code-toggle');
++    var dialogModeEl = document.getElementById('dialog-mode');
 +    var codeLink = document.getElementById('bridge-code-link');
 +    var pairUrlEl = document.getElementById('bridge-pair-url');
 +    var connectBtn = document.getElementById('bridge-connect');
@@ -742,6 +766,32 @@ index 0000000..2dae682
 +          return data;
 +        });
 +      });
++    }
++
++    var dialogMode = 'bridge';
++    function paintDialogMode() {
++      if (!dialogModeEl) return;
++      var bs = dialogModeEl.querySelectorAll('button');
++      for (var i = 0; i < bs.length; i += 1) {
++        var on = bs[i].getAttribute('data-mode') === dialogMode;
++        bs[i].setAttribute('aria-pressed', on ? 'true' : 'false');
++      }
++    }
++
++    if (dialogModeEl) {
++      var mbs = dialogModeEl.querySelectorAll('button');
++      for (var mi = 0; mi < mbs.length; mi += 1) {
++        (function (btn) {
++          btn.addEventListener('click', function () {
++            var next = btn.getAttribute('data-mode') === 'own' ? 'own' : 'bridge';
++            api('POST', { mode: next }).then(function (d) {
++              if (d && d.ok) { dialogMode = next; paintDialogMode(); say('对话方式已改成：' + (next === 'own' ? '桌宠自己的 AI' : '跟她聊（DSH 会话）'), 'ok'); }
++              else say((d && d.message) || '切换失败', 'err');
++            }).catch(function (e) { say('切换失败：' + (e && e.message ? e.message : ''), 'err'); });
++          });
++        })(mbs[mi]);
++      }
++      paintDialogMode();
 +    }
 +
 +    function render(state) {
@@ -872,6 +922,7 @@ index 0000000..2dae682
 +    api('GET')
 +      .then(function (state) {
 +        render(state);
++        if (state && (state.mode === 'own' || state.mode === 'bridge')) { dialogMode = state.mode; paintDialogMode(); }
 +        if (state && state.connected && state.url) {
 +          try {
 +            var u = new URL(state.url);

@@ -190,7 +190,7 @@ index 0000000..edeb75e
 +}
 diff --git a/src/standalone/server/speech-handler.ts b/src/standalone/server/speech-handler.ts
 new file mode 100644
-index 0000000..f2e141f
+index 0000000..7e291a0
 --- /dev/null
 +++ b/src/standalone/server/speech-handler.ts
 @@ -0,0 +1,20 @@
@@ -204,7 +204,7 @@ index 0000000..f2e141f
 +import { providerSettingsHandler } from './provider-settings.ts'
 +
 +/** 允许的 STT 服务商（空串 = 不启用） */
-+export const SPEECH_PROVIDERS = ['whisper', 'xinference_stt', 'mimo_stt'] as const
++export const SPEECH_PROVIDERS = ['dsh_local', 'whisper', 'xinference_stt', 'mimo_stt'] as const
 +
 +/** 「语音识别」的处理器 */
 +export function speechSettingsHandler() {
@@ -479,7 +479,7 @@ index 0000000..6c463b5
 +}
 diff --git a/src/standalone/settings-page/script/speech-stt.ts b/src/standalone/settings-page/script/speech-stt.ts
 new file mode 100644
-index 0000000..c391d00
+index 0000000..862fc26
 --- /dev/null
 +++ b/src/standalone/settings-page/script/speech-stt.ts
 @@ -0,0 +1,37 @@
@@ -497,7 +497,8 @@ index 0000000..c391d00
 +
 +/** STT 服务商：id 与字段名必须与 host/voice/http-stt-impl.ts 一致 */
 +const STT_PROVIDERS: ProviderDef[] = [
-+  { id: '', name: '（不启用）—— 独立模式没有内置识别，建议选一家', fields: [] },
++  { id: '', name: '（不启用）', fields: [] },
++  { id: 'dsh_local', name: '用本机 DSH 里已经开好的识别（推荐，不用 Key）', fields: [] },
 +  { id: 'whisper', name: 'OpenAI Whisper（标准 /audio/transcriptions）', fields: [
 +    ['apiBase', '接口地址', 'https://api.openai.com/v1'], ['apiKey', 'API Key', '', 1],
 +    ['model', '模型', 'whisper-1'], ['timeout', '超时（秒）', '60'] ] },
@@ -515,8 +516,7 @@ index 0000000..c391d00
 +    prefix: 'speech',
 +    endpoint: '/standalone-ai/speech',
 +    providers: STT_PROVIDERS,
-+    emptyHint:
-+      '独立模式没有内置识别能力 —— 想让她"听见"你说话，选一家填上 Key。不选就只能用文字聊。',
++    emptyHint: '不启用语音识别：只能用文字聊。想让她听见你说话，选上面第一项（用 DSH 的）。',
 +    testBody: null,
 +  })
 +}

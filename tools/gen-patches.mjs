@@ -254,6 +254,37 @@ const PATCHES = [
 #
 `,
   },
+  {
+    id: '0007',
+    file: '0007-bridge-stt-and-dialog-mode.patch',
+    files: [
+      'src/host/voice/bridge-stt.ts',
+      'src/host/dialog-mode.ts',
+    ],
+    header: `# Patch 0007 —— 用「本机 DSH 的识别」当 STT + 对话方式可选
+#
+# 上游版本：dsh-pet 0.4.7
+#
+# 两件事：
+#
+# ① STT 不再必须买云端 Key
+#    本地用户必然开着 DSH（QQBot 就跑在里面，关了连会话都没有），而 DSH 本来就带识别
+#    （SenseVoice 等），用户很可能已经启用并装好依赖。那桌宠就没必要再买 Key、再装引擎：
+#    音频递给桥，桥用 DSH 的 speechToText 转成文字还回来。
+#    零配置（连上桥就自动用），云端那 3 家退化成"想换更好的/想离线"时的可选项。
+#    实测：POST /pet-bridge/hear（静音 WAV）→ 3 秒 → OK，桥日志 hear → 空文本（正确）。
+#
+# ② 对话方式由用户选，不猜
+#    「跟她聊」= 说的话进 DSH 那个会话（bridge，默认）
+#    「自己的 AI」= 原作者方案：桌宠自己存记忆、自己调模型（own）
+#    存 <DSH_HOME>/dsh-pet/dialog.json；没配过时按"桥连上了就走桥"，与打补丁前一致。
+#
+# 接线（chat-memory / bridge-handler / http-stt / 设置页）在 0002/0003/0005/0006 里，
+# 因为那些文件本来就承载对应功能；本补丁只加两个新文件。
+#
+# 应用：git apply 0001..0007（按序）&& npx tsdown
+`,
+  },
 ]
 
 const onlyIdx = process.argv.indexOf('--only')

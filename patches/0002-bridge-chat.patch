@@ -198,10 +198,10 @@ index 0000000..d24b11a
 +  }
 +}
 diff --git a/src/host/plugin/chat-memory.ts b/src/host/plugin/chat-memory.ts
-index d778937..18a8a1f 100644
+index d778937..8284b92 100644
 --- a/src/host/plugin/chat-memory.ts
 +++ b/src/host/plugin/chat-memory.ts
-@@ -11,12 +11,14 @@ import { chatActionNames } from '../chat-action.ts';
+@@ -11,12 +11,15 @@ import { chatActionNames } from '../chat-action.ts';
  import { mkdir, readFile, writeFile } from 'node:fs/promises';
  import { composeSystemPrompt, petPersona } from '../persona.ts';
  import { findPetInstance, readAllConfig, removeRoundsByTs, sliceMemoryRounds } from '../config.ts';
@@ -210,13 +210,14 @@ index d778937..18a8a1f 100644
  import { generateWhisper } from '../whisper.ts';
 +// [PATCH 0002] 桥连接：把这一轮交给绑定的会话
 +import { readBridgeConfig, chatViaBridge } from '../bridge-client.ts';
++import { readDialogMode } from '../dialog-mode.ts';
  import { createMemoryOrphans } from './memory-orphans.ts';
  import { configuredModel } from '../model-selection.ts';
  import { SLEEP_TALK_INSTRUCTION } from '../whisper.ts';
  import { pickVoiceSurface, type VoiceTarget } from '../surface.ts';
  import type { HostSetup } from './setup.ts';
  import type { HostContext } from './context.ts';
-@@ -348,23 +350,27 @@ export function createChatMemory(deps: ChatMemoryInput) {
+@@ -348,23 +351,31 @@ export function createChatMemory(deps: ChatMemoryInput) {
        // 第三方记忆：对话前修改内容；失败或超时降级为原内容（见 recallPatch）。
        const patch = await recallPatch(petId, {
          system,
@@ -236,7 +237,11 @@ index d778937..18a8a1f 100644
 -      });
 +      // [PATCH 0002] 桥连接优先：配了桥就把这一轮交给「绑定的那个会话」，
 +      // 没配（或桥失败）再退回原来的模型调用 —— 未配置用户的既有行为完全不变。
-+      const bridge = await readBridgeConfig(userRoot);
++      // 对话方式由用户在设置里选：bridge = 用 DSH 里的那个会话；own = 原作者方案（自己调模型）。
++      // 没配过时按"桥连上了就走桥"处理，与打补丁前的行为一致。
++      const mode = await readDialogMode(userRoot);
++      const bridgeCfg = await readBridgeConfig(userRoot);
++      const bridge = mode === 'own' ? null : bridgeCfg;
 +      const generated = bridge !== null
 +        ? await chatViaBridge(bridge, patch?.userText ?? text)
 +        : await generateChat({

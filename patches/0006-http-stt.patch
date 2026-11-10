@@ -173,10 +173,10 @@ index 0000000..102654c
 +export const IMPL_IDS = Object.keys(IMPL);
 diff --git a/src/host/voice/http-stt.ts b/src/host/voice/http-stt.ts
 new file mode 100644
-index 0000000..b4cd089
+index 0000000..fc1b929
 --- /dev/null
 +++ b/src/host/voice/http-stt.ts
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,103 @@
 +/**
 + * [PATCH 0006] 独立模式的第三方语音识别（STT）：配置读取 + 注册。
 + *
@@ -201,6 +201,7 @@ index 0000000..b4cd089
 +import { readFile } from 'node:fs/promises'
 +import { join } from 'node:path'
 +import { registerSpeechProvider, type SpeechProvider } from './speech-registry.ts'
++import { autoRegisterBridgeStt } from './bridge-stt.ts'
 +import { transcribeHttp } from './http-stt-impl.ts'
 +
 +/** speech.json 的结构 */
@@ -265,12 +266,17 @@ index 0000000..b4cd089
 + * @returns 是否注册成功
 + */
 +export async function autoRegisterHttpStt(userRoot: string): Promise<boolean> {
++  // ① 用户明确在设置里选了云端识别（speech.json）→ 用它
++  //    但 'dsh_local' 是"用本机 DSH 的识别"，不是云端，走下面桥那条
 +  const cfg = await readHttpSttConfig(userRoot)
-+  if (cfg === null) return false
-+  try {
-+    registerSpeechProvider(createHttpSttProvider(cfg))
-+    return true
-+  } catch {
-+    return false
++  if (cfg !== null && cfg.providerId !== 'dsh_local') {
++    try {
++      registerSpeechProvider(createHttpSttProvider(cfg))
++      return true
++    } catch {
++      /* 配了但注册失败：落到桥那条 */
++    }
 +  }
++  // ② 没专门配 → 用本机 DSH 的识别（本地用户必然开着 DSH，零配置）
++  return autoRegisterBridgeStt(userRoot, registerSpeechProvider)
 +}
