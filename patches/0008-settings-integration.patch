@@ -46,10 +46,10 @@ index 1c73c88..ccede2d 100644
  `;
  }
 diff --git a/src/standalone/settings-page/script/globals.ts b/src/standalone/settings-page/script/globals.ts
-index 0010bab..73dda30 100644
+index 0010bab..6f5621a 100644
 --- a/src/standalone/settings-page/script/globals.ts
 +++ b/src/standalone/settings-page/script/globals.ts
-@@ -3,45 +3,255 @@
+@@ -3,45 +3,262 @@
   *
   * 全部读写 state.globals（main 条目的全局字段），由 ./pets 的保存一并提交。
   * 卡片按 builder 数组返回，渲染时机由 ./pets 决定——这里不自己找容器。
@@ -66,6 +66,13 @@ index 0010bab..73dda30 100644
    return [globalFlagsCard, voiceCard, fontCard, physicsCard, motionCard, modelCard, advancedCard];
  }
  
++/** 红字提示行：沿用上游 .status[data-error=true] 的红色，不新增样式。 */
++function warnLine(text) {
++  const el = make('p', { class: 'status', text: text });
++  el.dataset.error = 'true';
++  return el;
++}
++
  function setGlobal(key, value) {
    state.globals[key] = value;
  }
@@ -309,6 +316,21 @@ index 0010bab..73dda30 100644
  function fontCard() {
    const g = state.globals;
    return card('外观与字体', '气泡、悬浮提示与对话窗共用的字体。', [
+@@ -127,12 +344,14 @@ function pathRows() {
+ }
+ 
+ function advancedCard() {
+   return card('高级', '手改配置文件时可以从这里找到位置；「同步」会用内置默认覆盖用户配置。', [
+     make('div', {}, pathRows()),
+     make('div', { class: 'testRow' }, [button('用内置默认覆盖用户配置', syncFromDefault)]),
++    // [PATCH] 明确标注：这个按钮我们没测过，别让人以为它是安全的
++    warnLine('⚠ 此功能未做测试，请谨慎使用。'),
+   ]);
+ }
+ 
+ async function syncFromDefault() {
+   const confirmed = await confirmDialog({
+     title: '用内置默认覆盖用户配置',
 diff --git a/src/standalone/settings-page/script/provider-tables.ts b/src/standalone/settings-page/script/provider-tables.ts
 new file mode 100644
 index 0000000..0e74e79
