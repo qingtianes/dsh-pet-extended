@@ -12,3 +12,5 @@ node_modules/
 
 # plugin 有自己的 git 仓库（发布用），外层不重复跟踪
 plugin/
+
+# 会话期临时脚本
