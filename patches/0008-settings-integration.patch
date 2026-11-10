@@ -46,7 +46,7 @@ index 1c73c88..ccede2d 100644
  `;
  }
 diff --git a/src/standalone/settings-page/script/globals.ts b/src/standalone/settings-page/script/globals.ts
-index 0010bab..bf1da1b 100644
+index 0010bab..73dda30 100644
 --- a/src/standalone/settings-page/script/globals.ts
 +++ b/src/standalone/settings-page/script/globals.ts
 @@ -3,45 +3,255 @@
@@ -287,7 +287,7 @@ index 0010bab..bf1da1b 100644
 +
 +    // ===== 输出全局设置 =====
 +    make('div', { class: 'groupTitle', text: '输出 - 全局设置' }),
-+    rangeField('g-voice-volume', '音量', g.voiceVolume, (value) => setGlobal('voiceVolume', value), '所有语音共用这一个音量，内置与第三方服务商都适用。'),
++    rangeField('g-voice-volume', '音量', g.voiceVolume, (value) => setGlobal('voiceVolume', value), '只管语音播报：手动播报 / 碎碎念 / 待办 / 通知四类共用，换第三方服务商也照样生效。点击音效是另一个固定音量，不受这里影响。'),
 +    toggleRow('g-voice', '手动播报', '右键菜单与斜杠命令触发的碎碎念、对话回复念出来。', g.voiceEnabled, (value) => setGlobal('voiceEnabled', value)),
      toggleRow('g-voice-whisper', '周期碎碎念也念出来', '定时生成的那句碎碎念念出来。', g.voiceWhisperEnabled, (value) => setGlobal('voiceWhisperEnabled', value)),
      toggleRow('g-voice-todo', '待办提醒也念出来', '到点的待办提醒念出来。', g.voiceTodoEnabled, (value) => setGlobal('voiceTodoEnabled', value)),
