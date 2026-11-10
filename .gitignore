@@ -9,3 +9,6 @@ snapshots/
 node_modules/
 # 日志
 *.log
+
+# plugin 有自己的 git 仓库（发布用），外层不重复跟踪
+plugin/
