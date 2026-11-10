@@ -734,10 +734,10 @@ index 8e00556..4a29983 100644
 +</body></html>`;
 diff --git a/src/standalone/settings-page/script/bridge.ts b/src/standalone/settings-page/script/bridge.ts
 new file mode 100644
-index 0000000..5aa1773
+index 0000000..5b490f1
 --- /dev/null
 +++ b/src/standalone/settings-page/script/bridge.ts
-@@ -0,0 +1,379 @@
+@@ -0,0 +1,383 @@
 +/**
 + * 设置页「连接 DSH」卡片的前端脚本。
 + *
@@ -800,6 +800,9 @@ index 0000000..5aa1773
 +      } else if (kind === 'token-rejected') {
 +        toolDotEl.className = 'statusDot isBad';
 +        toolStateEl.textContent = '工具通道不通：桌宠拒绝了令牌（她的 pet_say 会失败）—— 从桌面托盘菜单重新打开设置一次即可恢复';
++      } else if (kind === 'no-bridge') {
++        toolDotEl.className = 'statusDot';
++        toolStateEl.textContent = '工具通道：连上桥之后自动检查';
 +      } else {
 +        toolDotEl.className = 'statusDot isBad';
 +        toolStateEl.textContent = '工具通道：桌宠没有响应';
@@ -873,7 +876,8 @@ index 0000000..5aa1773
 +        if (disconnectBtn) disconnectBtn.hidden = false;
 +      } else {
 +        setDot('bad');
-+        paintToolChannel('unreachable');
++        // 没连桥时别提"桌宠没响应"——那会让人以为桌宠坏了。新用户第一眼看到的就是这句。
++        paintToolChannel('no-bridge');
 +        stateEl.textContent = state && state.url
 +          ? '连接已断开（DSH 可能重启过、端口变了）—— 点「连接」重新找一次'
 +          : '未连接 —— 现在只有桌宠自己说话，接不到你的小鱼';
