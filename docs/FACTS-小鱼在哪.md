@@ -129,3 +129,40 @@
 **这不是 bug，是 QQBot 的设计。** 我们桥的 `expectReply` 只影响"气泡兜底要不要推"，
 **不影响 QQ 出站** —— QQ 出站由 QQBot 自己订阅 `session/event` 完成，与桥无关。
 
+
+
+---
+
+## 七、启动旧加强版桌宠的正确方式（踩过的坑）
+
+**现象**：从 agent 的 shell 里跑 `electron.exe .` 或 `DafeiyuPet.exe`，都是"启动即退"，
+报 `Error: Cannot find module 'electron'`，看起来像旧桌宠坏了。
+
+**真相**：agent 的 shell 里带了这个环境变量：
+
+```
+ELECTRON_RUN_AS_NODE = 1
+```
+
+它让 electron.exe / 打包版 exe 退化成**纯 node**：没有窗口、`require('electron')` 找不到模块。
+用户自己双击是正常的（资源管理器里没有这个变量）。
+
+**正确启动**：
+
+```powershell
+Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
+cd E:\DHS\dafeiyu-pet-app
+& "E:\dsh-home\electron\electron.exe" .
+# 或直接双击 E:\DHS\dafeiyu-pet-app\dist\DafeiyuPet\DafeiyuPet.exe
+```
+
+**成功标志**（旧桌宠自己的日志 `%LOCALAPPDATA%\dafeiyu-pet-app\logs\main.log`）：
+
+```
+[entry] 本地服务已启动：监听 0.0.0.0:18740
+[entry] 连接地址：http://192.168.1.21:18740/dsh-pet-7340  ← 外部（NAS 插件）填这个
+[voice] 气泡→语音已接线：http://127.0.0.1:18740/dsh-pet-7340/state
+[dsh-pet-desktop-helper] tray created: pets=1 standalone=true
+```
+
+**要点**：旧版桌宠**没有被新版破坏**，两者目录独立（`dafeiyu-pet-app` / `dafeiyu-pet-047`）。
