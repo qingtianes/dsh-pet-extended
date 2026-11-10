@@ -80,10 +80,10 @@ index d64aa71..e9966d0 100644
        register: registerBalanceProvider,
 diff --git a/src/host/voice/http-tts-impl.ts b/src/host/voice/http-tts-impl.ts
 new file mode 100644
-index 0000000..a411e46
+index 0000000..329c30d
 --- /dev/null
 +++ b/src/host/voice/http-tts-impl.ts
-@@ -0,0 +1,432 @@
+@@ -0,0 +1,557 @@
 +// @ts-nocheck
 +import { randomUUID } from 'node:crypto';
 +// [PATCH 0005] 通用 HTTP TTS：从 dafeiyu-pet-app/tts/http-tts.js 移植，
@@ -474,6 +474,130 @@ index 0000000..a411e46
 +  return { buffer: await asBuffer(res), ext: 'wav' };
 +}
 +
++
++/**
++ * 阿里云百炼（DashScope）实时语音合成 —— **克隆音色只有这家有**。
++ *
++ * 为什么单独走 WebSocket：百炼把克隆音色（qwen-audio 系列）只放在实时合成接口上，
++ * 普通 HTTP 那几家拿不到"她的声音"。协议（照 AstrBot / 旧加强版实测参数）：
++ *
++ *   wss://dashscope.aliyuncs.com/api-ws/v1/inference
++ *   头：Authorization: bearer <key> + X-DashScope-DataInspection: enable
++ *   run-task → task-started → continue-task(text) → finish-task → 二进制音频帧 → task-finished
++ *
++ * Node 自带的全局 WebSocket **不能带请求头**，而这里必须带 Authorization，
++ * 所以优先用 `ws` 包；拿不到就明确报错，不假装成功。
++ */
++async function dashscope(fields, text) {
++  const apiKey = String(fields.apiKey || '').trim()
++  if (apiKey === '') throw new Error('百炼：没填 API Key')
++  const model = String(fields.model || 'qwen-audio-3.1-tts-flash').trim()
++  const voice = String(fields.voice || '').trim()
++  if (voice === '') throw new Error('百炼：没填音色 ID（克隆音色在百炼控制台创建后复制）')
++  const TIMEOUT = Number(fields.timeout) > 0 ? Number(fields.timeout) * 1000 : 25000
++
++  // 动态取 ws：只用它连一次，不值得为它在顶层强依赖
++  const { WebSocket } = await import('ws').catch(() => {
++    throw new Error('百炼需要 ws 依赖（node_modules 里没有 ws）')
++  })
++
++  const taskId = randomUUID()
++  const url = 'wss://dashscope.aliyuncs.com/api-ws/v1/inference'
++  return new Promise((resolve, reject) => {
++    const chunks = []
++    let started = false
++    let settled = false
++    const socket = new WebSocket(url, {
++      headers: { Authorization: 'bearer ' + apiKey, 'X-DashScope-DataInspection': 'enable' },
++    })
++    const timer = setTimeout(() => {
++      if (settled) return
++      settled = true
++      try {
++        socket.close()
++      } catch {
++        /* ignore */
++      }
++      reject(new Error('百炼超时：' + TIMEOUT + 'ms'))
++    }, TIMEOUT)
++    const done = (err, buf) => {
++      if (settled) return
++      settled = true
++      clearTimeout(timer)
++      try {
++        socket.close()
++      } catch {
++        /* ignore */
++      }
++      if (err) reject(err)
++      else resolve({ buffer: buf, ext: 'mp3' })
++    }
++
++    socket.on('open', () => {
++      socket.send(
++        JSON.stringify({
++          header: { action: 'run-task', task_id: taskId, streaming: 'duplex' },
++          payload: {
++            task_group: 'audio',
++            task: 'tts',
++            function: 'SpeechSynthesizer',
++            model,
++            parameters: {
++              text_type: 'PlainText',
++              voice,
++              format: 'mp3',
++              sample_rate: 24000,
++              volume: 50,
++              rate: 1,
++              pitch: 1,
++              enable_ssml: false,
++            },
++            input: {},
++          },
++        }),
++      )
++    })
++    socket.on('message', (data, isBinary) => {
++      if (isBinary) {
++        chunks.push(Buffer.from(data))
++        return
++      }
++      let msg
++      try {
++        msg = JSON.parse(String(data))
++      } catch {
++        return
++      }
++      const event = (msg && msg.header && msg.header.event) || ''
++      if (event === 'task-started' && !started) {
++        started = true
++        socket.send(
++          JSON.stringify({
++            header: { action: 'continue-task', task_id: taskId, streaming: 'duplex' },
++            payload: { input: { text: String(text).slice(0, 240) } },
++          }),
++        )
++        socket.send(
++          JSON.stringify({
++            header: { action: 'finish-task', task_id: taskId, streaming: 'duplex' },
++            payload: { input: {} },
++          }),
++        )
++      } else if (event === 'task-failed') {
++        done(new Error('百炼合成失败：' + JSON.stringify(msg.payload || msg).slice(0, 120)))
++      } else if (event === 'task-finished') {
++        if (chunks.length) done(null, Buffer.concat(chunks))
++        else done(new Error('百炼没返回音频'))
++      }
++    })
++    socket.on('error', (e) => done(e instanceof Error ? e : new Error(String(e))))
++    socket.on('close', () => {
++      if (!settled && chunks.length) done(null, Buffer.concat(chunks))
++      else if (!settled) done(new Error('百炼连接提前关闭'))
++    })
++  })
++}
++
 +/** Edge TTS：不用 Key，走微软朗读服务（实现见 edge-tts.js） */
 +async function edge(fields, text) {
 +  throw new Error('内置 edge 由上游实现负责，不该走到这里');
@@ -490,6 +614,7 @@ index 0000000..a411e46
 +  gemini_tts: gemini,
 +  gsv_tts: gsv,
 +  gsvi_tts: gsvi,
++  dashscope_tts: dashscope,
 +  edge_tts: edge,
 +};
 +

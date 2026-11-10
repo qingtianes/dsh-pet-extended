@@ -216,10 +216,10 @@ index 0000000..7e291a0
 +}
 diff --git a/src/standalone/server/voice-handler.ts b/src/standalone/server/voice-handler.ts
 new file mode 100644
-index 0000000..a505c8d
+index 0000000..113e306
 --- /dev/null
 +++ b/src/standalone/server/voice-handler.ts
-@@ -0,0 +1,31 @@
+@@ -0,0 +1,32 @@
 +/**
 + * [PATCH 0005] 「语音朗读」配置：读写 <DSH_HOME>/dsh-pet/voice.json。
 + *
@@ -241,6 +241,7 @@ index 0000000..a505c8d
 +  'gemini_tts',
 +  'gsv_tts',
 +  'gsvi_tts',
++  'dashscope_tts',
 +] as const
 +
 +/** 「语音朗读」的处理器 */

@@ -333,10 +333,10 @@ index 0010bab..6f5621a 100644
      title: '用内置默认覆盖用户配置',
 diff --git a/src/standalone/settings-page/script/provider-tables.ts b/src/standalone/settings-page/script/provider-tables.ts
 new file mode 100644
-index 0000000..0e74e79
+index 0000000..2f4b059
 --- /dev/null
 +++ b/src/standalone/settings-page/script/provider-tables.ts
-@@ -0,0 +1,68 @@
+@@ -0,0 +1,74 @@
 +/**
 + * [PATCH 0009] 语音服务商表：TTS 与 STT 各一份，设置页与后端共用同一份定义。
 + *
@@ -358,6 +358,12 @@ index 0000000..0e74e79
 +/** TTS 服务商（id 必须与 http-tts-impl.ts 的 IMPL 对齐） */
 +export const TTS_PROVIDERS: ReadonlyArray<ProviderDef> = [
 +  { id: '', name: '内置 edge（免费，不用填任何东西）', fields: [] },
++  // 克隆音色只有这家有 —— 想让她用"自己的声音"就选这个
++  { id: 'dashscope_tts', name: '阿里云百炼 TTS（可克隆音色）', fields: [
++    ['apiKey', 'API Key', ''],
++    ['model', '模型', 'qwen-audio-3.1-tts-flash'],
++    ['voice', '音色 ID', ''],
++  ] },
 +  { id: 'openai_tts', name: 'OpenAI TTS', fields: [
 +    ['apiBase', '接口地址', 'https://api.openai.com/v1'], ['apiKey', 'API Key', '', 1],
 +    ['model', '模型', 'tts-1'], ['voice', '音色', 'alloy'] ] },
