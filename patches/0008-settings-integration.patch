@@ -20,10 +20,10 @@
 # 应用：git apply 0001..0008（按序）&& npx tsdown
 
 diff --git a/src/standalone/settings-page/script/globals.ts b/src/standalone/settings-page/script/globals.ts
-index 0010bab..3678500 100644
+index 0010bab..68cbeb1 100644
 --- a/src/standalone/settings-page/script/globals.ts
 +++ b/src/standalone/settings-page/script/globals.ts
-@@ -3,45 +3,158 @@
+@@ -3,45 +3,211 @@
   *
   * 全部读写 state.globals（main 条目的全局字段），由 ./pets 的保存一并提交。
   * 卡片按 builder 数组返回，渲染时机由 ./pets 决定——这里不自己找容器。
@@ -47,6 +47,11 @@ index 0010bab..3678500 100644
 +const TTS_TABLE = ${JSON.stringify(tts)};
 +const STT_TABLE = ${JSON.stringify(stt)};
 +
++/** 当前挂着的三个自定义下拉（createSelect 返回的对象，拿它才能 setValue） */
++let ttsSelect = null;
++let sttSelect = null;
++let dialogSelect = null;
++
 +/** 带令牌调本机接口（TOKEN 由 core.ts 在最外层声明）。 */
 +function providerApi(endpoint, method, body) {
 +  const init = { method: method, credentials: 'same-origin', cache: 'no-store', headers: {} };
@@ -55,22 +60,41 @@ index 0010bab..3678500 100644
 +    init.headers['Content-Type'] = 'application/json';
 +    init.body = JSON.stringify(body);
 +  }
-+  return fetch(endpoint, init).then((r) => r.json().catch(() => null).then((d) => {
-+    if (!r.ok) throw new Error((d && (d.message || d.error)) || ('HTTP ' + r.status));
-+    return d;
-+  }));
++  return fetch(endpoint, init).then(function (r) {
++    return r.json().catch(function () { return null; }).then(function (d) {
++      if (!r.ok) throw new Error((d && (d.message || d.error)) || ('HTTP ' + r.status));
++      return d;
++    });
++  });
 +}
 +
-+/** 按服务商渲染它的字段到指定容器；values 里已有的值优先（密钥是占位符）。 */
++function optionsOf(table) {
++  return table.map(function (p) { return { value: p.id, label: p.name }; });
++}
++
++/** 把自定义下拉挂到宿主 div 上（与 boot.ts 里协议/余额两个下拉同一套做法）。 */
++function mountSelect(hostId, table, value, onChange) {
++  const host = document.getElementById(hostId);
++  if (!host) return null;
++  host.textContent = '';
++  const sel = createSelect(optionsOf(table), value, onChange);
++  host.append(sel.root);
++  return sel;
++}
++
++/** 按当前服务商渲染它的字段（密钥是占位符，不动就沿用）。 */
 +function renderProviderFields(boxId, table, providerId, values) {
 +  const box = document.getElementById(boxId);
 +  if (!box) return;
-+  box.innerHTML = '';
++  box.textContent = '';
 +  let def = null;
-+  for (const item of table) { if (item.id === providerId) def = item; }
++  for (let i = 0; i < table.length; i += 1) { if (table[i].id === providerId) def = table[i]; }
 +  if (!def || !def.fields || def.fields.length === 0) return;
-+  for (const f of def.fields) {
-+    const key = f[0], label = f[1], dflt = f[2], secret = f[3] === 1;
++  for (let j = 0; j < def.fields.length; j += 1) {
++    const key = def.fields[j][0];
++    const label = def.fields[j][1];
++    const dflt = def.fields[j][2];
++    const secret = def.fields[j][3] === 1;
 +    const input = make('input', { type: secret ? 'password' : 'text', id: 'pv-' + boxId + '-' + key });
 +    input.setAttribute('data-field', key);
 +    const shown = values && typeof values[key] === 'string' ? values[key] : dflt;
@@ -79,10 +103,7 @@ index 0010bab..3678500 100644
 +      input.placeholder = values && values[key] ? '已保存（不动就沿用）' : '粘贴 API Key';
 +      input.autocomplete = 'new-password';
 +    }
-+    box.appendChild(make('div', { class: 'field' }, [
-+      make('label', { for: input.id, text: label }),
-+      input,
-+    ]));
++    box.append(fieldRow(input.id, label, input));
 +  }
 +}
 +
@@ -91,50 +112,78 @@ index 0010bab..3678500 100644
 +  const box = document.getElementById(boxId);
 +  const out = {};
 +  if (!box) return out;
-+  for (const input of box.querySelectorAll('input[data-field]')) {
-+    const k = input.getAttribute('data-field');
-+    const v = String(input.value || '').trim();
++  const inputs = box.querySelectorAll('input[data-field]');
++  for (let i = 0; i < inputs.length; i += 1) {
++    const k = inputs[i].getAttribute('data-field');
++    const v = String(inputs[i].value || '').trim();
 +    if (v !== '') out[k] = v;
 +  }
 +  return out;
 +}
 +
-+/** 读回云服务商的已存配置，填进下拉与字段。 */
-+function loadProviderConfig() {
-+  providerApi('/standalone-ai/voice', 'GET').then((d) => {
-+    state.ttsProvider = (d && d.providerId) || '';
-+    state.ttsFields = (d && d.fields) || {};
-+    const sel = document.getElementById('g-tts-provider');
-+    if (sel) sel.value = state.ttsProvider;
-+    renderProviderFields('g-tts-fields', TTS_TABLE, state.ttsProvider, state.ttsFields);
-+  }).catch(() => {});
-+  providerApi('/standalone-ai/speech', 'GET').then((d) => {
-+    state.sttProvider = (d && d.providerId) || 'dsh_local';
-+    state.sttFields = (d && d.fields) || {};
-+    const sel = document.getElementById('g-stt-provider');
-+    if (sel) sel.value = state.sttProvider;
-+    renderProviderFields('g-stt-fields', STT_TABLE, state.sttProvider, state.sttFields);
-+  }).catch(() => {});
-+  providerApi('/standalone-ai/bridge', 'GET').then((d) => {
-+    state.dialogMode = (d && d.mode) || 'bridge';
-+    const sel = document.getElementById('g-dialog-mode');
-+    if (sel) sel.value = state.dialogMode;
-+  }).catch(() => {});
-+}
-+
-+/** 保存语音/识别的服务商选择（含当前字段）。 */
++/** 保存某一类（voice / speech）的服务商选择 + 当前填的字段。 */
 +function saveProvider(kind, providerId) {
 +  const isTts = kind === 'voice';
 +  const boxId = isTts ? 'g-tts-fields' : 'g-stt-fields';
-+  const fields = collectProviderFields(boxId);
-+  providerApi('/standalone-ai/' + kind, 'POST', { providerId: providerId, fields: fields })
-+    .then((d) => {
-+      if (!(d && d.ok)) return;
-+      if (isTts) { state.ttsProvider = providerId; state.ttsFields = d.fields || {}; }
-+      else { state.sttProvider = providerId; state.sttFields = d.fields || {}; }
-+      renderProviderFields(boxId, isTts ? TTS_TABLE : STT_TABLE, providerId, (d && d.fields) || {});
-+    })
-+    .catch(() => {});
++  const table = isTts ? TTS_TABLE : STT_TABLE;
++  providerApi('/standalone-ai/' + kind, 'POST', {
++    providerId: providerId,
++    fields: collectProviderFields(boxId),
++  }).then(function (d) {
++    if (!d || d.ok !== true) return;
++    if (isTts) { state.ttsProvider = providerId; state.ttsFields = d.fields || {}; }
++    else { state.sttProvider = providerId; state.sttFields = d.fields || {}; }
++    renderProviderFields(boxId, table, providerId, d.fields || {});
++  }).catch(function () {});
++}
++
++/** 挂三张卡里的下拉（卡片刚被 append 后调用）。 */
++function mountProviderSelects() {
++  ttsSelect = mountSelect('tts-provider-host', TTS_TABLE, state.ttsProvider || '', function (v) {
++    state.ttsProvider = v;
++    renderProviderFields('g-tts-fields', TTS_TABLE, v, state.ttsFields || {});
++    saveProvider('voice', v);
++  });
++  sttSelect = mountSelect('stt-provider-host', STT_TABLE, state.sttProvider || 'dsh_local', function (v) {
++    state.sttProvider = v;
++    renderProviderFields('g-stt-fields', STT_TABLE, v, state.sttFields || {});
++    saveProvider('speech', v);
++  });
++  dialogSelect = mountSelect('dialog-mode-host', [
++    { id: 'bridge', name: '走 DSH 绑定会话（桌面上的她就是 QQ 里那个她）' },
++    { id: 'own', name: '走桌宠自己的 LLM 模型（原作者方案，全新角色）' },
++  ], state.dialogMode || 'bridge', function (v) {
++    state.dialogMode = v;
++    providerApi('/standalone-ai/bridge', 'POST', { mode: v }).catch(function () {});
++  });
++  renderProviderFields('g-tts-fields', TTS_TABLE, state.ttsProvider || '', state.ttsFields || {});
++  renderProviderFields('g-stt-fields', STT_TABLE, state.sttProvider || 'dsh_local', state.sttFields || {});
++}
++
++/** 读回已存配置 → 存进 state → 刷新界面（下拉用 setValue，不碰 DOM 的 value）。 */
++function loadProviderConfig() {
++  return Promise.all([
++    providerApi('/standalone-ai/voice', 'GET').then(function (d) {
++      if (!d) return;
++      state.ttsProvider = d.providerId || '';
++      state.ttsFields = d.fields || {};
++    }).catch(function () {}),
++    providerApi('/standalone-ai/speech', 'GET').then(function (d) {
++      if (!d) return;
++      state.sttProvider = d.providerId || 'dsh_local';
++      state.sttFields = d.fields || {};
++    }).catch(function () {}),
++    providerApi('/standalone-ai/bridge', 'GET').then(function (d) {
++      if (!d) return;
++      state.dialogMode = d.mode || 'bridge';
++    }).catch(function () {}),
++  ]).then(function () {
++    if (ttsSelect) ttsSelect.setValue(state.ttsProvider || '');
++    if (sttSelect) sttSelect.setValue(state.sttProvider || 'dsh_local');
++    if (dialogSelect) dialogSelect.setValue(state.dialogMode || 'bridge');
++    renderProviderFields('g-tts-fields', TTS_TABLE, state.ttsProvider || '', state.ttsFields || {});
++    renderProviderFields('g-stt-fields', STT_TABLE, state.sttProvider || 'dsh_local', state.sttFields || {});
++  });
 +}
 +
  function globalFlagsCard() {
@@ -147,16 +196,14 @@ index 0010bab..3678500 100644
      toggleRow('g-chat-anim', '对话动作联动', '对话时让模型挑一个动作当场表演。', g.chatAnimationEnabled, (value) => setGlobal('chatAnimationEnabled', value)),
      toggleRow('g-confine', '锁定在当前屏幕', '抛掷与自主漫游只在当前所在的这块屏幕里活动。', g.confineToScreen, (value) => setGlobal('confineToScreen', value)),
      toggleRow('g-tray', '系统托盘图标', '桌面模式常驻托盘；关掉后只能从任务栏找回。', g.trayEnabled, (value) => setGlobal('trayEnabled', value)),
-+    // [PATCH] 默认对话：只切"对话走哪边"，不影响别的功能
-+    selectField('g-dialog-mode', '默认对话', 'bridge', [
-+      { value: 'bridge', label: '走 DSH 绑定会话（桌面上的她就是 QQ 里那个她）' },
-+      { value: 'own', label: '走桌宠自己的 LLM 模型（原作者方案，全新角色）' },
-+    ], (value) => {
-+      providerApi('/standalone-ai/bridge', 'POST', { mode: value }).catch(() => {});
-+      markDirty(false);
-+    }),
-+    make('p', { class: 'fieldHint', text: '这一项只切「对话」走哪边。碎碎念、余额查询、任务通知这几项依赖桌宠自己的模型配置 —— 要用它们，请把下面「模型连接」完整填好。' }),
-+    (setTimeout(() => loadProviderConfig(), 0), null),
++    // [PATCH] 默认对话：只切"对话走哪边"，不影响别的功能。
++    // 自定义下拉要挂到宿主 div 上（createSelect 才有 setValue，直接改 DOM 的 value 无效）。
++    make('div', { class: 'field' }, [
++      make('label', { for: 'dialog-mode-host', text: '默认对话' }),
++      make('div', { id: 'dialog-mode-host' }),
++      make('p', { class: 'fieldHint', text: '这一项只切「对话」走哪边。碎碎念、余额查询、任务通知这几项依赖桌宠自己的模型配置 —— 要用它们，请把下面「模型连接」完整填好。' }),
++    ]),
++    (setTimeout(function () { mountProviderSelects(); }, 0), null),
    ]);
  }
  
@@ -164,19 +211,25 @@ index 0010bab..3678500 100644
    const g = state.globals;
    return card('语音', '四类语音各一个开关，互不从属；音色与音量共用。', [
      toggleRow('g-voice', '手动播报', '右键菜单与斜杠命令触发的碎碎念、对话回复念出来。', g.voiceEnabled, (value) => setGlobal('voiceEnabled', value)),
-+    // [PATCH] 语音服务商：内置 edge 以外的嗓子都在这里选；选了就把该家的字段列出来
-+    selectField('g-tts-provider', '语音服务商', '', TTS_TABLE.map((p) => ({ value: p.id, label: p.name })), (value) => saveProvider('voice', value)),
++    // [PATCH] 语音服务商：内置 edge 以外的嗓子都在这里选；选了就把该家的字段列出来。
++    make('div', { class: 'field' }, [
++      make('label', { for: 'tts-provider-host', text: '语音服务商' }),
++      make('div', { id: 'tts-provider-host' }),
++      make('p', { class: 'fieldHint', text: '选「内置 edge」不用填任何东西；想换成她真正的声音就选一家（克隆音色只有阿里云百炼那类服务提供）。改完要重启桌宠才生效。' }),
++    ]),
 +    make('div', { id: 'g-tts-fields' }),
-+    make('p', { class: 'fieldHint', text: '选「内置 edge」不用填任何东西；想换成她真正的声音就选一家（克隆音色只有阿里云百炼那类服务提供）。改完要重启桌宠才生效。' }),
      selectField('g-voice-name', '音色', g.voiceName, VOICES.map((voice) => ({ value: voice.id, label: voice.name + ' · ' + voice.tag })), (value) => setGlobal('voiceName', value)),
      numberField('g-voice-volume', '音量（0–1）', g.voiceVolume, (value) => setGlobal('voiceVolume', clampNumber(value, 0, 1, 1)), { min: 0, max: 1, step: 0.05 }),
      toggleRow('g-voice-whisper', '周期碎碎念也念出来', '定时生成的那句碎碎念念出来。', g.voiceWhisperEnabled, (value) => setGlobal('voiceWhisperEnabled', value)),
      toggleRow('g-voice-todo', '待办提醒也念出来', '到点的待办提醒念出来。', g.voiceTodoEnabled, (value) => setGlobal('voiceTodoEnabled', value)),
      toggleRow('g-voice-notify', '通知播报', '任务完成、出错、等你确认时念一句配置的工作状态文案；页面被藏起来也照样念。', g.voiceNotifyEnabled, (value) => setGlobal('voiceNotifyEnabled', value)),
 +    // [PATCH] 语音识别（她"听见"你说话）—— 排在上面语音输出之后
-+    selectField('g-stt-provider', '语音识别', 'dsh_local', STT_TABLE.map((p) => ({ value: p.id, label: p.name })), (value) => saveProvider('speech', value)),
++    make('div', { class: 'field' }, [
++      make('label', { for: 'stt-provider-host', text: '语音识别' }),
++      make('div', { id: 'stt-provider-host' }),
++      make('p', { class: 'fieldHint', text: '默认用你本机 DSH 里已经开好的识别（不用另配 Key）。只有想换云端或离线方案时才选下面那些。' }),
++    ]),
 +    make('div', { id: 'g-stt-fields' }),
-+    make('p', { class: 'fieldHint', text: '默认用你本机 DSH 里已经开好的识别（不用另配 Key）。只有想换云端或离线方案时才选下面那些。' }),
    ]);
  }
  
