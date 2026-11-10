@@ -673,7 +673,7 @@ index f18b1b1..08ca04c 100644
    '})();',
  ].join('\n');
 diff --git a/src/standalone/settings-page/chrome.ts b/src/standalone/settings-page/chrome.ts
-index 8e00556..0ce2be1 100644
+index 8e00556..b93a560 100644
 --- a/src/standalone/settings-page/chrome.ts
 +++ b/src/standalone/settings-page/chrome.ts
 @@ -1,55 +1,66 @@
@@ -765,7 +765,7 @@ index 8e00556..0ce2be1 100644
 +<div id="pet-cards"><p class="empty">正在读取本机配置…</p></div>
 +<div class="footer"><p class="status" id="pet-status" role="status" aria-live="polite"></p><button class="btn primary" id="pet-save" type="button" disabled>保存</button></div>
 +<div class="card" id="bridge-card"><div class="cardHead"><h2 class="cardTitle">连接 DSH 桥插件</h2></div>
-+<p class="cardHint">需要先去 GitHub（地址：__________）下载桥插件，并在目标 DSH 客户端安装此插件。<br>连上之后，你在桌宠里说的话会进到 DSH / QQ 里的那个对话，回复也从那边回来 —— 桌面上的她同一个她、同一份记忆。</p>
++<p class="cardHint">如需使用：先去 GitHub（地址：__________）下载桥插件，装到目标 DSH 里，再回这里连上。<br>目的是让桌宠接上你养的那条鱼 —— 你说的话进到 DSH / QQ 那个对话，回复也从那边回来，同一份记忆。</p>
 +<div class="statusRow"><span class="statusDot isWarn" id="bridge-dot" aria-hidden="true"></span><p class="status" id="bridge-state" role="status" aria-live="polite">正在检查连接…</p></div>
 +<div class="field"><span class="fieldLabel" id="bridge-where-label">DSH 在哪台机器</span><div id="bridge-where-host"></div></div>
 +<div class="field" id="bridge-remote-host" hidden><label for="bridge-host">地址</label><input id="bridge-host" type="text" maxlength="200" spellcheck="false" placeholder="192.168.1.9 或 your-domain.com" aria-describedby="bridge-host-note"><p class="fieldHint" id="bridge-host-note">局域网填内网 IP；用域名就填域名（域名会自动走 https）。</p></div>
