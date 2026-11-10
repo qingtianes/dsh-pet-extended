@@ -288,6 +288,9 @@ const PATCHES = [
     files: [
       'src/standalone/settings-page/script/provider-tables.ts',
       'src/standalone/settings-page/script/globals.ts',
+      'src/standalone/settings-page/script/widgets.ts',
+      'src/standalone/settings-page/script/boot.ts',
+      'src/standalone/settings-page/style.ts',
     ],
     header: `# Patch 0008 —— 把语音与对话开关并进上游原本的设置卡片
 #
@@ -374,6 +377,64 @@ for (const p of PATCHES) {
     const lines = (p.header + '\n' + diff).split('\n').length
     console.log(`  ✓ ${p.file}  ${lines} 行，涉及 ${p.files.length} 个文件`)
     generated += 1
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
+  }
+}
+
+
+// ── 整树自检 ─────────────────────────────────────────────────────────────
+// 为什么必须有：补丁只按"我列的文件"生成，我改过但忘了列的文件就不会进补丁 ——
+// 结果是能 apply、但装上就崩（radioRow 未定义、样式类不存在这种事）。
+// 这里把全部补丁按序打到干净源码上，再与我们的 src 做**整树逐文件对比**，一个字节都不能差。
+{
+  const { execFileSync: run } = await import('node:child_process')
+  const tmp = mkdtempSync(path.join(tmpdir(), 'patch-selfcheck-'))
+  try {
+    cpSync(path.join(PRISTINE, 'src'), path.join(tmp, 'src'), { recursive: true })
+    run('git', ['init', '-q'], { cwd: tmp })
+    const files = fs
+      .readdirSync(OUT_DIR)
+      .filter((f) => f.endsWith('.patch'))
+      .sort()
+    for (const f of files) {
+      run('git', ['apply', path.join(OUT_DIR, f)], { cwd: tmp })
+    }
+    // 对比
+    const walk = (root) => {
+      const out = []
+      const dfs = (dir) => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const full = path.join(dir, entry.name)
+          if (entry.isDirectory()) dfs(full)
+          else out.push(full.slice(root.length + 1))
+        }
+      }
+      dfs(root)
+      return out.sort()
+    }
+    const mine = walk(path.join(PATCHED, 'src'))
+    const theirs = walk(path.join(tmp, 'src'))
+    const missing = mine.filter((f) => !theirs.includes(f))
+    const same = mine.every((f) => {
+      const a = fs.readFileSync(path.join(PATCHED, 'src', f), 'utf8').replace(/\r\n/g, '\n')
+      const b = fs.readFileSync(path.join(tmp, 'src', f), 'utf8').replace(/\r\n/g, '\n')
+      return a === b
+    })
+    console.log('\n【整树自检】打完补丁的结果 vs 我们的 src：')
+    console.log('  文件数', mine.length, '/', theirs.length, '缺失', missing.length)
+    if (!same || missing.length > 0) {
+      console.log('  ✗ 不一致！下面这些文件我改了但没进任何补丁：')
+      const diffs = mine.filter((f) => {
+        const a = fs.readFileSync(path.join(PATCHED, 'src', f), 'utf8').replace(/\r\n/g, '\n')
+        const b = fs.readFileSync(path.join(tmp, 'src', f), 'utf8').replace(/\r\n/g, '\n')
+        return a !== b
+      })
+      for (const f of diffs.slice(0, 20)) console.log('    ≠', f)
+      process.exitCode = 1
+    } else {
+      console.log('  ✓ 完全一致（能 apply 就等于能用）')
+    }
   } finally {
     rmSync(tmp, { recursive: true, force: true })
   }

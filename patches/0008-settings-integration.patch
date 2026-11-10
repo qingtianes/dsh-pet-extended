@@ -19,6 +19,32 @@
 #
 # 应用：git apply 0001..0008（按序）&& npx tsdown
 
+diff --git a/src/standalone/settings-page/script/boot.ts b/src/standalone/settings-page/script/boot.ts
+index 1c73c88..ccede2d 100644
+--- a/src/standalone/settings-page/script/boot.ts
++++ b/src/standalone/settings-page/script/boot.ts
+@@ -116,18 +116,20 @@ function boot() {
+   wireTabs();
+   selectTab('chat');
+   // 刷新后地址栏里的令牌已被清掉，此时靠首次访问换来的 HttpOnly cookie 继续；
+   // cookie 也没了的时候，各面板自己的请求会失败并显示重新打开设置的提示。
+   mountProtocolSelect();
+   mountBalanceSelect();
++  // [PATCH] 服务商下拉的值来自独立配置文件（voice.json / speech.json / dialog.json），
++  // 卡片渲染完之后再读，读到就用 setValue 刷进自定义下拉。
++  loadPets().then(function () { loadProviderConfig(); });
+   wireAiPanel();
+   byId('pet-save').addEventListener('click', savePets);
+   window.addEventListener('beforeunload', (event) => {
+     if (!state.dirty) return;
+     event.preventDefault();
+     event.returnValue = '';
+   });
+-  loadPets();
+   loadAi();
+ }
+ `;
+ }
 diff --git a/src/standalone/settings-page/script/globals.ts b/src/standalone/settings-page/script/globals.ts
 index 0010bab..c9da9db 100644
 --- a/src/standalone/settings-page/script/globals.ts
@@ -355,3 +381,89 @@ index 0000000..0e74e79
 +    ['apiBase', '接口地址', 'https://api.xiaomimimo.com/v1'], ['apiKey', 'API Key', '', 1],
 +    ['model', '模型', 'mimo-v2.5-asr'] ] },
 +]
+diff --git a/src/standalone/settings-page/script/widgets.ts b/src/standalone/settings-page/script/widgets.ts
+index c57e225..7112c3c 100644
+--- a/src/standalone/settings-page/script/widgets.ts
++++ b/src/standalone/settings-page/script/widgets.ts
+@@ -77,12 +77,58 @@ function toggleRow(id, title, hint, checked, onChange) {
+       make('span', { class: 'rowCheckTitle', text: title }),
+       hint ? make('span', { class: 'rowCheckHint', text: hint }) : null,
+     ]),
+   ]);
+ }
+ 
++/**
++ * [PATCH] 0–1 的数值用滑条呈现，界面按 0–100% 显示。
++ *
++ * 存盘仍然是 0–1（voiceVolume 的既有约定，改单位会和老配置对不上），
++ * 只是把人看到/操作的刻度换成百分比 —— 拖到 60 就是 0.6。
++ */
++function rangeField(id, label, value, onChange, hint) {
++  const start = Math.round(Math.max(0, Math.min(1, Number(value))) * 100);
++  const input = make('input', { type: 'range', id: id, min: '0', max: '100', step: '1', value: String(start) });
++  const out = make('span', { class: 'rangeValue', text: start + '%' });
++  input.addEventListener('input', () => {
++    const n = Number(input.value);
++    const pct = Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : 0;
++    out.textContent = pct + '%';
++    onChange(pct / 100);
++    markDirty(true);
++  });
++  return fieldRow(id, label, make('div', { class: 'rangeField' }, [input, out]), hint);
++}
++
++/**
++ * [PATCH] 二选一用单选按钮（空心圆 / 选中的实心点），不用点开再选的弹出列表。
++ *
++ * 复用 toggleRow 的 DOM 结构与类名（rowCheck / rowCheckText / rowCheckTitle /
++ * rowCheckHint），所以外观、间距、分隔线与上游所有开关完全一致；
++ * 只把 input 的 type 换成 radio —— style.ts 里 .rowCheck input 那条规则
++ * （16px、accent-color 蓝）对 radio 同样生效，不需要新增任何样式。
++ *
++ * @param name - 同一组单选必须共用一个 name（浏览器据此互斥）
++ * @param value - 本项的值
++ * @param checked - 是否选中
++ */
++function radioRow(name, value, title, hint, checked, onChange) {
++  const dot = make('input', { type: 'radio', name: name, value: value, checked: checked });
++  dot.addEventListener('change', () => {
++    if (dot.checked) onChange(value);
++  });
++  return make('label', { class: 'rowCheck' }, [
++    dot,
++    make('span', { class: 'rowCheckText' }, [
++      make('span', { class: 'rowCheckTitle', text: title }),
++      hint ? make('span', { class: 'rowCheckHint', text: hint }) : null,
++    ]),
++  ]);
++}
++
+ function card(title, hint, kids) {
+   return make('div', { class: 'card' }, [
+     make('div', { class: 'cardHead' }, [make('h2', { class: 'cardTitle', text: title })]),
+     hint ? make('p', { class: 'cardHint', text: hint }) : null,
+   ].concat(kids || []));
+ }
+diff --git a/src/standalone/settings-page/style.ts b/src/standalone/settings-page/style.ts
+index 3bc94b3..8f8e8e9 100644
+--- a/src/standalone/settings-page/style.ts
++++ b/src/standalone/settings-page/style.ts
+@@ -163,9 +163,18 @@ input:disabled,select:disabled,textarea:disabled{background:var(--dsw-static-neu
+   .navLabel{flex:none}
+   .sideFoot{display:none}
+   .topbar{height:48px;padding:0 16px}
+   .scroll{padding:16px 16px 4px}
+   .grid2,.grid3{grid-template-columns:1fr}
+ }
++/* [PATCH] 语音卡片的分组小标题与灰线分隔（页面 CSP 禁内联样式，只能写进样式表） */
++.groupTitle{display:block;margin:0 0 6px;font-size:13px;font-weight:500;line-height:1.4;color:var(--dsw-alias-label-primary)}
++/* 分段线用 l3（12% 黑）而不是 l1（4% 黑）：l1 在白卡片上几乎看不见，
++   l1 是给同一列表内"行与行"用的淡分隔，跨段落要更清楚一点。 */
++.groupSep{border:0;border-top:1px solid var(--dsw-alias-border-l3);margin:16px 0 14px}
++/* [PATCH] 音量滑条：0–100%，数值右对齐等宽 */
++.rangeField{display:flex;align-items:center;gap:12px}
++.rangeField input[type=range]{flex:1;min-width:0;height:18px;accent-color:var(--dsw-static-blue-500)}
++.rangeValue{min-width:44px;text-align:right;font:500 13px/1 var(--dsw-font-family);color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}
+ @media(prefers-reduced-motion:no-preference){.navCell,.btn,.tab{transition:background-color .1s ease}}
+ ${PANEL_CSS}
+ `;
