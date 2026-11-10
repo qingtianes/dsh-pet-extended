@@ -434,10 +434,10 @@ index f18b1b1..277a8c2 100644
    '})();',
  ].join('\n');
 diff --git a/src/standalone/settings-page/chrome.ts b/src/standalone/settings-page/chrome.ts
-index 8e00556..31f7084 100644
+index 8e00556..01269fe 100644
 --- a/src/standalone/settings-page/chrome.ts
 +++ b/src/standalone/settings-page/chrome.ts
-@@ -27,12 +27,21 @@ export const settingsPage = `<!doctype html>
+@@ -27,12 +27,23 @@ export const settingsPage = `<!doctype html>
  <div class="topbar"><h1 class="pageTitle" id="page-title">对话</h1><span class="dirty" id="dirty" hidden>有未保存的改动</span></div>
  <div class="options">
  <section class="panel" id="panel-config" role="tabpanel" aria-labelledby="tab-config" hidden>
@@ -450,7 +450,9 @@ index 8e00556..31f7084 100644
 +<div class="field"><span class="fieldLabel">DSH 在哪台机器</span><div class="segmented" id="bridge-where"><button type="button" data-where="local" aria-pressed="true">这台电脑</button><button type="button" data-where="remote" aria-pressed="false">另一台电脑 / 服务器</button></div></div>
 +<div class="field" id="bridge-remote-host" hidden><label for="bridge-host">地址</label><input id="bridge-host" type="text" maxlength="200" spellcheck="false" placeholder="192.168.1.9 或 your-domain.com" aria-describedby="bridge-host-note"><p class="fieldHint" id="bridge-host-note">局域网填内网 IP；用域名就填域名（域名会自动走 https）。</p></div>
 +<div class="field"><label for="bridge-port">端口</label><input id="bridge-port" type="number" min="1" max="65535" inputmode="numeric" placeholder="自动查找" aria-describedby="bridge-port-note"><p class="fieldHint" id="bridge-port-note">一般不用管：选「这台电脑」时桌宠会自己查端口。查不到再手填（DSH 网页地址栏里那个数字）。</p></div>
-+<div class="field"><label for="bridge-code">配对码</label><input id="bridge-code" type="text" inputmode="numeric" maxlength="6" autocomplete="off" placeholder="6 位数字" aria-describedby="bridge-code-note"><p class="fieldHint" id="bridge-code-note"><strong>这个码由 DSH 那边生成</strong>：在 DSH 里打开桌宠桥的配对页，会看到一个 6 位数字，5 分钟内有效、用一次就作废。</p></div>
++<div class="field" id="bridge-code-field" hidden><label for="bridge-code">配对码</label><input id="bridge-code" type="text" inputmode="numeric" maxlength="6" autocomplete="off" placeholder="6 位数字" aria-describedby="bridge-code-note"><p class="fieldHint" id="bridge-code-link" hidden>打开这个页面就能看到：<a id="bridge-pair-url" href="#" target="_blank" rel="noreferrer"></a></p>
++<p class="fieldHint" id="bridge-code-note"><strong>这个码由 DSH 那边生成</strong>：在 DSH 里打开桌宠桥的配对页，会看到一个 6 位数字，5 分钟内有效、用一次就作废。</p></div>
++<p class="fieldHint" id="bridge-code-reveal"><button type="button" class="linkBtn" id="bridge-code-toggle">自动配对失败？手动填配对码</button></p>
 +<div class="testRow"><button id="bridge-connect" class="btn" type="button">连接</button><button id="bridge-disconnect" class="btn ghost" type="button" hidden>断开</button><span id="bridge-result" class="status" role="status" aria-live="polite"></span></div>
 +</div>
  <form id="settings" aria-describedby="privacy">
@@ -461,10 +463,10 @@ index 8e00556..31f7084 100644
  <div class="field"><label for="model">模型名称</label><div class="combo" id="model-combo"><input id="model" name="model" type="text" maxlength="200" placeholder="填写或拉取服务商的模型 ID，例如 deepseek-chat" spellcheck="false" aria-describedby="model-note"><button id="model-toggle" class="comboToggle" type="button" aria-label="拉取并选择模型" aria-haspopup="listbox" aria-expanded="false"></button></div><p class="fieldHint" id="model-note">可以直接手填；点右侧箭头向端点拉取可用列表后选择。拉取只用本次填写的地址与密钥，不会保存。</p><p class="status" id="model-result" role="status" aria-live="polite"></p></div>
 diff --git a/src/standalone/settings-page/script/bridge.ts b/src/standalone/settings-page/script/bridge.ts
 new file mode 100644
-index 0000000..46f25f4
+index 0000000..f3c96ff
 --- /dev/null
 +++ b/src/standalone/settings-page/script/bridge.ts
-@@ -0,0 +1,213 @@
+@@ -0,0 +1,247 @@
 +/**
 + * 设置页「连接 DSH」卡片的前端脚本。
 + *
@@ -491,7 +493,10 @@ index 0000000..46f25f4
 +    var hostEl = document.getElementById('bridge-host');
 +    var portEl = document.getElementById('bridge-port');
 +    var codeEl = document.getElementById('bridge-code');
-+    var codeField = codeEl ? codeEl.closest('.field') : null;
++    var codeField = document.getElementById('bridge-code-field');
++    var codeToggle = document.getElementById('bridge-code-toggle');
++    var codeLink = document.getElementById('bridge-code-link');
++    var pairUrlEl = document.getElementById('bridge-pair-url');
 +    var connectBtn = document.getElementById('bridge-connect');
 +    var disconnectBtn = document.getElementById('bridge-disconnect');
 +    var resultEl = document.getElementById('bridge-result');
@@ -499,6 +504,8 @@ index 0000000..46f25f4
 +
 +    var where = 'local';
 +    var finding = false;
++    /** 用户是否手动要求填配对码（自动挡失败时的退路，必须一直可切） */
++    var manualCode = false;
 +
 +    function say(text, kind) {
 +      resultEl.textContent = text || '';
@@ -587,11 +594,40 @@ index 0000000..46f25f4
 +      return false;
 +    }
 +
-+    /** 配对码只在「公网/域名」时才需要人抄。 */
++    /**
++     * 配对码什么时候显示：
++     *   公网/域名 → 必须填（自动取码等于公开凭据）
++     *   本机/内网 → 默认不显示（自动取），但用户随时可以点「手动填配对码」展开
++     * 手动挡必须一直可用：自动挡出问题时那是唯一退路。
++     */
 +    function syncCodeVisibility() {
-+      var needCode = where === 'remote' && !isPrivateHost(hostEl.value);
-+      if (codeField) codeField.hidden = !needCode;
-+      if (!needCode && codeEl) codeEl.value = '';
++      var needsCode = where === 'remote' && !isPrivateHost(hostEl.value);
++      var show = needsCode || manualCode;
++      if (codeField) codeField.hidden = !show;
++      if (!show && codeEl) codeEl.value = '';
++      if (codeToggle) {
++        codeToggle.textContent = manualCode ? '收起（自动配对）' : '自动配对失败？手动填配对码';
++      }
++      // 手动填码时，直接把人需要的那个页面地址给出来（不然他不知道去哪看）
++      if (codeLink && pairUrlEl) {
++        var baseForLink = buildBase();
++        codeLink.hidden = !(show && baseForLink);
++        if (show && baseForLink) {
++          // base 可能已经带了 /pet-bridge，别拼两遍
++          var hasPrefix = baseForLink.indexOf('/pet-bridge') >= 0;
++          var href = baseForLink + (hasPrefix ? '' : '/pet-bridge') + '/pair';
++          pairUrlEl.textContent = href;
++          pairUrlEl.setAttribute('href', href);
++        }
++      }
++    }
++
++    if (codeToggle) {
++      codeToggle.addEventListener('click', function () {
++        manualCode = !manualCode;
++        syncCodeVisibility();
++        if (manualCode && codeEl) codeEl.focus();
++      });
 +    }
 +
 +    function buildBase() {
