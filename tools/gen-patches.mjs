@@ -90,6 +90,49 @@ const PATCHES = [
 #   配对码错时给可读报错、删掉配置后退回原来的 provider-missing。
 `,
   },
+  {
+    id: '0003',
+    file: '0003-bridge-ui.patch',
+    files: [
+      'src/standalone/server/bridge-handler.ts',
+      'src/standalone/server/find-bridge.ts',
+      'src/standalone/server/listener.ts',
+      'src/standalone/settings-page.ts',
+      'src/standalone/settings-page/chrome.ts',
+      'src/standalone/settings-page/script/bridge.ts',
+    ],
+    header: `# Patch 0003 —— 设置页「连接 DSH」：人能一键连上自己的小鱼
+#
+# 上游版本：dsh-pet 0.4.7
+#
+# 落点：
+#   src/standalone/server/bridge-handler.ts   （新增）保存/读取桥连接
+#   src/standalone/server/find-bridge.ts      （新增）自动查找本机 DSH 端口
+#   src/standalone/server/listener.ts         注册 /standalone-ai/bridge 与 /find-bridge
+#   src/standalone/settings-page.ts           拼入卡片脚本
+#   src/standalone/settings-page/chrome.ts    「连接 DSH」卡片
+#   src/standalone/settings-page/script/bridge.ts （新增）卡片交互
+#
+# 用户看到的样子：
+#   本机：选「这台电脑」→ 端口自动查出来 → 点「连接」。**一个数字都不用抄。**
+#   内网：选「另一台」→ 填内网 IP → 端口自动/手填 → 点「连接」（配对码自动取）
+#   公网：选「另一台」→ 填域名 → 填 6 位配对码 → 点「连接」
+#
+# 为什么本机/内网不用抄码：桥那边的配对页只对内网开放，桌宠自己去 127.0.0.1 或内网
+# 地址取短码即可；公网自动取码等于公开凭据，所以必须人抄一次。
+#
+# 为什么需要自动查端口：DSH 桌面端的监听端口是动态的（实测用过 1835 / 13651 / 4352），
+# 用户不可能知道。扫描只连 127.0.0.1，且只认回了 /pet-bridge/health 的服务。
+# 并发必须 ≤50：开 400 会把连接池排队到全部超时，结果一个都探不到（实测踩过）。
+#
+# 应用：git apply 0003-bridge-ui.patch && npx tsdown
+#
+# 验证：
+#   node probe-oneclick.mjs        # 从"未连接"开始，只点一次连接 → 已连接
+#   node probe-modes2.mjs          # 本机/内网/域名 三种模式 UI 各自正确
+#
+`,
+  },
 ]
 
 const onlyIdx = process.argv.indexOf('--only')

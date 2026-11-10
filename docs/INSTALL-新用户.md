@@ -18,12 +18,18 @@
 
 ## 二、装桥（DSH 侧）
 
+> ⚠️ **最容易漏的一步**：只把包放进 `node_modules` + 写 `cordis.patch.yml` **不够**，
+> 还必须在 profile 的 `package.json` 里登记到 **`dsh.profile.bundles`**（不是 `dependencies`）。
+> 漏了这一步，DSH 会安静地不加载它 —— 表现为 `/pet-bridge/health` 一直 404，日志一个字都没有。
+> （这个坑我们踩过：配置条目、依赖、node_modules 全都对，就是不起来。）
+
 ```powershell
 # 1. 放进 profile 的 node_modules
 copy dsh-pet-bridge  <DSH_HOME>\profiles\<profile>\node_modules\dsh-pet-bridge -Recurse
 
-# 2. profile 的 package.json 的 dependencies 里加一条
-#    "dsh-pet-bridge": "0.1.0"
+# 2. package.json：两处都要加
+#    dependencies 里：         "dsh-pet-bridge": "0.1.0"
+#    dsh.profile.bundles 里：  "dsh-pet-bridge"        ← 关键，决定"加载不加载"
 
 # 3. profile 的 cordis.patch.yml 末尾加：
 ```
@@ -41,8 +47,12 @@ copy dsh-pet-bridge  <DSH_HOME>\profiles\<profile>\node_modules\dsh-pet-bridge -
     # petTokenFile 留空 = 自动发现（见第四节）
 ```
 
+**改完不用重启 DSH** —— DSH 会热加载 profile 配置（实测：改完约 10~20 秒日志里就出现
+`bridge loaded`）。装完验证：
+
 ```powershell
-# 4. 重启 DSH
+curl http://127.0.0.1:<DSH端口>/pet-bridge/health
+# 期望：{"ok":true,"name":"dsh-pet-bridge","routes":[...]}
 ```
 
 ### 怎么找会话 id

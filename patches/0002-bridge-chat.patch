@@ -31,10 +31,10 @@
 
 diff --git a/src/host/bridge-client.ts b/src/host/bridge-client.ts
 new file mode 100644
-index 0000000..9630f65
+index 0000000..ae9937d
 --- /dev/null
 +++ b/src/host/bridge-client.ts
-@@ -0,0 +1,146 @@
+@@ -0,0 +1,148 @@
 +/**
 + * [PATCH 0002] 桥客户端：把桌宠的对话转给「养鱼人绑定的那个会话」。
 + *
@@ -129,7 +129,9 @@ index 0000000..9630f65
 +    const res = await fetch(url, {
 +      method: 'POST',
 +      headers,
-+      body: JSON.stringify({ text }),
++      // wait:true = 请桥把这一轮的回复正文一起返回（而不是只回"已投递"）。
++      // 桌宠拿它当她的回复显示；不带这个的话桥会立刻返回空，界面上就只有空气泡。
++      body: JSON.stringify({ text, wait: true }),
 +      signal: AbortSignal.timeout(timeoutMs),
 +    });
 +    const raw = await res.text();
