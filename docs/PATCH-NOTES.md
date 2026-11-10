@@ -39,24 +39,25 @@ const runtime = { h: jsx, useState, useEffect, useRef } as unknown as ChatPanelR
 #pet-chat-root: { childCount: 0, html: "" }
 ```
 
-### 临时修复（已做）
+### 修复（已做，源码级）
 
-改了**编译产物** `upstream/lib/chat-panel.js`（末尾 `chat-mount` 那段），
-从 `src/client/chat/locales/zh.ts` 提取 50 条文案，注入一个最小 `t`：
+**正式方案**：改源码 `src/standalone/settings-page/chat-mount.ts`，从 `client/chat/locales`
+取字典按浏览器语言挑一份，实现最小 `t` 注入：
 
-```js
-const __PET_PLUS_DICT__ = { tabTitle: '桌宠对话', ... }
-const __PET_PLUS_T__ = (key, params) => {
-  let s = __PET_PLUS_DICT__[key] ?? String(key)
-  if (params) s = s.replace(/\{(\w+)\}/g, (m, k) => params[k] ?? m)
-  return s
-}
-const runtime = { h, useState, useEffect, useRef, t: __PET_PLUS_T__ }
+```ts
+import { dicts, type Key } from '../../client/chat/locales/index.ts'
+const dict = pickDict()
+const t: ChatTranslate = (key, params) => { /* {name} 占位符替换 */ }
+const runtime = { h: jsx, useState, useEffect, useRef, t } as unknown as ChatPanelRuntime
 ```
 
-- 备份：`upstream/lib/chat-panel.js.bak-missing-t`
-- 脚本：`plugin/test/patch-chat-t.mjs`
-- 生效方式：**重启独立模式进程**（`chat-panel.js` 启动时读一次并缓存）
+- 补丁文件：`patches/0001-chat-panel-missing-t.patch`（104 行，含完整说明头）
+- 重建：`npx tsdown`（约 0.6 秒/入口）
+- **已验证**：`git apply --check` 干净；打完后与当前源码逐字一致；构建通过；
+  Playwright 打开页面确认标签/工具条/输入框都渲染出来（空态「还没有聊过天」）
+
+**临时方案（已被覆盖，仅留档）**：早期直接改编译产物 `lib/chat-panel.js` 注入 t，
+脚本 `plugin/test/patch-chat-t.mjs`。构建一次就被覆盖，只适合"没法构建"的应急场景。
 
 ### 正式补丁应该怎么写（源码级）
 
