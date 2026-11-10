@@ -113,30 +113,31 @@ node test/routes.test.mjs   → 21/21 通过
 node test/apply.test.mjs    → 13/13 通过
 ```
 
-### 桌宠侧（待实现，改 dsh-pet 源码）
+### 桌宠侧
+
+**② `/chat` 转调桥 —— ✅ 已完成（补丁 0002 后端部分）**
+
+- 新增 `src/host/bridge-client.ts`：读 `<DSH_HOME>/dsh-pet/bridge.json`、POST 到桥、归一化结果
+- 改 `src/host/plugin/chat-memory.ts`：生成阶段先问桥，配了就用桥的回复，否则原样走模型
+- **未配置用户行为完全不变**
+- 端到端验证：`plugin/test/bridge-e2e.mjs` → **12/12**
+  （回复来自假桥、配对码正确带上、action 写进 `anim` 叶子、错码给可读提示、删配置退回 `provider-missing`）
+
+**① 设置页 UI —— ⏳ 待做**
 
 1. **设置页新增「桥连接」区块**
    - `桥地址`（如 `http://127.0.0.1:3080/pet-bridge`）
    - `配对码`（43 字符）
    - `测试连接` → `GET <桥地址>/health`
-   - 存进 `standalone-ai.json` 或单独的 `bridge.json`（**不入库**）
+   - 存进 `<DSH_HOME>/dsh-pet/bridge.json`（**不入库、不进日志**）
+   - 后端已经会读这个文件，所以 UI 只是"写文件 + 友好提示"，不涉及协议改动
 
-2. **把 `/chat` 从"调模型"改成"调桥"**
-
-```
-POST <桥地址>/chat
-  headers: { Authorization: Bearer <配对码>, content-type: application/json }
-  body:    { text: "<用户在气泡里打的字>" }
-→ 桥把它投进绑定会话，等这一轮结束拿到回复，返回 { ok, text }
-→ dsh-pet 把 text 当成"她的回复"显示 + 存自己那份记忆（镜像用途）
-```
-
-3. **（可选）让桥的写操作免启动令牌**
+2. **（可选）让桥的写操作免启动令牌**
    补丁在 `src/standalone/request-security.ts` 里加一条：
    请求头带 `x-dsh-pet-bridge: <配对码>` 且与配置值一致 → 视同已鉴权。
    这样跨机部署时，桥不需要读对面的 `standalone-runtime.json`。
 
-4. **UI 要求**：不改变上游其余风格；桥未配置时这一块打灰，不影响原有模型连接。
+3. **UI 要求**：不改变上游其余风格；桥未配置时这一块打灰，不影响原有模型连接。
 
 ---
 

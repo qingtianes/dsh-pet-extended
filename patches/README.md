@@ -9,6 +9,7 @@
 | 文件 | 内容 | 上游版本 | 状态 |
 |---|---|---|---|
 | `0001-chat-panel-missing-t.patch` | 修「对话」面板空白（漏注入 `t`） | 0.4.7 | ✅ 已验证（构建 + 页面渲染） |
+| `0002-bridge-chat.patch` | 把对话交给「绑定的那个会话」（桥 + 配对码） | 0.4.7 | ✅ 后端完成（假桥 e2e 12/12），设置页 UI 待做 |
 
 ---
 
@@ -92,10 +93,34 @@ node ..\tools\gen-patch.mjs      # 见 dafeiyu-pet-047\tools\
 | # | 内容 | 落点 | 状态 |
 |---|---|---|---|
 | 0001 | 对话面板漏注入 `t` | `src/standalone/settings-page/chat-mount.ts` | ✅ 完成 |
-| 0002 | 桥连接（配对码 + `/chat` 转调桥） | `src/standalone/settings-page/` + `src/standalone/server/` | 待做 |
+| 0002 | 桥连接：`/chat` 转调桥 | `src/host/bridge-client.ts`（新增）+ `src/host/plugin/chat-memory.ts` | ✅ 后端完成 |
+| 0002b | 桥连接的设置页 UI（桥地址 + 配对码 + 测试连接） | `src/standalone/settings-page/` | 待做 |
 | 0003 | TTS 13 家 | `src/host/voice/registry.ts` + 设置页 | 待做 |
 | 0004 | STT 5 家 | `src/host/voice/speech-registry.ts` + 设置页 | 待做 |
 | 0005 | 戳一下反馈 | `runtime/electron-helper/sprite.js` | 待做 |
+
+---
+
+## 桥连接的配置怎么放（0002）
+
+写 `<DSH_HOME>/dsh-pet/bridge.json`：
+
+```json
+{
+  "url": "http://127.0.0.1:3080/pet-bridge",
+  "pairingCode": "从 /pet-bridge/pair 页面抄来的 43 位码"
+}
+```
+
+- `url` 写 `<base>`、`<base>/pet-bridge`、`<base>/pet-bridge/chat` 三种都认
+- 文件不存在 / JSON 坏 / 字段缺 → **当作没配桥**，走原来的模型（未配置用户零影响）
+- 配对码由桥生成，与网络拓扑无关（本机 / 局域网 / 域名都可以）
+
+验证（不需要真 DSH，起假桥即可）：
+
+```powershell
+node plugin/test/bridge-e2e.mjs     # 12/12
+```
 
 ---
 
