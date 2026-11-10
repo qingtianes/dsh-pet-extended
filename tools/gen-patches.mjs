@@ -133,6 +133,51 @@ const PATCHES = [
 #
 `,
   },
+  {
+    id: '0004',
+    file: '0004-http-tts.patch',
+    files: [
+      'src/host/voice/http-tts-impl.ts',
+      'src/host/voice/http-tts.ts',
+      'src/host/plugin/setup.ts',
+    ],
+    header: `# Patch 0004 —— 独立模式接上 11 家第三方 TTS
+#
+# 上游版本：dsh-pet 0.4.7
+#
+# 为什么：上游只内置微软 edge 一家。独立模式**不加载第三方插件**，
+# 插件里 voice.register 那条路在这里走不通 —— 想换嗓子只能自己挂。
+#
+# 落点：
+#   src/host/voice/http-tts-impl.ts  （新增）通用 HTTP TTS：各家请求/响应差异在这里
+#   src/host/voice/http-tts.ts       （新增）读配置 + 包成上游认的 VoiceProvider
+#   src/host/plugin/setup.ts         （改）启动时看 <userRoot>/voice.json，有配置就挂上
+#
+# 已接（11 家）：
+#   openai_tts / mimo_tts / minimax_tts / volcengine_tts / fishaudio_tts /
+#   elevenlabs_tts / azure_tts / gemini_tts / gsv_tts / gsvi_tts / edge_tts（转交内置）
+#
+# 未接（2 家）：
+#   dashscope_tts（阿里云百炼）—— WebSocket 协议，不在 HTTP 适配层
+#   genie_tts   —— 需要用户自己跑本地 onnx 模型服务
+#
+# 配置：<DSH_HOME>/dsh-pet/voice.json
+#   { "providerId": "openai_tts",
+#     "fields": { "apiBase": "https://api.openai.com/v1", "apiKey": "sk-...", "voice": "alloy" } }
+#   文件不存在 / 坏了 / 字段缺 → 当作没配，照旧走内置 edge（未配置用户零影响）
+#
+# 坑（踩过）：各家适配器返回的是 { buffer, ext }，不是裸字节。
+# 按裸字节处理会得到长度 0，上游报 voice provider returned empty audio。
+#
+# 应用：git apply 0004-http-tts.patch && npx tsdown
+#
+# 验证（不需要真 Key）：
+#   node mock-tts.mjs 18799        # 假 TTS 服务
+#   写 voice.json 指向它 → POST /dsh-pet-7340/voice/speak
+#   实测：HTTP 200、content-type audio/mpeg、1644 字节
+#
+`,
+  },
 ]
 
 const onlyIdx = process.argv.indexOf('--only')
