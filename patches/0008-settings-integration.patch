@@ -447,10 +447,10 @@ index c57e225..7112c3c 100644
    ].concat(kids || []));
  }
 diff --git a/src/standalone/settings-page/style.ts b/src/standalone/settings-page/style.ts
-index 3bc94b3..c08e8b8 100644
+index 3bc94b3..81b4604 100644
 --- a/src/standalone/settings-page/style.ts
 +++ b/src/standalone/settings-page/style.ts
-@@ -163,9 +163,20 @@ input:disabled,select:disabled,textarea:disabled{background:var(--dsw-static-neu
+@@ -163,9 +163,31 @@ input:disabled,select:disabled,textarea:disabled{background:var(--dsw-static-neu
    .navLabel{flex:none}
    .sideFoot{display:none}
    .topbar{height:48px;padding:0 16px}
@@ -463,6 +463,17 @@ index 3bc94b3..c08e8b8 100644
 +   l1 是给同一列表内"行与行"用的淡分隔，跨段落要更清楚一点。 */
 +/* [PATCH] 黑字版字段标签：与 .fieldLabel 同字号同字重，只把颜色换成主文字色 */
 +.fieldLabelStrong{display:block;margin:0 0 6px;font-size:13px;font-weight:500;line-height:1.4;color:var(--dsw-alias-label-primary)}
++/* [PATCH] 连接状态信号灯：红=没连上 · 黄呼吸=正在连/自愈中 · 绿呼吸=已就绪 */
++.statusRow{display:flex;align-items:center;gap:8px;margin:0 0 10px}
++.statusRow .status{margin:0}
++.statusDot{width:9px;height:9px;border-radius:50%;flex:none;background:var(--dsw-static-neutral-bluish-300)}
++.statusDot.isOk{background:var(--dsw-static-green-600)}
++.statusDot.isWarn{background:#d97706}
++.statusDot.isBad{background:var(--dsw-static-red-500)}
++@media(prefers-reduced-motion:no-preference){
++  .statusDot.isOk,.statusDot.isWarn{animation:dshPetBreathe 1.6s ease-in-out infinite}
++}
++@keyframes dshPetBreathe{0%,100%{opacity:.45}50%{opacity:1}}
 +.groupSep{border:0;border-top:1px solid var(--dsw-alias-border-l3);margin:16px 0 14px}
 +/* [PATCH] 音量滑条：0–100%，数值右对齐等宽 */
 +.rangeField{display:flex;align-items:center;gap:12px}

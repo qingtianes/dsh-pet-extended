@@ -656,7 +656,7 @@ index f18b1b1..08ca04c 100644
    '})();',
  ].join('\n');
 diff --git a/src/standalone/settings-page/chrome.ts b/src/standalone/settings-page/chrome.ts
-index 8e00556..ed5540d 100644
+index 8e00556..89de85b 100644
 --- a/src/standalone/settings-page/chrome.ts
 +++ b/src/standalone/settings-page/chrome.ts
 @@ -1,55 +1,66 @@
@@ -749,7 +749,7 @@ index 8e00556..ed5540d 100644
 +<div class="footer"><p class="status" id="pet-status" role="status" aria-live="polite"></p><button class="btn primary" id="pet-save" type="button" disabled>保存</button></div>
 +<div class="card" id="bridge-card"><div class="cardHead"><h2 class="cardTitle">连接 DSH</h2></div>
 +<p class="cardHint">连上之后，你在桌宠里说的话会进到 DSH / QQ 里的那个对话，回复也从那边回来 —— 桌面上的她同一个她，同一份记忆。</p>
-+<p class="status" id="bridge-state" role="status" aria-live="polite">正在读取…</p>
++<div class="statusRow"><span class="statusDot isWarn" id="bridge-dot" aria-hidden="true"></span><p class="status" id="bridge-state" role="status" aria-live="polite">正在检查连接…</p></div>
 +<div class="field"><span class="fieldLabel" id="bridge-where-label">DSH 在哪台机器</span><div id="bridge-where-host"></div></div>
 +<div class="field" id="bridge-remote-host" hidden><label for="bridge-host">地址</label><input id="bridge-host" type="text" maxlength="200" spellcheck="false" placeholder="192.168.1.9 或 your-domain.com" aria-describedby="bridge-host-note"><p class="fieldHint" id="bridge-host-note">局域网填内网 IP；用域名就填域名（域名会自动走 https）。</p></div>
 +<div class="field"><label for="bridge-port">端口</label><input id="bridge-port" type="number" min="1" max="65535" inputmode="numeric" placeholder="自动查找" aria-describedby="bridge-port-note"><p class="fieldHint" id="bridge-port-note">一般不用管：选「这台电脑」时桌宠会自己查端口。查不到再手填（DSH 网页地址栏里那个数字）。</p></div>
@@ -783,10 +783,10 @@ index 8e00556..ed5540d 100644
 +</body></html>`;
 diff --git a/src/standalone/settings-page/script/bridge.ts b/src/standalone/settings-page/script/bridge.ts
 new file mode 100644
-index 0000000..c4b6374
+index 0000000..6140989
 --- /dev/null
 +++ b/src/standalone/settings-page/script/bridge.ts
-@@ -0,0 +1,277 @@
+@@ -0,0 +1,291 @@
 +/**
 + * 设置页「连接 DSH」卡片的前端脚本。
 + *
@@ -808,6 +808,7 @@ index 0000000..c4b6374
 +  /* ---- 连接 DSH -------------------------------------------------------- */
 +  (function bridgeCard() {
 +    var stateEl = document.getElementById('bridge-state');
++    var dotEl = document.getElementById('bridge-dot');
 +    var whereHost = document.getElementById('bridge-where-host');
 +    var codeToggleHost = document.getElementById('bridge-code-toggle-host');
 +    var hostField = document.getElementById('bridge-remote-host');
@@ -828,6 +829,15 @@ index 0000000..c4b6374
 +    var finding = false;
 +    /** 用户是否手动要求填配对码（自动挡失败时的退路，必须一直可切） */
 +    var manualCode = false;
++
++    /**
++     * 点灯：ok=绿(已就绪) / warn=黄(正在连、或自愈中) / bad=红(没连上)
++     * 绿与黄带呼吸动画（CSS 里按 prefers-reduced-motion 自动降级）
++     */
++    function setDot(kind) {
++      if (!dotEl) return;
++      dotEl.className = 'statusDot' + (kind === 'ok' ? ' isOk' : kind === 'warn' ? ' isWarn' : ' isBad');
++    }
 +
 +    function say(text, kind) {
 +      resultEl.textContent = text || '';
@@ -881,6 +891,7 @@ index 0000000..c4b6374
 +
 +    function render(state) {
 +      if (state && state.connected) {
++        setDot('ok');
 +        // repaired = DSH 端口变了、桌宠自己找到了新端口 —— 得让用户知道发生了什么
 +        stateEl.textContent =
 +          (state.repaired ? '已连接（端口变了，已自动重连）· ' : '已连接 · ') + state.url;
@@ -888,6 +899,7 @@ index 0000000..c4b6374
 +        connectBtn.textContent = '重新连接';
 +        if (disconnectBtn) disconnectBtn.hidden = false;
 +      } else {
++        setDot('bad');
 +        stateEl.textContent = state && state.url
 +          ? '连接已断开（DSH 可能重启过、端口变了）—— 点「连接」重新找一次'
 +          : '未连接 —— 现在只有桌宠自己说话，接不到你的小鱼';
@@ -1001,6 +1013,7 @@ index 0000000..c4b6374
 +      ));
 +    }
 +
++    setDot('warn');
 +    api('GET')
 +      .then(function (state) {
 +        render(state);
@@ -1037,6 +1050,7 @@ index 0000000..c4b6374
 +        return;
 +      }
 +      connectBtn.disabled = true;
++      setDot('warn');
 +      say('正在连接…');
 +      api('POST', { base: base, code: code })
 +        .then(function (data) {
@@ -1056,7 +1070,7 @@ index 0000000..c4b6374
 +      disconnectBtn.addEventListener('click', function () {
 +        disconnectBtn.disabled = true;
 +        api('DELETE')
-+          .then(function () { say('已断开', 'ok'); render({ connected: false }); })
++          .then(function () { say('已断开', 'ok'); setDot('bad'); render({ connected: false }); })
 +          .catch(function (e) { say('断开失败：' + (e && e.message ? e.message : ''), 'err'); })
 +          .then(function () { disconnectBtn.disabled = false; });
 +      });
