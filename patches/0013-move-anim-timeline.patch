@@ -49,10 +49,10 @@ index 8a74dd7..816058b 100644
  function applyThrowLeaf(petId, leaf) {
    const hit = S.readThrow(leaf);
 diff --git a/runtime/electron-helper/sprite/motion.js b/runtime/electron-helper/sprite/motion.js
-index 13aa3b5..854966f 100644
+index 13aa3b5..1ee0a79 100644
 --- a/runtime/electron-helper/sprite/motion.js
 +++ b/runtime/electron-helper/sprite/motion.js
-@@ -5,43 +5,179 @@
+@@ -5,43 +5,184 @@
   * 每条驱动只管自己的帧句柄与世代号；停止由调用方决定，互不 import。
   * @module dsh-pet/runtime/electron-helper/sprite-motion
   */
@@ -188,11 +188,16 @@ index 13aa3b5..854966f 100644
 +    this.stopMove();
 +    const acts = (this.animations && this.animations.moves && this.animations.moves.actions) || [];
 +    const hit = acts.find((a) => a.name === animName) || null;
-+    if (!hit) {
++    // loop 模式允许**非 moves 池**的动画（Agent 导航用的 侧身急躁跑/开心小跑 在 baifan 池里，
++    // 它们本来就是"跑向目标/追着跑"的素材）。它们的 lead/tail 不用动画自带参数，
++    // 位移由 loop 分支按 距离÷速度 决定。
++    if (!hit && !loop) {
 +      this.moveToCenter(rx, ry, 'line', 1600);
 +      return;
 +    }
-+    const params = Object.assign({}, (this.animations.moves.default || {}), hit.params || {});
++    const params = hit
++      ? Object.assign({}, (this.animations.moves.default || {}), hit.params || {})
++      : { leadSec: 0, tailSec: 0 };
 +    // [PATCH 0013] 先定朝向再换源 —— 旧版 events.js:471 同款。
 +    // 不设的话侧面走路动画按"当前朝向"播，往左走却朝右 → 看起来在倒着跑。
 +    const goingLeft = rx * VIEW.w < this.pos.x + this.halfW;
@@ -243,7 +248,7 @@ index 13aa3b5..854966f 100644
      if (this.moveRef !== null) {
        cancelAnimationFrame(this.moveRef);
        this.moveRef = null;
-@@ -186,25 +322,36 @@ Object.assign(PetSprite.prototype, {
+@@ -186,25 +327,36 @@ Object.assign(PetSprite.prototype, {
    /**
     * 位置指令：把宠物中心挪到归一化坐标 (rx, ry)，与 customPos 同一套语义。
     * mode 三选一：instant 一帧到位；spring 走过阻尼弹簧；line 在 duration 毫秒里直线走完
