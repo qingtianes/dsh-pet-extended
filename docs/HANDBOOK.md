@@ -184,3 +184,24 @@ node tools\test-square-8dir.mjs run       # 只跑
   2026-11-11 就是靠三条对话（右走/上走/右上跑）抓出上面两个 bug 的。
   期望：右 dx≈205px、上 dy≈-205px、右上跑(distance 0.08) dx≈dy≈547px
 ```
+
+## 10. ⚠️ 工具 render 的签名是 `render(args, res)`
+
+```
+render(args, res)
+  args = 工具**入参**（模型调用的参数）
+  res  = 工具**返回值**（execute 的返回对象）
+
+模型只能读到 render 输出的文本 —— output.schema 里的 JSON **不会**直接给模型看。
+所以想让模型看到某个字段，必须把它拼进 render 的文本里。
+```
+
+2026-11-11 踩的坑：`pet_where` 里写了 `render: (args) => ...` 想展示坐标，
+拿到的是入参（这工具没入参）→ 模型永远看到 `(?, ?)`，以为"读不到位置"。
+改成 `render: (args, res)` 后立刻正常，她自己报出了 `(343, 1398)px 朝 left`。
+
+配套约定（本项目的做法）：
+- `pet_where`  → 报 像素坐标 / 归一化 / 朝向 / 画布尺寸 / 一步多少像素
+- `pet_move`   → 报 方向 / Δpx / 落点px / 用的动画 / 是否被边界挡住
+- `pet_action` → 报 动作名 / 是否播完
+这样模型可以"读 → 算 → 走 → 再读"闭环，不必靠猜。
