@@ -396,6 +396,7 @@ const PATCHES = [
     files: [
       'src/host/motion-cue.ts',
       'src/host/anim.ts',
+      'src/client/chat/actions.ts',
       'src/host/routes/motion.ts',
       'src/shared/state.ts',
       'src/shared/menu/tree.ts',

@@ -15,17 +15,20 @@
 # 应用：git apply 0001..0010（按序）
 
 diff --git a/runtime/electron-helper/main/bridge.js b/runtime/electron-helper/main/bridge.js
-index cdcde90..dfac786 100644
+index cdcde90..22a6484 100644
 --- a/runtime/electron-helper/main/bridge.js
 +++ b/runtime/electron-helper/main/bridge.js
-@@ -28,18 +28,23 @@ function createBridge({ isBridge, prefix, origin, token }) {
+@@ -28,18 +28,26 @@ function createBridge({ isBridge, prefix, origin, token }) {
    function bridgeRequest(method, url, body) {
      return new Promise((resolve, reject) => {
        const id = ++bridgeSeq;
        bridgePending.set(id, { resolve, reject });
        process.stdout.write(prefix + JSON.stringify({ id, method, url, body, cb: bridgeCallbackUrl }) + '\n');
        // 宿主若长期不应答（进程退出/宿主动作挂起）不无限挂起：45s 兜底（LLM 生成最长 30-60s）
-+      // [PATCH] /chat 例外：桥接模式下这一条要等她那一轮真正回复，可能远超 45 秒
++      // [PATCH] /chat 例外：桥接模式下这一条要等她那一轮真正回复，可能远超 45 秒。
++  // 2026-11-12：她有了截图 + read_image 能力，一轮可能是
++  //   截图 → 看图 → pet_where → pet_go → 再截图复核 → 写结论，轻松 3~5 分钟，
++  //   185 秒会把界面顶成「出错」。放宽到 15 分钟（900s）。
 +      // （会话要 resume、模型要想）。45 秒就报错会让界面显示「出错」，
 +      // 而实际上对话还在跑、气泡随后才到 —— 主人实测踩到过。
 +      // 这里给 /chat 单独时长，与桥那边的等待上限（180s）对齐。
@@ -36,7 +39,7 @@ index cdcde90..dfac786 100644
          bridgePending.delete(id);
          p.reject(new Error('bridge request timeout'));
 -      }, 45000).unref?.();
-+      }, isChat ? 185000 : 45000).unref?.();
++      }, isChat ? 900000 : 45000).unref?.();
      });
    }
  

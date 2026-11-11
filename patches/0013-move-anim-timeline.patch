@@ -401,6 +401,74 @@ index 13aa3b5..a6aa787 100644
        return;
      }
      const token = ++this.posFollowToken;
+diff --git a/src/client/chat/actions.ts b/src/client/chat/actions.ts
+index 117f12d..d7bf121 100644
+--- a/src/client/chat/actions.ts
++++ b/src/client/chat/actions.ts
+@@ -60,40 +60,50 @@ export function createHistoryActions(ports: ActionPorts): {
+       if (petId === '') return;
+       void apply(() => clearHistory(petId));
+     },
+   };
+ }
+ 
+-/** 发送动作：附图压缩、发送、成功后重读。 */
++/**
++ * 发送动作：**发送即成功**（不等回复）。
++ *
++ * 2026-11-12 主人要求：她有了截图/看图能力后，一轮可能几分钟，
++ * 对话窗口没必要卡在这里等，也不该在超时后显示"出错"。
++ * 现在的行为：
++ *   1. 点发送 → 立刻清空输入框（界面不忙、不等）
++ *   2. 后台 fire-and-forget 发请求
++ *   3. 她的回复通过桌宠气泡/历史刷新出现；只有真失败才回填错误并还原草稿
++ */
+ export function createSendActions(ports: ActionPorts): {
+   send: () => void;
+   pickFile: (file: File) => void;
+ } {
+   return {
+     send: (): void => {
+       const data = ports.read();
+       const text = data.draft.trim();
+       if (text === '' || data.busy || data.petId === '') return;
+-      ports.patch({ busy: true, error: '' });
++      const petId = data.petId;
++      const attachment =
++        data.attachment === undefined
++          ? undefined
++          : { mediaType: data.attachment.mediaType, data: data.attachment.base64 };
++      // ① 立刻清空输入框：发送即成功，界面不等待
++      ports.patch({ draft: '', attachment: undefined, busy: false, error: '' });
++      // ② 后台发送，结果只用于"失败回填"
+       void (async () => {
+         try {
+-          const attachment =
+-            data.attachment === undefined
+-              ? undefined
+-              : { mediaType: data.attachment.mediaType, data: data.attachment.base64 };
+-          const result = await sendMessage(data.petId, text, attachment);
++          const result = await sendMessage(petId, text, attachment);
+           if (!result.ok) {
+-            ports.fail(result.message);
++            ports.patch({ error: String(result.message ?? '发送失败'), draft: text });
+             return;
+           }
+-          ports.patch({ draft: '', attachment: undefined });
+-          await ports.reload(data.petId);
++          // 成功 → 刷新历史（她的回复也可能以气泡形式出现）
++          await ports.reload(petId);
+         } catch (error) {
+-          ports.fail(error);
+-        } finally {
+-          ports.patch({ busy: false });
++          ports.patch({ error: String((error && error.message) || error), draft: text });
+         }
+       })();
+     },
+     pickFile: (file: File): void => {
+       void (async () => {
+         try {
 diff --git a/src/host/anim.ts b/src/host/anim.ts
 index b5e9e3a..5938cd8 100644
 --- a/src/host/anim.ts
