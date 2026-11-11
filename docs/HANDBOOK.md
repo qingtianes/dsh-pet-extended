@@ -1,0 +1,167 @@
+# 桌宠加强版 · 操作手册（agent 必读）
+
+> 这份文件是**给下一个 agent 看的操作手册**，不是项目历史。
+> 每条都来自踩过的坑；动手前先读它，别去 1MB 的 `CHANGELOG_WORK.md` 里翻。
+> 最后更新：2026-11-11 21:20（本次修正了"移动=像素不是比例"这个致命误解）
+
+---
+
+## 0. 三十秒上手
+
+```
+项目根   E:\DHS\dafeiyu-pet-047
+上游源码 upstream/            ← dsh-pet@0.4.7 npm 包解出来的 TS 源码
+补丁集   patches/             ← 12 个 patch，按序 git apply 到纯净 0.4.7
+桥插件   E:\DHS\dsh-pet-bridge  ← DSH 插件（工具注入 + 气泡推送 + /pet-bridge/*）
+测试家   test-home/           ← 桌宠独立模式的数据目录（DSH_HOME）
+
+桌宠启动（独立模式）：
+  cd E:\DHS\dafeiyu-pet-047\upstream
+  $env:DSH_HOME="E:\DHS\dafeiyu-pet-047\test-home"; $env:DSH_PET_PORT="18755"
+  $env:DSH_PET_ELECTRON_DIST="E:\dsh-home\electron"
+  node lib/standalone.js --port 18755
+（旧加强版 dafeiyu-pet-app 在 18740，别动它 —— 主人还在用）
+```
+
+---
+
+## 1. ⚠️ 改代码前必须知道的三层结构
+
+```
+① 网页版（React）        src/client/**          ← 只在浏览器里跑，桌面窗口不用它
+② 桌面渲染层（手写 JS）  runtime/electron-helper/sprite/**  ← 桌面窗口真正加载的
+   └ 入口 index.html 依次加载：shared-core.js → sprite.js → sprite/motion.js
+     → sprite/playback.js → sprite/input.js …（**不是** React 客户端）
+③ 宿主（Node）           src/host/**            ← HTTP 路由、写 state 叶子
+```
+
+**血泪教训**：改 `src/client/pet/card/*` 对桌面那只**完全无效**。桌面要改就改 `runtime/electron-helper/sprite/*`。
+
+---
+
+## 2. ⚠️ 构建必须跑两个（少一个就白改）
+
+```powershell
+cd E:\DHS\dafeiyu-pet-047\upstream
+npx tsdown                          # → lib/*.js（宿主 + 网页客户端）
+node scripts/build-desktop-core.mjs # → runtime/electron-helper/shared-core.js
+```
+
+`shared-core.js` 是 `src/shared/**` 的产物，**tsdown 不管它**。只跑 tsdown → 桌面端拿到的还是旧 shared-core（新增字段一律读不到，表现为"改了没生效"）。
+
+---
+
+## 3. ⚠️⚠️ 移动：步长是【像素】，不是归一化比例
+
+`/position` 的坐标是**分轴归一化**：x 除以 hull 宽，y 除以 hull 高。
+
+```
+本机外接矩形：HULL_W = 6840, HULL_H = 1920
+
+要"往某方向走 R 像素"：
+  dx = R / HULL_W      例如 R=500 → 0.0731
+  dy = R / HULL_H      例如 R=500 → 0.2604   ← 与 dx 差 3.56 倍！
+
+❌ 错误写法：把同一个比例（如 0.03）同时加到两轴
+   → 横向 205px、纵向 58px，屏幕上成扁长方形（2026-11-11 踩了一整天）
+✅ 正确写法：先定像素 R，再两轴各自除以自己的分母
+```
+
+**10 个方向**：`left/right/up/down` + 4 斜向 + `center`（回常用位置）+ `toward`。
+**toward 不参与闭环测试**：它只播「原地漂浮踏步」，并**允许动画自身的真实位移**（约 5px），**不许用 /position 锁死**。
+
+**动画选择**（见 CHANGELOG 2026-11-09 定稿）：
+```
+竖直(上/下)      原地漂浮踏步   起势0.5s  位移=距离/150px·s  到点即停
+水平短距(<420px) 螃蟹走路       起势2s 收势2s  位移覆盖动画迈步段
+水平长距         原地左转奔跑   起势1.75s 收势4.8s
+不加速动画（主人明确否决倍速）
+横移前必须设 facing，否则"反着走"（看起来像倒着跑）
+```
+
+**位置驱动**：`runtime/electron-helper/sprite/motion.js` 的 `moveByAnimation()` +
+`startMoveDrive()`（按 `el.currentTime` 插值，支持 Y 轴 / travelSec / cutAtEnd）；
+`el.duration` 未就绪时**等 loadedmetadata**，不准拿 10.09 兜底。
+
+---
+
+## 4. 移动验收：8 方向正方形（唯一正确的测法）
+
+```powershell
+cd E:\DHS\dafeiyu-pet-047
+$env:DSH_HOME="E:\DHS\dafeiyu-pet-047\test-home"; $env:DSH_PET_PORT="18755"
+node tools\test-square-8dir.mjs           # 走 205px + 跑 500px
+node tools\test-square-8dir.mjs walk      # 只走
+node tools\test-square-8dir.mjs run       # 只跑
+```
+
+规矩（都是踩出来的）：
+```
+· 起点固定 = 主屏中心 (0.187, 0.55)。用"当前位置"当中心 → 贴边起步会被边界夹掉
+· 每个方向：跑 R 像素 → 等动画播完 → 回中心(instant) → 等 3 秒 → 下一个
+· 判定按【像素】：主轴 |Δ| 与 R 差 <15%；非主轴 <20px
+· 用比例判定（dx≈dy≈step）会把"竖向只有 28%"的错误盖住
+历史实测：走 8/8（每轴 205px，边长 410px 方）、跑 8/8（每轴 500px，边长 1000px 方）
+```
+
+---
+
+## 5. DSH 桥插件（E:\DHS\dsh-pet-bridge）
+
+```
+两份副本，改完必须同步：
+  源仓库    E:\DHS\dsh-pet-bridge\lib\
+  运行中    E:\dsh-home\profiles\desktop\node_modules\dsh-pet-bridge\lib\
+重载：给 E:\dsh-home\profiles\desktop\cordis.patch.yml 追加一行 "# reload-HH:mm:ss"
+工具签名：execute(args, ctx) —— ctx.agent 用来判定"是不是绑定会话"，三个工具都要接 ctx
+```
+
+**poke（戳一下）**：5 秒内连戳 **3 次**才算被戳；渲染端 `sprite/input.js notifyPoke()`
+→ 宿主 `/poke`（`src/host/routes/poke.ts`）→ 桥 `/pet-bridge/poke` → 投进绑定会话。
+
+**气泡**：`pet_say` 不弹气泡（只演动作）；气泡正文一律由那一轮**完整回复**产生；
+若她整轮只有 pet_say 没正文，`dispatch.js` 用 `__petBridgeLastSay` 兜底。
+`BUBBLE_MAX = 240`（60 会把长回复截断）。
+
+---
+
+## 6. 补丁工作流
+
+```
+改 upstream/ 源码  →  node tools/gen-patches.mjs
+  · 自动 diff 出 patches/00NN-*.patch 并做整树自检（打完后与 upstream 逐文件比对）
+  · 自检必须全绿："完全一致（能 apply 就等于能用）"
+  · runtime/ 下被改的手写文件也纳入自检（bridge.js / sprite/motion.js / sprite/input.js / events.js）
+新补丁要加进 tools/gen-patches.mjs 的数组（id/file/files/header）
+⚠️ 一个文件只能出现在一个补丁里，否则 apply 冲突（0011 曾因此被合并进 0013）
+```
+
+---
+
+## 7. 上下文的正确来源（按优先级）
+
+```
+① 本手册（先读这个）
+② docs/GAP-加强版差距清单.md        还缺什么功能
+③ docs/INSTALL-新用户.md            安装步骤（含 sessionIdleTimeout=0 等必做项）
+④ plugin/README.md                  旧插件的 API 规格（10 方向/gait/返回 anim 等）
+⑤ docs/CHANGELOG_WORK.md            只做历史查证，不要从头读（1MB+）
+⑥ 会话原文（压缩过就搜不出来）：解 zstd 帧再 grep，方法：
+   E:\dsh-home\sessions\--E-DHS--\session-*\session.v4.jsonl.zstd（多帧，逐帧 zstdDecompressSync）
+```
+
+**规矩：任何"以前是怎么做的"疑问，先搜会话原文 + 旧实现，禁止凭印象自创。**
+2026-11-11 就是因为忘了"像素换算法"，自创了比例版测试，来回折腾三个小时。
+
+---
+
+## 8. 已知的坑（每条都真踩过）
+
+```
+· ELECTRON_RUN_AS_NODE=1 会让 electron.exe 退化成纯 node → "启动即退"假故障
+· dsh-pet 的 /anim **会校验名字**；mood 词（开心/元气…）不是动画名，要映射到真实动作
+· pet_* 工具是全局注册，新会话会扮演桌宠 → 必须用 ctx.agent 精确闸门
+· QQBot 的回信目标只在内存里：DSH 重启后要先在 QQ 说一句；sessionIdleTimeout=0 防 30 分钟回收
+· 桥 resume 会话会 dispose，可能让 QQBot 的 record 失效 → allowResume 默认 false
+· /position 的 x/y 归一化分母不同（见第 3 节），这是本文件最重要的一条
+```
