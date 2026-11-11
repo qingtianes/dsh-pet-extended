@@ -1,0 +1,411 @@
+# Patch 0013 —— 移动按动画时间轴驱动（复刻 2026-11-09 定稿的移动系统）
+#
+# 上游版本：dsh-pet 0.4.7
+# 背景：上游走路系统只插值 X（walk.ts 里 Y 恒取起始值），竖向/斜向只能"漂移"。
+#       旧加强版的做法是 moveByAnimation：位移按【动画元素的时间轴】推进，
+#       起手原地 → 迈步段推进 → 收势到位，两者同时结束。
+#
+# 本补丁：
+#   · POST /position 新增可选 anim 字段（host/motion-cue.ts + routes/motion.ts）
+#   · shared/state.ts 的 readPosition 透出 anim（缺省不加字段）
+#   · runtime/electron-helper/sprite/motion.js
+#       - 新增 moveByAnimation(rx, ry, animName)：换源播动画 + 位移交给驱动
+#       - startMoveDrive 改为按 el.currentTime 插值（lead/tail/travelSec/cutAtEnd，双轴）
+#       - el.duration 未就绪时等 loadedmetadata，绝不拿 10.09 兜底
+#       - 不加速动画（定稿：倍速会让动作又快又笨）
+#   · runtime/electron-helper/events.js：applyPositionLeaf 有 anim 就走 moveByAnimation
+#
+# 参数（CHANGELOG_WORK.md 2026-11-09「移动系统定稿」）：
+#   竖直 → 原地漂浮踏步，起势 0.5s、位移=距离÷150px/s、到点即停
+#   水平短距(<420px) → 螃蟹走路，起势 2s / 收势 2s / 迈步段 6s
+#   水平长距 → 原地左转奔跑，起势 1.75s / 收势 4.8s / 迈步段 3.45s
+#   横移前设 facing（往哪走朝哪，否则"反着跑"）
+
+diff --git a/runtime/electron-helper/events.js b/runtime/electron-helper/events.js
+index 8a74dd7..6c4af5a 100644
+--- a/runtime/electron-helper/events.js
++++ b/runtime/electron-helper/events.js
+@@ -366,13 +366,21 @@ function applyAnimLeaf(petId, leaf) {
+ 
+ /** 位置指令叶子 → 对应宠物挪过去；复用 sprite.moveToCenter，只分发、不重写运动学。 */
+ function applyPositionLeaf(petId, leaf) {
+   const hit = S.readPosition(leaf);
+   if (!hit) return;
+   for (const s of sprites) {
+-    if (s.pet.id === petId) s.moveToCenter(hit.x, hit.y, hit.mode, hit.duration);
++    // [PATCH 0013] hit.anim = 要边播边走的动画名：
++    //   给了 → moveByAnimation（换源播动画 + 按动画时间轴推进位移，旧加强版同款）
++    //   没给 → moveToCenter（纯坐标插值，instant/spring/line）
++    if (s.pet.id !== petId) continue;
++    if (typeof hit.anim === 'string' && hit.anim !== '' && typeof s.moveByAnimation === 'function') {
++      s.moveByAnimation(hit.x, hit.y, hit.anim);
++    } else {
++      s.moveToCenter(hit.x, hit.y, hit.mode, hit.duration);
++    }
+   }
+ }
+ 
+ /** 抛掷指令叶子 → 按角度/力度飞出去；初速换算在 shared，下游全是既有抛掷物理。 */
+ function applyThrowLeaf(petId, leaf) {
+   const hit = S.readThrow(leaf);
+diff --git a/runtime/electron-helper/sprite/motion.js b/runtime/electron-helper/sprite/motion.js
+index 13aa3b5..15003eb 100644
+--- a/runtime/electron-helper/sprite/motion.js
++++ b/runtime/electron-helper/sprite/motion.js
+@@ -5,43 +5,147 @@
+  * 每条驱动只管自己的帧句柄与世代号；停止由调用方决定，互不 import。
+  * @module dsh-pet/runtime/electron-helper/sprite-motion
+  */
+ 'use strict';
+ 
+ Object.assign(PetSprite.prototype, {
++  /**
++   * [PATCH 0013] 位移驱动：**按动画元素的时间轴插值**（旧加强版 startMoveDrive 的移植）。
++   *
++   * 为什么不能按固定 duration 插：动画有"起手(leadSec) → 迈步 → 收势(tailSec)"三段，
++   * 只有中间那段才是真迈步。按固定时长插会变成"动画还在起手，人已经滑完了"，
++   * 看起来就是漂移。这里用 el.currentTime 对齐：leadSec 内原地、arriveAt 之后到位、
++   * 中间按比例推进 —— 位移和迈步天然同步。
++   *
++   * travelSec：竖向踏步没有起势/收势，用"距离/150px·s"单独定迈步时长（0.8~8s），
++   * 到点直接收掉动画（cutAtEnd）。水平/斜向走动画的完整迈步段，不单独给。
++   */
+   startMoveDrive(el) {
+     const pm = this.pendingMove;
+     if (!pm || this.moveRef !== null) return;
+     this.pendingMove = null;
+     const { startRatio, startYRatio, targetRatio, leadSec, tailSec } = pm;
+-    const duration = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 10.09;
+-    const travelWindow = Math.max(0.1, duration - leadSec - tailSec);
++    const targetYRatio = pm.targetYRatio === undefined ? startYRatio : pm.targetYRatio;
++    const travelSec = Number(pm.travelSec) > 0 ? Number(pm.travelSec) : null;
++    // 不加速动画（2026-11-09 定稿：用户明确否决倍速，2 倍速"又快又笨"）
++    // el.duration 在换源后常常还是 NaN：这时**必须等元数据**，不能拿 10.09 兜底
++    // （兜底会把迈步段撑成 6 秒 → 205px 走成 34px/s，看起来像在爬）。
++    if (!(Number.isFinite(el.duration) && el.duration > 0)) {
++      this.pendingMove = pm; // 放回去，等元数据到了再来一次
++      const retry = () => {
++        el.removeEventListener('loadedmetadata', retry);
++        if (this.pendingMove === pm) this.startMoveDrive(el);
++      };
++      el.addEventListener('loadedmetadata', retry);
++      window.setTimeout(() => {
++        el.removeEventListener('loadedmetadata', retry);
++        if (this.pendingMove === pm) {
++          // 元数据始终没来（素材坏）：退回纯位移，别把窗口卡住
++          this.pendingMove = null;
++          this.moveToCenter(pm.targetRatio, pm.targetYRatio, 'line', 900);
++        }
++      }, 3000);
++      return;
++    }
++    const duration = el.duration;
++    const travelWindow = travelSec !== null ? Math.max(0.1, travelSec) : Math.max(0.1, duration - leadSec - tailSec);
++    const arriveAt = leadSec + travelWindow;
+     const token = ++this.moveToken;
+     const W = VIEW.w;
+     const H = VIEW.h;
+     const step = () => {
+       if (this.moveToken !== token) return;
+       const t = el.currentTime || 0;
+       let ratioX;
+-      if (t <= leadSec) ratioX = startRatio;
+-      else if (t >= duration - tailSec) ratioX = targetRatio;
+-      // 按规划落点插值而不是 dir × 距离：minDist/maxDist 为负时符号必须保留，
+-      // 否则规划往左、驱动往右，走完再跳回原本的方向。
+-      else ratioX = startRatio + (targetRatio - startRatio) * ((t - leadSec) / travelWindow);
+-      // 移动的是窗口（宠物包围盒跟随）；本体在窗口内的偏移由 sendBounds 按钳制情况算
+-      this.sendBounds(ratioX * W - this.halfW, startYRatio * H - this.halfH);
+-      if (t < duration - tailSec) {
++      let ratioY;
++      if (t <= leadSec) {
++        ratioX = startRatio;
++        ratioY = startYRatio;
++      } else if (t >= arriveAt) {
++        ratioX = targetRatio;
++        ratioY = targetYRatio;
++      } else {
++        const k = (t - leadSec) / travelWindow;
++        ratioX = startRatio + (targetRatio - startRatio) * k;
++        ratioY = startYRatio + (targetYRatio - startYRatio) * k;
++      }
++      // 每帧夹一次：显示器并集不是凸的（本机 hull 里有空洞），只夹终点会从缝里穿过去
++      const safe = S.clampPointToRegion(AREAS, ratioX * W, ratioY * H);
++      this.sendBounds(safe.x - this.halfW, safe.y - this.halfH);
++      if (t < arriveAt) {
+         this.moveRef = requestAnimationFrame(step);
+       } else {
+         this.moveRef = null;
+-        this.customPos = { rx: targetRatio, ry: startYRatio };
++        this.customPos = { rx: targetRatio, ry: targetYRatio };
++        if (pm.cutAtEnd) {
++          try {
++            this.playIdle();
++          } catch {
++            /* 收尾失败不影响位移 */
++          }
++        }
+       }
+     };
+     this.moveRef = requestAnimationFrame(step);
+   },
+ 
++  /**
++   * [PATCH 0013] 边播动画边走到 (rx, ry) —— 旧加强版 moveByAnimation 的移植。
++   *
++   * 与 moveToCenter 的区别：那条是纯坐标插值（无动画）；这条换源播指定动画，
++   * 并把位移交给 startMoveDrive 按**动画时间轴**推进，所以看起来是"迈着步走过去"。
++   * 竖向（|dy| > |dx|*1.5）用距离定 travelSec + cutAtEnd；水平/斜向用动画自身的迈步段。
++   * 动画名不在 moves.actions 里时退回普通位移（绝不把窗口卡住）。
++   */
++  moveByAnimation(rx, ry, animName) {
++    if (this.dragState.active) return; // 用户交互优先
++    this.stopThrow();
++    this.stopMove();
++    const acts = (this.animations && this.animations.moves && this.animations.moves.actions) || [];
++    const hit = acts.find((a) => a.name === animName) || null;
++    if (!hit) {
++      this.moveToCenter(rx, ry, 'line', 1600);
++      return;
++    }
++    const params = Object.assign({}, (this.animations.moves.default || {}), hit.params || {});
++    // [PATCH 0013] 先定朝向再换源 —— 旧版 events.js:471 同款。
++    // 不设的话侧面走路动画按"当前朝向"播，往左走却朝右 → 看起来在倒着跑。
++    const goingLeft = rx * VIEW.w < this.pos.x + this.halfW;
++    this.facing = goingLeft ? 'left' : 'right';
++    const c = S.clampPointToRegion(AREAS, rx * VIEW.w, ry * VIEW.h);
++    const cx = this.pos.x + this.halfW;
++    const cy = this.pos.y + this.halfH;
++    const dxPx = Math.abs(c.x - cx);
++    const dyPx = Math.abs(c.y - cy);
++    const distPx = Math.hypot(dxPx, dyPx);
++    const vertical = dyPx > dxPx * 1.5;
++    const pm = {
++      startRatio: cx / VIEW.w,
++      startYRatio: cy / VIEW.h,
++      targetRatio: c.x / VIEW.w,
++      targetYRatio: c.y / VIEW.h,
++      leadSec: Number(params.leadSec) || 0,
++      tailSec: Number(params.tailSec) || 0,
++      cutAtEnd: false,
++    };
++    // 旧版语义（必须严格照抄，否则会出现"人先到、动画还在原地踏步"）：
++    //   水平/斜向 → 位移覆盖动画的**完整迈步段**（leadSec 之后到 tailSec 之前），两者同时结束，动画保持原速；
++    //   竖直      → 踏步没有起势/收势，按 150px/s 单独定迈步时长，到点直接收掉动画（cutAtEnd）。
++    if (vertical) {
++      // 表：竖直 → 起势 0.5s、收势 0、位移时长 = 距离 ÷ 150px/s、到点即停
++      pm.leadSec = 0.5;
++      pm.tailSec = 0;
++      pm.travelSec = Math.min(8, Math.max(0.6, distPx / 150));
++      pm.cutAtEnd = true;
++    }
++    this.pendingMove = pm;
++    this.anim = animName;
++    this.once = true;
++    this.switchTo(animName, true);
++  },
++
+   stopMove() {
+     this.pendingMove = null;
+     this.moveToken++;
+     if (this.moveRef !== null) {
+       cancelAnimationFrame(this.moveRef);
+       this.moveRef = null;
+@@ -186,25 +290,36 @@ Object.assign(PetSprite.prototype, {
+   /**
+    * 位置指令：把宠物中心挪到归一化坐标 (rx, ry)，与 customPos 同一套语义。
+    * mode 三选一：instant 一帧到位；spring 走过阻尼弹簧；line 在 duration 毫秒里直线走完
+    * （duration <= 0 等同 instant）。用户正按着宠物时整拍静默丢弃——手指底下的东西不该跑。
+    * 归一化空间是工作区并集的外接矩形，落点会被夹到 AREAS 并集（空洞不可达）。
+    */
+-  moveToCenter(rx, ry, mode, duration) {
++  moveToCenter(rx, ry, mode, duration, animName) {
+     if (this.dragState.active) return; // 用户交互优先
+     this.stopThrow(); // 先显式接管：停掉飞行与走路（stopMove 顺带停掉上一次的位置跟随）
+     this.stopMove();
+     // 归一化空间是外接矩形，不规则布局里含大片空洞；position() 的 customPos 分支零夹取，
+     // 不夹的话落进空洞的坐标会把宠物放进看不见的地方。鼠标拖拽到不了那里不是因为代码在拦，
+     // 而是光标物理上出不去屏幕——位置接口必须自己补这道守卫：把身体中心夹到 AREAS 并集。
+     const c = S.clampPointToRegion(AREAS, rx * VIEW.w, ry * VIEW.h);
+     // 夹取后的比例才是要写进 customPos 的值：position() 会按它重算窗口位置。
+     const fx = c.x / VIEW.w;
+     const fy = c.y / VIEW.h;
+     const px = c.x - this.halfW;
+     const py = c.y - this.halfH;
++    // [PATCH 0012] 位移期间同步播一段动画（旧加强版 moveByAnimation 的等价物）。
++    // 为什么必须在 sprite 层做：桌面窗口根本不跑 React 客户端，它加载的是
++    // runtime/electron-helper/sprite/*；走路系统（walk/tryMove）又只插值 X，
++    // 竖向/斜向没有对应动画 —— 不在这里补，竖向就只能"漂移"。
++    if (typeof animName === 'string' && animName !== '') {
++      try {
++        this.playOnce(animName);
++      } catch {
++        /* 名字不存在 / 素材缺失：不影响位移 */
++      }
++    }
+     if (mode === 'instant' || (mode === 'line' && duration <= 0)) {
+       this.sendBounds(px, py);
+       this.customPos = { rx: fx, ry: fy };
+       return;
+     }
+     const token = ++this.posFollowToken;
+diff --git a/src/host/motion-cue.ts b/src/host/motion-cue.ts
+index fb161b2..0e31958 100644
+--- a/src/host/motion-cue.ts
++++ b/src/host/motion-cue.ts
+@@ -21,13 +21,22 @@ export type PositionMode = 'instant' | 'spring' | 'line';
+ 
+ /** 合法模式集合：校验与错误信息共用一份。 */
+ export const POSITION_MODES: readonly PositionMode[] = ['instant', 'spring', 'line'];
+ 
+ /** 位置决策结论：通过则给出最终要写进 S 的内容（`duration` 为 `null` = 该模式不用时间）。 */
+ export type PositionDecision =
+-  | { ok: true; petId: string; x: number; y: number; mode: PositionMode; duration: number | null }
++  | {
++      ok: true;
++      petId: string;
++      x: number;
++      y: number;
++      mode: PositionMode;
++      duration: number | null;
++      /** [PATCH] 本次位移期间要播的动画名（可选）。给了就边播边挪。 */
++      anim?: string;
++    }
+   | { ok: false; reason: MotionFailure; message: string };
+ 
+ /** 抛掷决策结论。 */
+ export type ThrowDecision =
+   { ok: true; petId: string; angle: number; power: number } | { ok: false; reason: MotionFailure; message: string };
+ 
+@@ -75,12 +84,22 @@ export function decidePosition(args: {
+   x: unknown;
+   y: unknown;
+   /** 必填：`instant` / `spring` / `line` */
+   mode?: unknown;
+   /** 仅 `line` 模式必填：行程时间（毫秒），非负有限数，`0` = 立即到位 */
+   duration?: unknown;
++  /**
++   * [PATCH] 位移期间同步播放的动画名（可选）。
++   *
++   * 为什么加：0.4.7 的走路系统只插值 X（`client/pet/motion/walk.ts` 里 Y 恒取起始值），
++   * 竖向/斜向根本播不出走路动画，只能"漂移"。旧加强版（0.3.8 fork）有 `moveByAnimation`，
++   * 能边播动画边把 X/Y 都插值过去 —— 这里在 `/position` 上补一个 `anim` 字段复现那条路：
++   * 渲染端照常线性插值（两轴都动），同时播这段动画。
++   * 不给就完全是原行为。
++   */
++  anim?: unknown;
+ }): PositionDecision {
+   const x = finite(args.x);
+   if (x === null) return { ok: false, reason: 'bad-request', message: 'x 必须是有限数字' };
+   const y = finite(args.y);
+   if (y === null) return { ok: false, reason: 'bad-request', message: 'y 必须是有限数字' };
+ 
+@@ -97,26 +116,50 @@ export function decidePosition(args: {
+     duration = d;
+   }
+ 
+   const pet = resolvePet(args.cfg, args.requested);
+   if (!pet.ok) return pet;
+ 
+-  return { ok: true, petId: pet.petId, x: clamp01(x), y: clamp01(y), mode, duration };
++  // [PATCH] anim 可选：只校验"非空字符串"，名字有效性交给渲染端。
++  // 为什么不在这一层查动画池：这里的 cfg 来自 readAllConfig（文件层浅合并），
++  // 用户配置覆盖了 pets 却不含 animations，查出来永远是空池 —— 会把合法名字全判成非法。
++  // 渲染端对不存在的名字本来就有失败路径（点播回执 failed / 视频 error），不必在这里猜。
++  let anim: string | undefined;
++  if (args.anim !== undefined && args.anim !== null) {
++    if (typeof args.anim !== 'string' || args.anim.trim() === '') {
++      return { ok: false, reason: 'bad-request', message: 'anim 必须是非空字符串' };
++    }
++    anim = args.anim.trim();
++  }
++
++  return {
++    ok: true,
++    petId: pet.petId,
++    x: clamp01(x),
++    y: clamp01(y),
++    mode,
++    duration,
++    ...(anim === undefined ? {} : { anim }),
++  };
+ }
+ 
+ /**
+  * 决策结论 → 写进 S 叶子的载荷。非 `line` 模式不带 `duration`：叶子形状本身就是语义（有
+  * `duration` 就是「按时间走直线」），也省得前端去读一个恒为 `0` 的字段。
+  */
+ export const positionLeafData = (d: {
+   x: number;
+   y: number;
+   mode: PositionMode;
+   duration: number | null;
+-}): Record<string, unknown> =>
+-  d.duration === null ? { x: d.x, y: d.y, mode: d.mode } : { x: d.x, y: d.y, mode: d.mode, duration: d.duration };
++  /** [PATCH] 位移期间同步播的动画名（可选） */
++  anim?: string;
++}): Record<string, unknown> => ({
++  ...(d.duration === null ? { x: d.x, y: d.y, mode: d.mode } : { x: d.x, y: d.y, mode: d.mode, duration: d.duration }),
++  ...(d.anim === undefined ? {} : { anim: d.anim }),
++});
+ 
+ /**
+  * 把外部给的抛掷请求核对成一个结论。
+  *
+  * `angle` 单位度，`0` = 正右、逆时针为正（屏幕坐标 y 向下，所以「往上抛」写 90）；这里不做角度
+  * 归一化——前端换算成 vx/vy 时 sin/cos 对任意实数都成立。`power` 是力度倍率（`1.0` = 1200 px/s
+diff --git a/src/host/routes/motion.ts b/src/host/routes/motion.ts
+index a937aa6..9917aa2 100644
+--- a/src/host/routes/motion.ts
++++ b/src/host/routes/motion.ts
+@@ -88,12 +88,14 @@ export async function handleMotionRoutes(deps: PetRouteDeps, input: RouteInput):
+           cfg,
+           requested,
+           x: o.x,
+           y: o.y,
+           mode: o.mode,
+           duration: o.duration,
++          // [PATCH] 可选：位移期间同步播的动画（竖向/斜向靠它才有动作，见 motion-cue.ts）
++          anim: o.anim,
+         });
+         if (!d.ok) return failResult(d.reason, d.message);
+         const noSurface = surfaceBlocked(cfg, d.petId, url.searchParams);
+         if (noSurface) return noSurface;
+         const blocked = lockBlocked(d.petId, url.searchParams);
+         if (blocked) return blocked;
+diff --git a/src/shared/state.ts b/src/shared/state.ts
+index d24dbb4..657d206 100644
+--- a/src/shared/state.ts
++++ b/src/shared/state.ts
+@@ -305,24 +305,27 @@ export function readSleep(leaf: StateLeaf): SleepState | null {
+ /** 位置指令的运动模式（三选一）。与宿主半侧的同名联合体是两份，改动时两边要一起改。 */
+ export type PositionMode = 'instant' | 'spring' | 'line';
+ 
+ /** 类型收窄：位置指令叶子 → `{ x, y, mode, duration }`（形状非法 → null，消费端跳过这一拍）。
+  *  这是指令不是状态上报：宿主写、前端读来挪宠物，前端不往回写。
+  *  x/y 是宠物中心的归一化坐标（0~1，宿主写入前已夹取）；duration 只有 line 模式才有，其余恒为 0。 */
+-export function readPosition(leaf: StateLeaf): { x: number; y: number; mode: PositionMode; duration: number } | null {
++export function readPosition(leaf: StateLeaf): { x: number; y: number; mode: PositionMode; duration: number; anim?: string } | null {
+   if (!leaf.data || typeof leaf.data !== 'object') return null;
+-  const d = leaf.data as { x?: unknown; y?: unknown; mode?: unknown; duration?: unknown };
++  const d = leaf.data as { x?: unknown; y?: unknown; mode?: unknown; duration?: unknown; anim?: unknown };
+   if (typeof d.x !== 'number' || !Number.isFinite(d.x)) return null;
+   if (typeof d.y !== 'number' || !Number.isFinite(d.y)) return null;
+   if (d.mode !== 'instant' && d.mode !== 'spring' && d.mode !== 'line') return null;
++  // [PATCH] 可选 anim：位移期间同步播的动画（竖向/斜向靠它才不会"只漂移不动作"）。
++  // 非法值（非字符串 / 空串）当作没给 —— 位置指令本身仍然有效，不该因为配错动画就整条丢掉。
++  const anim = typeof d.anim === 'string' && d.anim.trim() !== '' ? d.anim.trim() : undefined;
+   if (d.mode === 'line') {
+     // line 缺 duration（或非法）就是形状非法：宿主一定会写，写错宁可跳过这一拍，也不替它猜一个时间
+     if (typeof d.duration !== 'number' || !Number.isFinite(d.duration) || d.duration < 0) return null;
+-    return { x: d.x, y: d.y, mode: 'line', duration: d.duration };
++    return { x: d.x, y: d.y, mode: 'line', duration: d.duration, ...(anim === undefined ? {} : { anim }) };
+   }
+-  return { x: d.x, y: d.y, mode: d.mode, duration: 0 };
++  return { x: d.x, y: d.y, mode: d.mode, duration: 0, ...(anim === undefined ? {} : { anim }) };
+ }
+ 
+ /** 类型收窄：抛掷指令叶子 → `{ angle, power }`（形状非法 → null，消费端跳过这一拍）。
+  *  angle 单位为度（0 = 正右，逆时针为正）；power 是力度倍率（1.0 = 1200 px/s 软钳速前）。
+  *  同样是指令，前端不往回写。 */
+ export function readThrow(leaf: StateLeaf): { angle: number; power: number } | null {

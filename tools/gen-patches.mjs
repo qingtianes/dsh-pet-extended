@@ -375,33 +375,53 @@ const PATCHES = [
 `,
   },
   {
-    id: '0011',
-    file: '0011-position-anim.patch',
+    id: '0012',
+    file: '0012-poke.patch',
+    files: ['src/host/routes/poke.ts', 'src/host/routes/index.ts', 'runtime/electron-helper/sprite/input.js'],
+    header: `# Patch 0012 —— 戳一下（三连戳）+ 宿主 /poke 代理
+#
+# 上游版本：dsh-pet 0.4.7
+# 行为（复刻旧加强版）：
+#   · 5 秒内连戳 3 次才算"被戳了"（单击/双击只播点击回应动画）
+#   · 触发 → 渲染端 POST 宿主 /poke → 宿主转发 DSH 桥 POST /pet-bridge/poke
+#     → 桥往绑定会话投一条「主人刚才连着戳了你好几下」→ 她用 pet_say 回一句
+#
+# 为什么经宿主中转：渲染端跨端口会被 CORS 拦；配对码只存在桌宠自己的 bridge.json。
+# 没配桥 / 桥不可达 → 返回 ok:false + 原因，渲染端静默（不影响点击手感）。
+`,
+  },
+  {
+    id: '0013',
+    file: '0013-move-anim-timeline.patch',
     files: [
       'src/host/motion-cue.ts',
       'src/host/routes/motion.ts',
       'src/shared/state.ts',
-      'src/client/pet/card/props.ts',
-      'src/client/pet/card/cue-effects.ts',
+      'runtime/electron-helper/sprite/motion.js',
+      'runtime/electron-helper/events.js',
     ],
-    header: `# Patch 0011 —— /position 支持 anim：位移期间同步播动画（补回 10 方向移动）
+    header: `# Patch 0013 —— 移动按动画时间轴驱动（复刻 2026-11-09 定稿的移动系统）
 #
 # 上游版本：dsh-pet 0.4.7
+# 背景：上游走路系统只插值 X（walk.ts 里 Y 恒取起始值），竖向/斜向只能"漂移"。
+#       旧加强版的做法是 moveByAnimation：位移按【动画元素的时间轴】推进，
+#       起手原地 → 迈步段推进 → 收势到位，两者同时结束。
 #
-# 问题：上游走路系统只插值 X（client/pet/motion/walk.ts 里 Y 恒取起始值），
-#       竖向/斜向没有对应的走路动画，只能"漂移"。
-#       旧加强版（0.3.8 fork）有 moveByAnimation(rx, ry, animName)：两轴都插值 + 同时播动画
-#       （竖直用「原地漂浮踏步」，水平/斜向用「螃蟹走路」）。
+# 本补丁：
+#   · POST /position 新增可选 anim 字段（host/motion-cue.ts + routes/motion.ts）
+#   · shared/state.ts 的 readPosition 透出 anim（缺省不加字段）
+#   · runtime/electron-helper/sprite/motion.js
+#       - 新增 moveByAnimation(rx, ry, animName)：换源播动画 + 位移交给驱动
+#       - startMoveDrive 改为按 el.currentTime 插值（lead/tail/travelSec/cutAtEnd，双轴）
+#       - el.duration 未就绪时等 loadedmetadata，绝不拿 10.09 兜底
+#       - 不加速动画（定稿：倍速会让动作又快又笨）
+#   · runtime/electron-helper/events.js：applyPositionLeaf 有 anim 就走 moveByAnimation
 #
-# 修法：给 POST /position 增加可选 anim 字段：
-#   宿主 motion-cue.ts 校验（非空字符串）并写进 position 叶子；
-#   共享层 state.ts 的 readPosition 透出 anim；
-#   渲染端 cue-effects.ts 在开始插值前直接换源播这段动画（不经菜单动作，
-#   否则 moves 类动画会被 tryMove 接管、自己算横向位移，和插值抢位置）。
-#
-# 兼容：anim 缺省时行为与上游完全一致（叶子不写这个字段）。
-#
-# 应用：git apply 0001..0011（按序）
+# 参数（CHANGELOG_WORK.md 2026-11-09「移动系统定稿」）：
+#   竖直 → 原地漂浮踏步，起势 0.5s、位移=距离÷150px/s、到点即停
+#   水平短距(<420px) → 螃蟹走路，起势 2s / 收势 2s / 迈步段 6s
+#   水平长距 → 原地左转奔跑，起势 1.75s / 收势 4.8s / 迈步段 3.45s
+#   横移前设 facing（往哪走朝哪，否则"反着跑"）
 `,
   },
 ]
@@ -486,11 +506,18 @@ for (const p of PATCHES) {
     if (fs.existsSync(path.join(PRISTINE, 'package.json'))) {
       cpSync(path.join(PRISTINE, 'package.json'), path.join(tmp, 'package.json'))
     }
-    // runtime/ 下的渲染端文件也在补丁范围内（0010）
-    const rtRel = 'runtime/electron-helper/main/bridge.js'
-    if (fs.existsSync(path.join(PRISTINE, rtRel))) {
-      mkdirSync(path.dirname(path.join(tmp, rtRel)), { recursive: true })
-      cpSync(path.join(PRISTINE, rtRel), path.join(tmp, rtRel))
+    // runtime/ 下的渲染端文件也在补丁范围内
+    const RUNTIME_PATCHED_FILES = [
+      'runtime/electron-helper/main/bridge.js',
+      'runtime/electron-helper/sprite/motion.js',
+      'runtime/electron-helper/sprite/input.js',
+      'runtime/electron-helper/events.js',
+    ]
+    for (const rtRel of RUNTIME_PATCHED_FILES) {
+      if (fs.existsSync(path.join(PRISTINE, rtRel))) {
+        mkdirSync(path.dirname(path.join(tmp, rtRel)), { recursive: true })
+        cpSync(path.join(PRISTINE, rtRel), path.join(tmp, rtRel))
+      }
     }
     run('git', ['init', '-q'], { cwd: tmp })
     const files = fs
@@ -519,16 +546,19 @@ for (const p of PATCHES) {
       console.log(a === b ? '  ✓ package.json 一致（含 ws 依赖）' : '  ✗ package.json 不一致！')
       if (a !== b) process.exitCode = 1
     }
-    {
-      const rtRel = 'runtime/electron-helper/main/bridge.js'
+    for (const rtRel of [
+      'runtime/electron-helper/main/bridge.js',
+      'runtime/electron-helper/sprite/motion.js',
+      'runtime/electron-helper/sprite/input.js',
+      'runtime/electron-helper/events.js',
+    ]) {
       const aP = path.join(PATCHED, rtRel)
       const bP = path.join(tmp, rtRel)
-      if (fs.existsSync(aP) && fs.existsSync(bP)) {
-        const a = fs.readFileSync(aP, 'utf8').replace(/\r\n/g, '\n')
-        const b = fs.readFileSync(bP, 'utf8').replace(/\r\n/g, '\n')
-        console.log(a === b ? '  ✓ renderer bridge.js 一致（含 /chat 超时放宽）' : '  ✗ renderer bridge.js 不一致！')
-        if (a !== b) process.exitCode = 1
-      }
+      if (!fs.existsSync(aP) || !fs.existsSync(bP)) continue
+      const a = fs.readFileSync(aP, 'utf8').replace(/\r\n/g, '\n')
+      const b = fs.readFileSync(bP, 'utf8').replace(/\r\n/g, '\n')
+      console.log(a === b ? '  ✓ ' + rtRel.replace('runtime/electron-helper/', '') + ' 一致' : '  ✗ ' + rtRel + ' 不一致！')
+      if (a !== b) process.exitCode = 1
     }
     const mine = walk(path.join(PATCHED, 'src'))
     const theirs = walk(path.join(tmp, 'src'))

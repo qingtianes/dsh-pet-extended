@@ -1,0 +1,185 @@
+# Patch 0012 —— 戳一下（三连戳）+ 宿主 /poke 代理
+#
+# 上游版本：dsh-pet 0.4.7
+# 行为（复刻旧加强版）：
+#   · 5 秒内连戳 3 次才算"被戳了"（单击/双击只播点击回应动画）
+#   · 触发 → 渲染端 POST 宿主 /poke → 宿主转发 DSH 桥 POST /pet-bridge/poke
+#     → 桥往绑定会话投一条「主人刚才连着戳了你好几下」→ 她用 pet_say 回一句
+#
+# 为什么经宿主中转：渲染端跨端口会被 CORS 拦；配对码只存在桌宠自己的 bridge.json。
+# 没配桥 / 桥不可达 → 返回 ok:false + 原因，渲染端静默（不影响点击手感）。
+
+diff --git a/runtime/electron-helper/sprite/input.js b/runtime/electron-helper/sprite/input.js
+index dc67e28..a16de25 100644
+--- a/runtime/electron-helper/sprite/input.js
++++ b/runtime/electron-helper/sprite/input.js
+@@ -360,12 +360,32 @@ Object.assign(PetSprite.prototype, {
+     // 悬浮提示与可交互判定同源（同一个 inBody）：进身体出现，离开收起
+     this.setTip(inBody);
+     // 跟随光标：位置依赖光标，每次移动都要重摆（setTip 只在显隐变化时渲染）
+     if (this.tipOn) this.renderTip();
+   },
+ 
++  /**
++   * [PATCH 0013] 戳一下：**连戳 3 次**才理你（旧版特性）。
++   *
++   * 单次/两次点击只播点击回应动画（照常）；5 秒内攒够 3 次才告诉桥上"被戳了"，
++   * 让桥往会话里投一条提示，她才回一句。攒够后计数清零，避免连点刷屏。
++   */
++  notifyPoke() {
++    const now = Date.now();
++    if (!this._pokeStreakAt || now - this._pokeStreakAt > 5000) this._pokeStreak = 0;
++    this._pokeStreakAt = now;
++    this._pokeStreak = (this._pokeStreak || 0) + 1;
++    if (this._pokeStreak < 3) return;
++    this._pokeStreak = 0;
++    try {
++      S.postAction(BASE + '/poke?pet=' + encodeURIComponent(this.pet.id)).then(() => {});
++    } catch {
++      /* 宿主没起 / 没配桥：静默，不影响点击手感 */
++    }
++  },
++
+   onClick(e) {
+     const d = this.dragState;
+     if (d.active || d.dragging || this.justDragged) return;
+     // Ctrl（macOS 为 Cmd）+ 左键 = 呼出 DSH：与菜单首项同一动作，只是快捷键——
+     // 不播点击动画、也不参与积分，避免「摸一下宠物」变成「开窗口」。
+     if (isOpenShortcut(e)) {
+@@ -400,12 +420,16 @@ Object.assign(PetSprite.prototype, {
+         if (this.animations.clicks.length) this.playOnce(S.pick(this.animations.clicks));
+       }
+       return;
+     }
+     // 点击音效与浏览器同位置：放在「按下已触发积分」的早退之后、点击动画判断之前
+     playClickSound();
++    // [PATCH 0012] 戳一下：告诉宿主「她被戳了」，宿主再转发给 DSH 桥。
++    // 桥内置反应提示词（让她用 pet_say(bubble_only=true, mood=…) 回一句），
++    // 所以所有用户的反应口径一致，不靠模型自由发挥。15 秒节流：连点不该刷一串回复。
++    this.notifyPoke();
+     if (!this.animations.clicks.length) return;
+     this.pendingSquash = true; // 等新点击动画切到前台后 Q 弹（压新首帧，与浏览器一致）
+     this.playOnce(S.pick(this.animations.clicks));
+   },
+ 
+   // 右键菜单（统一自绘组件：树与渲染都来自 shared-core 的同一份 menu 模块）
+diff --git a/src/host/routes/index.ts b/src/host/routes/index.ts
+index b20f1fd..c66f3f8 100644
+--- a/src/host/routes/index.ts
++++ b/src/host/routes/index.ts
+@@ -16,12 +16,13 @@ import { handleChatRoutes } from './chat.ts';
+ import { handleConfigRoutes } from './config/index.ts';
+ import { handleDesktopRoutes } from './desktop.ts';
+ import { handleInteractionRoutes } from './interaction.ts';
+ import { handleMenuRoutes } from './menu.ts';
+ import { handleMotionRoutes } from './motion.ts';
+ import { handlePlaybackRoutes } from './playback.ts';
++import { handlePokeRoutes } from './poke.ts';
+ import { handleSessionRoutes } from './session.ts';
+ import { handleStateRoutes } from './state.ts';
+ import { handleSleepRoutes } from './sleep.ts';
+ import { handleTodoRoutes } from './todos.ts';
+ import { handleVoiceRoutes } from './voice.ts';
+ import type { PetRouteDeps, RouteHandler } from './types.ts';
+@@ -33,12 +34,13 @@ const HANDLERS: readonly RouteHandler[] = [
+   handleMenuRoutes,
+   handleStateRoutes,
+   handleSessionRoutes,
+   handleBalanceRoutes,
+   handleInteractionRoutes,
+   handleMotionRoutes,
++  handlePokeRoutes,
+   handlePlaybackRoutes,
+   handleSleepRoutes,
+   handleChatRoutes,
+   handleAttachmentRoutes,
+   handleTodoRoutes,
+   handleVoiceRoutes,
+diff --git a/src/host/routes/poke.ts b/src/host/routes/poke.ts
+new file mode 100644
+index 0000000..e351706
+--- /dev/null
++++ b/src/host/routes/poke.ts
+@@ -0,0 +1,82 @@
++/**
++ * [PATCH 0012] 戳一下：渲染端点击 → 转发给 DSH 桥的 `POST /pet-bridge/poke`。
++ *
++ * 为什么要宿主中转，而不是渲染端直接打桥：
++ *   · 渲染端跑在桌面窗口里，跨端口请求会被 CORS 拦掉；
++ *   · 桥的配对码只存在桌宠自己的 `bridge.json` 里，渲染端不该知道它。
++ *
++ * 桥收到 poke 后会往绑定会话里投一条「主人刚才戳了你的身体一下」的提示，
++ * 让她用 pet_say(bubble_only=true, mood=…) 回一句 —— 提示词在桥里内置，
++ * 所以所有用户的反应口径一致。
++ *
++ * 没配桥 / 桥不可达：返回 ok:false + 原因，渲染端静默忽略即可（不影响点击动画与音效）。
++ * @module dsh-pet/src/host/routes/poke
++ */
++import { readBridgeConfig } from '../bridge-client.ts';
++import type { PetRouteDeps, RouteInput } from './types.ts';
++import type { RouteResult } from '../http.ts';
++import { failResult, methodNotAllowed, okResult } from './result.ts';
++
++/** 桥的 poke 端点由会话 URL 推导：…/pet-bridge/chat → …/pet-bridge/poke */
++function pokeUrlOf(chatUrl: string): string {
++  const base = String(chatUrl || '').trim().replace(/\/+$/, '').replace(/\/chat$/, '');
++  if (base === '') return '';
++  return `${base}/poke`;
++}
++
++/** 领域：未命中返回 undefined，命中返回应答。 */
++export async function handlePokeRoutes(
++  deps: PetRouteDeps,
++  input: RouteInput,
++): Promise<RouteResult | undefined> {
++  const { method, rest, url } = input;
++  if (rest !== 'poke') return undefined;
++  if (method !== 'POST') return methodNotAllowed();
++
++  const petId = String(url.searchParams.get('pet') ?? '').trim();
++  const cfg = await readBridgeConfig(deps.userRoot);
++  if (cfg === null) return okResult({ ok: false, reason: 'no-bridge', message: '这只桌宠还没连 DSH 桥' });
++
++  const target = pokeUrlOf(cfg.url);
++  if (target === '') return okResult({ ok: false, reason: 'no-bridge', message: '桥地址为空' });
++
++  const headers: Record<string, string> = { 'content-type': 'application/json' };
++  if (cfg.pairingCode !== '') headers.authorization = `Bearer ${cfg.pairingCode}`;
++
++  try {
++    const res = await fetch(target, {
++      method: 'POST',
++      headers,
++      body: JSON.stringify({ action: 'click', pet: petId }),
++      // 桥那边最多等 1.5 秒就回「已投递」，这里留足余量
++      signal: AbortSignal.timeout(10_000),
++    });
++    const text = await res.text();
++    let json: unknown = null;
++    try {
++      json = text === '' ? null : JSON.parse(text);
++    } catch {
++      json = null;
++    }
++    if (!res.ok) {
++      return okResult({ ok: false, reason: 'bridge-error', status: res.status, message: text.slice(0, 160) });
++    }
++    const body = (json && typeof json === 'object' ? json : {}) as Record<string, unknown>;
++    // 桥的应答形状：{ ok, reason?, message?, sessionId? }
++    if (body.ok !== true) {
++      return okResult({
++        ok: false,
++        reason: String(body.reason ?? 'bridge-refused'),
++        message: String(body.message ?? ''),
++      });
++    }
++    return okResult({ ok: true, sessionId: String(body.sessionId ?? '') });
++  } catch (e) {
++    const msg = e instanceof Error ? e.message : String(e);
++    // 桥没起 / 网络不通：不是渲染端的错，按「没反应」处理
++    if (/timeout|abort/i.test(msg)) {
++      return okResult({ ok: false, reason: 'bridge-timeout', message: '桥没在 10 秒内应答（可能正在跑一轮）' });
++    }
++    return failResult('bridge-unreachable', '连不上 DSH 桥：' + msg);
++  }
++}
