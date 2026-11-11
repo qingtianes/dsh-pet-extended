@@ -430,6 +430,20 @@ const PATCHES = [
 #   横移前设 facing（往哪走朝哪，否则"反着跑"）
 `,
   },
+  {
+    id: '0014',
+    file: '0014-shot-cache-storage.patch',
+    files: ['src/host/storage-paths.ts', 'src/client/settings/locales/zh.ts', 'src/client/settings/locales/en.ts'],
+    header: `# Patch 0014 —— 「卸载与存储」里显示读图截图缓存
+#
+# 上游版本：dsh-pet 0.4.7
+# 背景：读图能力（pet_screenshot）会把整屏截图落在 %TEMP%\\dsh-pet-shots，
+#       虽然已按「保留最近 3 张 + 1 小时过期」自动清理，但用户在本机的
+#       「设置 → 卸载与存储」里应能看到这条路径、也能手动删。
+# 做法：storageEntries 增加 shotCache 条目（os.tmpdir()/dsh-pet-shots），
+#       zh/en 文案各加 storage.shotCache。
+`,
+  },
 ]
 
 const onlyIdx = process.argv.indexOf('--only')
