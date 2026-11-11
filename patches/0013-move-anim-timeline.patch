@@ -61,10 +61,10 @@ index 8a74dd7..0e7253b 100644
  function applyThrowLeaf(petId, leaf) {
    const hit = S.readThrow(leaf);
 diff --git a/runtime/electron-helper/main/ipc.js b/runtime/electron-helper/main/ipc.js
-index 9ebd7df..cc397d8 100644
+index 9ebd7df..3687d89 100644
 --- a/runtime/electron-helper/main/ipc.js
 +++ b/runtime/electron-helper/main/ipc.js
-@@ -176,29 +176,75 @@ function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute }) {
+@@ -176,29 +176,80 @@ function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute }) {
      focusDesktopApp().catch((error) => {
        console.warn('[dsh-pet-desktop-helper] focus host failed:', error && error.message);
      });
@@ -79,14 +79,19 @@ index 9ebd7df..cc397d8 100644
 +   * 现在：单屏时行为与原来一致（只有 1 个瓦片）；多屏时渲染端按坐标拼成整张。
 +   * 不做流、不落盘。
     */
-   ipcMain.handle('pet:capture-screen', async (event) => {
--    const win = BrowserWindow.fromWebContents(event.sender);
+-  ipcMain.handle('pet:capture-screen', async (event) => {
++  ipcMain.handle('pet:capture-screen', async (event, opts) => {
++    // opts.scope: 'current' = 只截宠物所在那块屏；其它（缺省/all） = 所有屏拼一张
++    const wantCurrent = opts && opts.scope === 'current';
+     const win = BrowserWindow.fromWebContents(event.sender);
 -    const display = win ? screen.getDisplayMatching(win.getBounds()) : screen.getPrimaryDisplay();
 -    const scale = display.scaleFactor || 1;
 -    const size = {
 -      width: Math.max(1, Math.min(4096, Math.round(display.size.width * scale))),
 -      height: Math.max(1, Math.min(4096, Math.round(display.size.height * scale))),
-+    const displays = screen.getAllDisplays();
++    const displays = wantCurrent && win
++      ? [screen.getDisplayMatching(win.getBounds())]
++      : screen.getAllDisplays();
 +    const prim = screen.getPrimaryDisplay();
 +    // 每块屏的边界（DIP）；虚拟桌面 = 所有屏并集
 +    let minX = Infinity;
@@ -157,7 +162,7 @@ index 9ebd7df..cc397d8 100644
  
  module.exports = { registerIpc };
 diff --git a/runtime/electron-helper/sprite/menu.js b/runtime/electron-helper/sprite/menu.js
-index 5ffa0a0..e550fdc 100644
+index 5ffa0a0..db024d0 100644
 --- a/runtime/electron-helper/sprite/menu.js
 +++ b/runtime/electron-helper/sprite/menu.js
 @@ -151,12 +151,18 @@ Object.assign(PetSprite.prototype, {
@@ -179,7 +184,7 @@ index 5ffa0a0..e550fdc 100644
        if (moved === false) this.playOnce(leaf.anim, playbackId);
        // moved === true = 已有移动/抛掷在进行中（没换源）：本段不会真的播起来 → 如实回 failed/busy
        else if (moved === true && playbackId) this.reportPlayback(playbackId, 'failed', 'busy');
-@@ -226,27 +232,63 @@ Object.assign(PetSprite.prototype, {
+@@ -226,27 +232,74 @@ Object.assign(PetSprite.prototype, {
        void this.chatMount.setImageFile(file);
        return;
      }
@@ -198,7 +203,19 @@ index 5ffa0a0..e550fdc 100644
      if (!window.petBridge || typeof window.petBridge.captureScreen !== 'function') {
        throw new Error('当前环境不支持截屏');
      }
-     const shot = await window.petBridge.captureScreen();
+-    const shot = await window.petBridge.captureScreen();
++    // 截图范围是**全局偏好**（设置 → 全局开关）：配置里有 current/all，缺省 all。
++    // 渲染端直接读宿主 /config（GET 不需要令牌），拿不到就按 all。
++    let scope = 'all';
++    try {
++      const r = await fetch(BASE + '/config?pet=' + encodeURIComponent(this.pet.id));
++      const cfg = await r.json();
++      const g = cfg && cfg.main ? cfg.main : null;
++      if (g && g.screenshotScope === 'current') scope = 'current';
++    } catch {
++      /* 读不到就用 all */
++    }
++    const shot = await window.petBridge.captureScreen({ scope });
      if (!shot) throw new Error('没有取到屏幕画面');
 +    if (!Array.isArray(shot.tiles) || shot.tiles.length <= 1 || !shot.virtual) {
 +      return {

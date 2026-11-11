@@ -445,6 +445,32 @@ const PATCHES = [
 #       zh/en 文案各加 storage.shotCache。
 `,
   },
+  {
+    id: '0015',
+    file: '0015-screenshot-scope.patch',
+    files: [
+      'src/shared/types.ts',
+      'src/host/config/constants.ts',
+      'src/host/config/merge.ts',
+      'src/host/config/save.ts',
+      'src/host/config/validate.ts',
+      'src/standalone/settings-page/script/pets.ts',
+    ],
+    header: `# Patch 0015 —— 聊天弹窗「截取屏幕」范围做成全局开关（所有屏 / 当前屏）
+#
+# 上游版本：dsh-pet 0.4.7
+# 需求（主人 2026-11-12）：桌宠设置 →「全局开关」卡片里加一项，跟「默认对话对象」同一张卡；
+#   多屏用户截全桌面，单屏/低配用户可切回只截当前屏。
+# 落点：
+#   shared/types.ts               GlobalConfig.screenshotScope
+#   host/config/constants.ts      GLOBAL_DEFAULT_KEYS 增加 screenshotScope
+#   host/config/validate.ts       topFieldValid: 'current' | 'all'
+#   host/config/merge.ts          内置默认没有该键 → EXTRA_GLOBAL_KEYS 显式透传
+#   host/config/save.ts           白名单读写（未传则透传保留）
+#   settings-page/script/pets.ts  pickGlobals / petsBody 带上 screenshotScope
+#   （设置界面那一行在 0008 的 globals.ts 里，见 g-shot-scope）
+`,
+  },
 ]
 
 const onlyIdx = process.argv.indexOf('--only')

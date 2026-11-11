@@ -1,0 +1,192 @@
+# Patch 0015 —— 聊天弹窗「截取屏幕」范围做成全局开关（所有屏 / 当前屏）
+#
+# 上游版本：dsh-pet 0.4.7
+# 需求（主人 2026-11-12）：桌宠设置 →「全局开关」卡片里加一项，跟「默认对话对象」同一张卡；
+#   多屏用户截全桌面，单屏/低配用户可切回只截当前屏。
+# 落点：
+#   shared/types.ts               GlobalConfig.screenshotScope
+#   host/config/constants.ts      GLOBAL_DEFAULT_KEYS 增加 screenshotScope
+#   host/config/validate.ts       topFieldValid: 'current' | 'all'
+#   host/config/merge.ts          内置默认没有该键 → EXTRA_GLOBAL_KEYS 显式透传
+#   host/config/save.ts           白名单读写（未传则透传保留）
+#   settings-page/script/pets.ts  pickGlobals / petsBody 带上 screenshotScope
+#   （设置界面那一行在 0008 的 globals.ts 里，见 g-shot-scope）
+
+diff --git a/src/host/config/constants.ts b/src/host/config/constants.ts
+index 140b291..81353e2 100644
+--- a/src/host/config/constants.ts
++++ b/src/host/config/constants.ts
+@@ -64,12 +64,14 @@ export const GLOBAL_DEFAULT_KEYS = [
+   'chatAnimationEnabled',
+   'chatImageLimit',
+   'chatMemoryRounds',
+   'whisperModel',
+   'chatModel',
+   'eventsRefreshSec',
++  // 全局：聊天弹窗「截取屏幕」的范围（current / all）
++  'screenshotScope',
+ ] as const;
+ 
+ /** 已告警过的 文件:字段（进程内去重：同一问题只告警一次，避免每请求刷屏；重启重置） */
+ const warnedKeys = new Set<string>();
+ 
+ export function warnOnce(key: string, message: string): void {
+diff --git a/src/host/config/merge.ts b/src/host/config/merge.ts
+index fb3c7f0..509996c 100644
+--- a/src/host/config/merge.ts
++++ b/src/host/config/merge.ts
+@@ -6,12 +6,15 @@
+  * @module dsh-pet/src/host/config/merge
+  */
+ import { CORNER_SET, GLOBAL_DEFAULT_KEYS, isValidPetId, PET_DISPLAY_SET, warnOnce } from './constants.ts';
+ import { isValidSizePercent, SIZE_PERCENT_DEFAULT, SIZE_PERCENT_MIN } from '../../shared/pet-size.ts';
+ import { topFieldValid } from './validate.ts';
+ 
++/** 内置默认配置里还没有、但属于全局白名单的字段（显式透传；不在 base 里所以主循环覆盖不到） */
++const EXTRA_GLOBAL_KEYS = ['screenshotScope'] as const;
++
+ /**
+  * 文件宠物条目的合并基座：内置默认 + 白名单字段改用用户层的值。这些字段是用户级成本/偏好/
+  * 环境/节奏参数，不是种类属性，用户在设置页改一次应让所有宠物（含 pet pack）都生效。
+  * 语义仍是「种类可覆盖」：种类文件顶层写了自己的值就走 overlay 覆盖；用户层写了但非法的值直接跳过。
+  */
+ export function packBase(
+@@ -54,12 +57,19 @@ export function mergeEntry(
+       warnOnce(`${label}:${key}`, `「${label}」的 ${key} 非法，已取默认值`);
+       out[key] = base[key];
+       continue;
+     }
+     out[key] = own;
+   }
++  // 内置默认里还没有、但属于全局白名单的字段：显式透传（主循环只遍历 base 的键，覆盖不到它们）
++  for (const key of EXTRA_GLOBAL_KEYS) {
++    const own = overlay ? overlay[key] : undefined;
++    if (own === undefined) continue;
++    if (topFieldValid(key, own)) out[key] = own;
++    else warnOnce(`${label}:${key}`, `「${label}」的 ${key} 非法，已忽略`);
++  }
+   return out;
+ }
+ 
+ /** pets 数组合并：文件没写/空 → 默认列表；逐实例合并（缺字段 → 内置默认 pets[0]，静默）。 */
+ function mergePets(
+   basePets: Record<string, unknown>[],
+diff --git a/src/host/config/save.ts b/src/host/config/save.ts
+index d8d9122..5845ae3 100644
+--- a/src/host/config/save.ts
++++ b/src/host/config/save.ts
+@@ -85,12 +85,15 @@ export function saveUserConfig(
+       position: { corner, marginX, marginY },
+     };
+     if (persona) pet.whisperPrompt = persona;
+     if (sizePercent !== undefined && sizePercent !== null) pet.sizePercent = sizePercent;
+     out.push(pet);
+   }
++  // 截图范围（全局偏好，current / all）：与其它全局字段同语义——传了必须合法，没传走透传保留
++  const ssc = o.screenshotScope;
++  if (ssc !== undefined && !topFieldValid('screenshotScope', ssc)) return null;
+   const ne = o.notificationsEnabled;
+   if (ne !== undefined && typeof ne !== 'boolean') return null;
+   // 点击音效开关（全局布尔，与 notificationsEnabled 同语义）：传了必须是布尔，没传走透传保留
+   const cse = o.clickSoundEnabled;
+   if (cse !== undefined && typeof cse !== 'boolean') return null;
+   const wie = o.whisperImageEnabled;
+@@ -162,12 +165,13 @@ export function saveUserConfig(
+     turn: Number(v.turn),
+     move: Number(v.move),
+   });
+   // 白名单可编辑字段：pets 来自请求体，其余（四个全局开关 / physics / 两个模型 /
+   // 对话历史条数）同样只在请求体真的传了时才写（未传则走下面的透传保留，不凭空造值）
+   const outConfig: { pets: unknown[]; [key: string]: unknown } = { pets: out };
++  if (ssc !== undefined) outConfig.screenshotScope = ssc;
+   if (ne !== undefined) outConfig.notificationsEnabled = ne;
+   if (cse !== undefined) outConfig.clickSoundEnabled = cse;
+   if (wie !== undefined) outConfig.whisperImageEnabled = wie;
+   if (cie !== undefined) outConfig.chatImageEnabled = cie;
+   if (cae !== undefined) outConfig.chatAnimationEnabled = cae;
+   if (cts !== undefined) outConfig.confineToScreen = cts;
+@@ -188,12 +192,13 @@ export function saveUserConfig(
+   if (cil !== undefined) outConfig.chatImageLimit = Number(cil);
+   // 透传保留：请求体未携带的顶层字段，从 existing（磁盘现有用户文件）原样带回——
+   // 设置页只提交 pets(+全局开关+physics+模型+对话历史条数)，手改的 whisperPrompt/memes/... 借此保住。
+   // 白名单字段只在「请求体传了」时才算白名单（已由上方写入）；未传时走这里透传磁盘旧值——
+   // 否则整包调用的调用方漏传一个字段，就会把用户既有设置悄悄抹成默认。
+   const bodyOwned = new Set(['pets']);
++  if (ssc !== undefined) bodyOwned.add('screenshotScope');
+   if (ne !== undefined) bodyOwned.add('notificationsEnabled');
+   if (cse !== undefined) bodyOwned.add('clickSoundEnabled');
+   if (wie !== undefined) bodyOwned.add('whisperImageEnabled');
+   if (cie !== undefined) bodyOwned.add('chatImageEnabled');
+   if (cae !== undefined) bodyOwned.add('chatAnimationEnabled');
+   if (cts !== undefined) bodyOwned.add('confineToScreen');
+diff --git a/src/host/config/validate.ts b/src/host/config/validate.ts
+index a733304..2f41568 100644
+--- a/src/host/config/validate.ts
++++ b/src/host/config/validate.ts
+@@ -171,12 +171,15 @@ export function topFieldValid(key: string, value: unknown): boolean {
+     }
+     case 'chatImageLimit': {
+       // 对话配图张数上限：非负数字（0 = 不限制）；小数按消费者 Math.floor 取整
+       const n = Number(value);
+       return Number.isFinite(n) && n >= 0;
+     }
++    case 'screenshotScope':
++      // 聊天弹窗截图范围：只认 current / all（全局偏好）
++      return value === 'current' || value === 'all';
+     case 'notificationsEnabled':
+       return typeof value === 'boolean';
+     case 'clickSoundEnabled':
+       // 点击音效开关（全局布尔，只读 main 条目）：与 notificationsEnabled 同一套校验
+       return typeof value === 'boolean';
+     case 'whisperImageEnabled':
+diff --git a/src/shared/types.ts b/src/shared/types.ts
+index ca09a7f..902dee0 100644
+--- a/src/shared/types.ts
++++ b/src/shared/types.ts
+@@ -106,12 +106,14 @@ export interface Pet {
+   /** 宠物固定：true = 随机链不抽转向与移动两档（权重按 0 算，份额并入原地小动作），只影响随机链——
+    *  右键点播、/anim 接口、事件动画、点击回应与拖拽一律照常。缺失默认 false。 */
+   fixedEnabled: boolean;
+   /** 显示位置（必填）：缺失即配置错误，代码不做兜底 */
+   display: PetDisplay;
+   position: { corner: Corner; marginX: number; marginY: number };
++  /** 聊天弹窗「截取屏幕」的范围：'all'（默认）= 所有显示器拼一张；'current' = 宠物所在那块屏。 */
++  screenshotScope?: 'current' | 'all';
+   /** 实例级人设（pets[].whisperPrompt）：碎碎念与对话共用的系统提示词正文。
+    *  写了就取代所属条目顶层那一份（替换而非拼接），没写或空串则回落条目——回落发生在宿主半侧，不是错误。
+    *  只写正文：名字与时间背景由宿主无条件追加，不要在这里重复写。 */
+   whisperPrompt?: string;
+   animations?: Animations;
+   animationWeights?: Weights;
+diff --git a/src/standalone/settings-page/script/pets.ts b/src/standalone/settings-page/script/pets.ts
+index 067c9aa..456a475 100644
+--- a/src/standalone/settings-page/script/pets.ts
++++ b/src/standalone/settings-page/script/pets.ts
+@@ -49,12 +49,13 @@ function pickGlobals(main) {
+     voiceNotifyEnabled: source.voiceNotifyEnabled === true,
+     physics: Object.assign({}, FALLBACK_PHYSICS, source.physics || {}),
+     font: Object.assign({}, FALLBACK_FONT, source.font || {}),
+     chatMemoryRounds: Number.isFinite(Number(source.chatMemoryRounds)) ? Number(source.chatMemoryRounds) : 0,
+     chatImageLimit: Number.isFinite(Number(source.chatImageLimit)) ? Number(source.chatImageLimit) : 0,
+     animationWeights: pickWeights(source.animationWeights),
++    screenshotScope: source.screenshotScope === 'current' ? 'current' : 'all',
+   };
+ }
+ 
+ function initDrafts(config) {
+   state.config = config;
+   state.globals = pickGlobals(config.main);
+@@ -133,12 +134,13 @@ function petsBody() {
+     voiceNotifyEnabled: state.globals.voiceNotifyEnabled,
+     physics: physicsBody(),
+     font: state.globals.font,
+     chatMemoryRounds: state.globals.chatMemoryRounds,
+     chatImageLimit: state.globals.chatImageLimit,
+     animationWeights: state.globals.animationWeights,
++    screenshotScope: state.globals.screenshotScope,
+   });
+ }
+ 
+ async function savePets() {
+   const status = byId('pet-status');
+   const saveBtn = byId('pet-save');
