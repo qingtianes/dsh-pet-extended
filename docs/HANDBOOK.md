@@ -165,3 +165,22 @@ node tools\test-square-8dir.mjs run       # 只跑
 · 桥 resume 会话会 dispose，可能让 QQBot 的 record 失效 → allowResume 默认 false
 · /position 的 x/y 归一化分母不同（见第 3 节），这是本文件最重要的一条
 ```
+
+---
+
+## 9. 工具契约（2026-11-11 对话复现时踩的）
+
+```
+· output.schema 必须声明返回值里的每一个字段
+  返回 { ..., anim } 但 schema 没写 anim → DSH 直接判
+  "tool \"pet_move\" returned invalid output: \"value.anim\" is not a declared property"
+  （严格校验，不是警告；模型会看到这句报错）
+
+· 同一函数里 const 的声明顺序必须早于使用
+  const speed = ... wantRun ... 写在 const wantRun = ... 之前 → TDZ 报
+  "Cannot access 'wantRun' before initialization"
+
+· 验收方式：**必须从对话驱动**（让她自己调工具），不能只测 /position 原始接口。
+  2026-11-11 就是靠三条对话（右走/上走/右上跑）抓出上面两个 bug 的。
+  期望：右 dx≈205px、上 dy≈-205px、右上跑(distance 0.08) dx≈dy≈547px
+```
