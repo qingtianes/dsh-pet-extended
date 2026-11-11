@@ -205,3 +205,37 @@ render(args, res)
 - `pet_move`   → 报 方向 / Δpx / 落点px / 用的动画 / 是否被边界挡住
 - `pet_action` → 报 动作名 / 是否播完
 这样模型可以"读 → 算 → 走 → 再读"闭环，不必靠猜。
+
+## 11. Agent 自由导航（2026-11-11 实现）
+
+```
+目标：让 Agent 在对话里自由决定她去哪儿，动作连贯（不是"播完动作再滑过去"）。
+
+链路：
+  pet_where        读位置(x/y/xPx/yPx/facing/画布尺寸/每步像素)
+  pet_go(x, y)     绝对坐标移动：≥420px 自动跑、动画**循环播放**、轮询到位后回报真实落点
+  pet_move(dir)    相对走一步（10 方向 + gait）
+
+循环播放机制（sprite 原生）：
+  playback.js switchTo(name, once)
+    once=false → el.loop=true, onended=restartLoop   ← 无限循环
+    once=true  → 播一次就 handleEnded
+  moveByAnimation(rx, ry, anim, loop=true)：
+    loop 模式 = 动画循环 + 位移按「距离÷速度」控时（跑 240px/s、走 110px/s），到点收回待机
+    非 loop  = 位移吃动画 lead→tail 迈步段（11-09 定稿行为）
+
+/position 的 loop 字段链路（要四层透传，漏一层就不生效）：
+  routes/motion.ts：loop: o.loop
+  motion-cue.ts   ：decidePosition 校验 → PositionDecision.loop → positionLeafData 写出
+  shared/state.ts ：readPosition 透出 loop
+  sprite/events.js：applyPositionLeaf → s.moveByAnimation(x, y, anim, hit.loop === true)
+
+实测（对话驱动）：
+  起点 (342,1056)px  → pet_go(0.30,0.30) → 落点 (2052,576)px
+  误差 0px，位移 Δ(1710,-480)px，动画「原地左转奔跑（循环）」
+
+对话里暴露过的四个坑（都只在这个层出现）：
+  ① queue is not defined   → 桥里是 schedule()，不是 queue.push()
+  ② api is not defined     → 桥里没有旧 plugin 的 api 对象，位置一律 /pose 原始请求
+  ③ missing required property value.x/y → output.schema 必填项要跟"错误分支也返回"对齐
+  ④ 长距离不循环 = 播完 10 秒动画还在滑 → 必须 loop
