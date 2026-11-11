@@ -61,7 +61,7 @@ index 8a74dd7..0e7253b 100644
  function applyThrowLeaf(petId, leaf) {
    const hit = S.readThrow(leaf);
 diff --git a/runtime/electron-helper/sprite/menu.js b/runtime/electron-helper/sprite/menu.js
-index 5ffa0a0..be20a61 100644
+index 5ffa0a0..e550fdc 100644
 --- a/runtime/electron-helper/sprite/menu.js
 +++ b/runtime/electron-helper/sprite/menu.js
 @@ -151,12 +151,18 @@ Object.assign(PetSprite.prototype, {
@@ -83,6 +83,77 @@ index 5ffa0a0..be20a61 100644
        if (moved === false) this.playOnce(leaf.anim, playbackId);
        // moved === true = 已有移动/抛掷在进行中（没换源）：本段不会真的播起来 → 如实回 failed/busy
        else if (moved === true && playbackId) this.reportPlayback(playbackId, 'failed', 'busy');
+@@ -226,27 +232,63 @@ Object.assign(PetSprite.prototype, {
+       void this.chatMount.setImageFile(file);
+       return;
+     }
+     this.showChatFromMenu(file);
+   },
+ 
+-  /** 截一帧（主进程取宠物所在屏）；形状与浏览器侧 EncodedImage 一致，拿不到就抛给调用方决定。 */
++  /**
++   * 截一帧桌面；形状与浏览器侧 EncodedImage 一致，拿不到就抛给调用方决定。
++   *
++   * 单屏：主进程直接回一张 JPEG（原行为，一字未改）。
++   * 多屏（2026-11-12）：主进程回 tiles[] + virtual 坐标 → 这里用 canvas 按坐标拼成整张，
++   *   上限 3840 宽（太大的图对话/模型会拒或糊），JPEG q85。
++   */
+   async captureEncoded() {
+     if (!window.petBridge || typeof window.petBridge.captureScreen !== 'function') {
+       throw new Error('当前环境不支持截屏');
+     }
+     const shot = await window.petBridge.captureScreen();
+     if (!shot) throw new Error('没有取到屏幕画面');
++    if (!Array.isArray(shot.tiles) || shot.tiles.length <= 1 || !shot.virtual) {
++      return {
++        base64: shot.data,
++        mediaType: shot.mediaType,
++        bytes: shot.bytes,
++        width: shot.width,
++        height: shot.height,
++        resized: true,
++        previewUrl: 'data:' + shot.mediaType + ';base64,' + shot.data,
++      };
++    }
++    const v = shot.virtual;
++    const scale = Math.min(1, 3840 / Math.max(1, v.width));
++    const canvas = document.createElement('canvas');
++    canvas.width = Math.max(1, Math.round(v.width * scale));
++    canvas.height = Math.max(1, Math.round(v.height * scale));
++    const ctx = canvas.getContext('2d');
++    ctx.fillStyle = '#000';
++    ctx.fillRect(0, 0, canvas.width, canvas.height);
++    for (const t of shot.tiles) {
++      const img = new Image();
++      await new Promise((res, rej) => {
++        img.onload = res;
++        img.onerror = rej;
++        img.src = 'data:image/jpeg;base64,' + t.data;
++      });
++      ctx.drawImage(img, (t.x - v.x) * scale, (t.y - v.y) * scale, t.w * scale, t.h * scale);
++    }
++    const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
++    const base64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
+     return {
+-      base64: shot.data,
+-      mediaType: shot.mediaType,
+-      bytes: shot.bytes,
+-      width: shot.width,
+-      height: shot.height,
++      base64,
++      mediaType: 'image/jpeg',
++      bytes: Math.floor((base64.length * 3) / 4),
++      width: canvas.width,
++      height: canvas.height,
+       resized: true,
+-      previewUrl: 'data:' + shot.mediaType + ';base64,' + shot.data,
++      previewUrl: dataUrl,
+     };
+   },
+ 
+   /** 截图快捷键：弹窗开着就把图塞进当前弹窗，没开就带着图打开；截不到也开弹窗把原因写出来。 */
+   async screenshotFromShortcut() {
+     let encoded;
 diff --git a/runtime/electron-helper/sprite/motion.js b/runtime/electron-helper/sprite/motion.js
 index 13aa3b5..a6aa787 100644
 --- a/runtime/electron-helper/sprite/motion.js
