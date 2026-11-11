@@ -353,6 +353,27 @@ const PATCHES = [
 # 应用：git apply 0001..0009（按序）&& npx tsdown
 `,
   },
+  {
+    id: '0010',
+    file: '0010-renderer-chat-timeout.patch',
+    files: ['runtime/electron-helper/main/bridge.js'],
+    header: `# Patch 0010 —— 渲染端 /chat 请求超时从 45s 放宽到 185s
+#
+# 上游版本：dsh-pet 0.4.7
+#
+# 现象：从桌宠对话框发消息，界面报「出错」（日志 'bridge request timeout'），
+#       但实际对话已经通了、气泡随后也出来了 —— 看起来自相矛盾。
+#
+# 根因：runtime/electron-helper/main/bridge.js 里渲染端 → 宿主的请求有 45 秒硬兜底。
+#       桥接模式下 /chat 要等她那一轮真正回复（会话 resume + 模型生成），经常超过 45 秒，
+#       于是界面先超时报错，宿主随后才把回复/气泡补上。
+#
+# 修法：只对 /chat 放宽到 185 秒（与桥的等待上限 180s 对齐）；
+#       其它请求（config/state 等）保持 45 秒不变 —— 那些本来就该秒回。
+#
+# 应用：git apply 0001..0010（按序）
+`,
+  },
 ]
 
 const onlyIdx = process.argv.indexOf('--only')
@@ -435,6 +456,12 @@ for (const p of PATCHES) {
     if (fs.existsSync(path.join(PRISTINE, 'package.json'))) {
       cpSync(path.join(PRISTINE, 'package.json'), path.join(tmp, 'package.json'))
     }
+    // runtime/ 下的渲染端文件也在补丁范围内（0010）
+    const rtRel = 'runtime/electron-helper/main/bridge.js'
+    if (fs.existsSync(path.join(PRISTINE, rtRel))) {
+      mkdirSync(path.dirname(path.join(tmp, rtRel)), { recursive: true })
+      cpSync(path.join(PRISTINE, rtRel), path.join(tmp, rtRel))
+    }
     run('git', ['init', '-q'], { cwd: tmp })
     const files = fs
       .readdirSync(OUT_DIR)
@@ -461,6 +488,17 @@ for (const p of PATCHES) {
       const b = fs.readFileSync(path.join(tmp, 'package.json'), 'utf8').replace(/\r\n/g, '\n')
       console.log(a === b ? '  ✓ package.json 一致（含 ws 依赖）' : '  ✗ package.json 不一致！')
       if (a !== b) process.exitCode = 1
+    }
+    {
+      const rtRel = 'runtime/electron-helper/main/bridge.js'
+      const aP = path.join(PATCHED, rtRel)
+      const bP = path.join(tmp, rtRel)
+      if (fs.existsSync(aP) && fs.existsSync(bP)) {
+        const a = fs.readFileSync(aP, 'utf8').replace(/\r\n/g, '\n')
+        const b = fs.readFileSync(bP, 'utf8').replace(/\r\n/g, '\n')
+        console.log(a === b ? '  ✓ renderer bridge.js 一致（含 /chat 超时放宽）' : '  ✗ renderer bridge.js 不一致！')
+        if (a !== b) process.exitCode = 1
+      }
     }
     const mine = walk(path.join(PATCHED, 'src'))
     const theirs = walk(path.join(tmp, 'src'))
