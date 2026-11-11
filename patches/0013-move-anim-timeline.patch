@@ -49,10 +49,10 @@ index 8a74dd7..816058b 100644
  function applyThrowLeaf(petId, leaf) {
    const hit = S.readThrow(leaf);
 diff --git a/runtime/electron-helper/sprite/motion.js b/runtime/electron-helper/sprite/motion.js
-index 13aa3b5..9bb2e1f 100644
+index 13aa3b5..e06c217 100644
 --- a/runtime/electron-helper/sprite/motion.js
 +++ b/runtime/electron-helper/sprite/motion.js
-@@ -5,43 +5,186 @@
+@@ -5,43 +5,188 @@
   * 每条驱动只管自己的帧句柄与世代号；停止由调用方决定，互不 import。
   * @module dsh-pet/runtime/electron-helper/sprite-motion
   */
@@ -223,7 +223,9 @@ index 13aa3b5..9bb2e1f 100644
 +    //   竖直      → 踏步没有起势/收势，按 150px/s 单独定迈步时长，到点直接收掉动画（cutAtEnd）。
 +    if (loop) {
 +      // 循环模式（Agent 导航 / 自动归位）：动画一直转圈播，位移按时长推进
-+      const perSec = /奔跑|跑/.test(animName) ? 240 : 110;
++      // 速度：只把"急躁跑/奔跑"当跑。「开心小跑」名字里也有"跑"，但它走的是走速
++      // （之前用 /奔跑|跑/ 误判 → 走也用 240px/s，看起来在飘）。
++      const perSec = /急躁跑|奔跑|左转奔跑/.test(animName) ? 240 : 110;
 +      pm.loop = true;
 +      // 起手：开心小跑(descend) 自带一段蓄力，位移若立刻开始就是"先飘后跑"。
 +      // 给它 1.2s 起手原地，等动画进入迈步段再推进（跑的那段主人说好看，保持 0）。
@@ -250,7 +252,7 @@ index 13aa3b5..9bb2e1f 100644
      if (this.moveRef !== null) {
        cancelAnimationFrame(this.moveRef);
        this.moveRef = null;
-@@ -186,25 +329,36 @@ Object.assign(PetSprite.prototype, {
+@@ -186,25 +331,36 @@ Object.assign(PetSprite.prototype, {
    /**
     * 位置指令：把宠物中心挪到归一化坐标 (rx, ry)，与 customPos 同一套语义。
     * mode 三选一：instant 一帧到位；spring 走过阻尼弹簧；line 在 duration 毫秒里直线走完
