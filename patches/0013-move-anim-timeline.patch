@@ -703,6 +703,80 @@ index a937aa6..47aa7f4 100644
          if (noSurface) return noSurface;
          const blocked = lockBlocked(d.petId, url.searchParams);
          if (blocked) return blocked;
+diff --git a/src/shared/chat/dialog.ts b/src/shared/chat/dialog.ts
+index e2b693b..5167bc3 100644
+--- a/src/shared/chat/dialog.ts
++++ b/src/shared/chat/dialog.ts
+@@ -44,12 +44,14 @@ interface SendBinding {
+   /** 待发送的图片；没有就发纯文本。 */
+   readonly attachment: () => ChatAttachment | undefined;
+   /** 是否还在压缩图片：是的话先提示，别发出去把图丢掉。 */
+   readonly isEncoding: () => boolean;
+   /** 非错误提示（"图片还在处理"这类）。 */
+   readonly notify: (text: string) => void;
++  /** 清掉待发送图片（发送即成功时立刻清）。 */
++  readonly clearAttachment: () => void;
+ }
+ 
+ /** 点弹窗外或按 Esc 关闭；返回解绑函数。 */
+ function bindDismiss(root: HTMLElement, isClosed: () => boolean, onDismiss: () => void): () => void {
+   const onPointerDown = (e: MouseEvent): void => {
+     if (isClosed() || root.contains(e.target as Node)) return;
+@@ -74,29 +76,37 @@ function bindSend(binding: SendBinding): void {
+     if (binding.isEncoding()) {
+       binding.notify('图片还在处理，稍等一下');
+       return;
+     }
+     const text = binding.input.value.trim();
+     if (!text) return;
++    // 2026-11-12 主人要求：**发送即成功**，不等回复。
++    // 她有了截图/看图能力后一轮可能几分钟，卡在这里毫无意义，超时还报错。
++    // 这里立刻清空输入框与待发图片，请求后台跑；她的回复照旧走气泡/历史。
+     sending = true;
+-    binding.input.disabled = true;
+-    sendChat(binding.url, text, binding.attachment())
++    const attachment = binding.attachment();
++    binding.input.value = '';
++    binding.clearAttachment();
++    binding.input.focus();
++    binding.notify('已发送，她回话会以气泡出现');
++    void sendChat(binding.url, text, attachment)
+       .then((state) => {
+         if (state.ok) binding.onOk();
+         else {
+           binding.err.textContent = '对话失败：' + (state.message ?? state.reason);
+           binding.err.style.display = 'block';
++          if (binding.input.value === '') binding.input.value = text; // 失败还给用户
+         }
+       })
+       .catch((e) => {
+         binding.err.textContent = '对话异常：' + String(e && e.message ? e.message : e);
+         binding.err.style.display = 'block';
++        if (binding.input.value === '') binding.input.value = text;
+       })
+       .finally(() => {
+         sending = false;
+-        binding.input.disabled = false;
+         if (!binding.isClosed()) binding.input.focus();
+       });
+   };
+   // 回车要让开输入法：组合中的回车是上屏键，长按重复的回车只该被吞掉、不该插换行
+   const ime = createCompositionWatch();
+   binding.input.addEventListener('compositionstart', ime.start);
+@@ -192,12 +202,13 @@ export function mountChatDialog(opts: ChatDialogOptions): ChatDialogMount {
+       close();
+       if (onSent) onSent();
+     },
+     attachment: () => dom.getAttachment(),
+     isEncoding: () => dom.isEncoding(),
+     notify: (text) => dom.flash(text),
++    clearAttachment: () => dom.clearAttach(),
+   });
+   // 截屏按钮的接线在 dom 里（依赖注入的 capture），这里只负责发送与关闭
+ 
+   dom.resizeInput(); // append 后再量一次（此时样式已生效）
+   place();
+   if (opts.initialImage) void dom.setImageFile(opts.initialImage);
 diff --git a/src/shared/menu/tree.ts b/src/shared/menu/tree.ts
 index 95b686d..eedbf8d 100644
 --- a/src/shared/menu/tree.ts
