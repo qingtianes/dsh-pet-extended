@@ -148,3 +148,40 @@ node test/apply.test.mjs     # 用假 ctx 跑一遍 apply，验证不会把 DSH 
 ---
 
 *最后更新：2026-11-10*
+
+
+---
+
+## 装完 QQBot 必做的两项配置（否则会遇到两个"怪毛病"）
+
+官方文档（tencent-connect/dsh-qqbot，配置项表）明写：
+
+| 配置 | 默认 | 说明 |
+|---|---|---|
+| `sessionIdleTimeout` | `1800000`（30 分钟） | 会话闲置超时(ms)；**`<=0` 表示不回收** |
+| `proactiveDelivery.externalTurns` | `c2c` | 非 QQ 输入（如桌面续聊）的回合是否也推送到 QQ |
+
+### 1. 会话"不活跃就消失"
+
+现象：过一阵子再发 QQ，她像不在了；DSH 界面里那个会话也找不到了。
+原因：插件默认 30 分钟回收 Agent（并被 GUI 隐藏）。
+处理：
+
+```yaml
+- id: im-qqbot
+  config:
+    sessionIdleTimeout: 0     # 永不回收
+```
+
+### 2. 桌宠发的话 QQ 收不到 / 或收到两遍
+
+- 想让"从桌宠发起"的回合也出现在 QQ → `proactiveDelivery.externalTurns: all`
+- 但**如果 QQ 侧已经有活跃会话记录（record）**，常规出站会发一次、externalTurns 再发一次
+  → **同一句出现两遍**
+- 所以推荐：**保持 `externalTurns: off`**，靠常规出站；配合 `sessionIdleTimeout: 0`
+  让记录一直有效，桌宠和 QQ 都能收到、且只收一次。
+
+### 3. 改完要重启 DSH 才生效
+
+实测：改 `cordis.patch.yml` 后，插件**不一定热重载**（日志里不会出现新的 `bridge loaded`）。
+这类配置改动**重启一次 DSH** 最稳。
