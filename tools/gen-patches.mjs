@@ -395,11 +395,14 @@ const PATCHES = [
     file: '0013-move-anim-timeline.patch',
     files: [
       'src/host/motion-cue.ts',
+      'src/host/anim.ts',
       'src/host/routes/motion.ts',
       'src/shared/state.ts',
       'src/shared/menu/tree.ts',
       'runtime/electron-helper/sprite/motion.js',
+      'runtime/electron-helper/sprite/menu.js',
       'runtime/electron-helper/events.js',
+      'src/host/anim.ts',
     ],
     header: `# Patch 0013 —— 移动按动画时间轴驱动（复刻 2026-11-09 定稿的移动系统）
 #
@@ -512,6 +515,7 @@ for (const p of PATCHES) {
       'runtime/electron-helper/main/bridge.js',
       'runtime/electron-helper/sprite/motion.js',
       'runtime/electron-helper/sprite/input.js',
+      'runtime/electron-helper/sprite/menu.js',
       'runtime/electron-helper/events.js',
     ]
     for (const rtRel of RUNTIME_PATCHED_FILES) {

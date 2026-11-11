@@ -260,3 +260,27 @@ render(args, res)
 
 ⚠️ 这些数字是**主人肉眼校准**的，不是算法推出来的。以后不要用帧差/公式"优化"它们；
 要改必须让主人逐轮看效果（三次、每次回原点）。
+
+---
+
+## 13. toward 的 noMove 语义（2026-11-12 00:55 补回）
+
+**旧加强版定义**（`dafeiyu-pet-app/runtime/sprite.js:2029`）：
+> 不位移的点播：原地踏步（朝屏幕跑来 / 要抱抱）这类 —— 只播动画，窗口不动。
+> 它属于 moves 池，但调用方明确要求 noMove，不能走 tryMove（那会真的挪位置）。
+
+**新桌宠原来漏了这段移植**，后果：toward 发 `noMove:true` → 被忽略 → 「原地漂浮踏步」
+按 moves 池动画走 tryMove → 窗口随机挪 40~120px（实测 -41px），回执又因 /pose 滞后显示 0，看着像"错乱"。
+
+**完整链路（必须四层都通，少一层就失效）**：
+```
+桥  runTask 的 action 分支       → /anim body 带 noMove:true
+宿主 routes/motion.ts            → decideAnim({ noMove: o.noMove })
+宿主 host/anim.ts                → AnimDecision.noMove
+共享 shared/state.ts readAnim    → 叶子透出 noMove:true
+渲染 events.js applyAnimLeaf     → 重建对象时带上 noMove（**最容易漏的一层**）
+渲染 sprite/menu.js              → if (leaf.noMove === true) { playOnce(); return }（跳过 tryMove）
+```
+
+实测：`/anim {name:'原地漂浮踏步', noMove:true}` → 8 秒采样窗口位移 **0px**；toward 同样 0px。
+⚠️ 真机验证方法：不要只看回执（/pose 有滞后），要 sampling `pose` 看窗口坐标变不变。

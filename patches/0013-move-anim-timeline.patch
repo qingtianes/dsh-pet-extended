@@ -22,10 +22,22 @@
 #   横移前设 facing（往哪走朝哪，否则"反着跑"）
 
 diff --git a/runtime/electron-helper/events.js b/runtime/electron-helper/events.js
-index 8a74dd7..816058b 100644
+index 8a74dd7..0e7253b 100644
 --- a/runtime/electron-helper/events.js
 +++ b/runtime/electron-helper/events.js
-@@ -366,13 +366,21 @@ function applyAnimLeaf(petId, leaf) {
+@@ -357,22 +357,32 @@ function applyAnimLeaf(petId, leaf) {
+   for (const s of sprites) {
+     if (s.pet.id !== petId) continue;
+     const explicitFacing = hit.facing !== undefined;
+     if (explicitFacing) s.facing = hit.facing; // 必须在换源前：switchTo 里按它贴 scaleX(-1)
+     if (hit.url !== undefined) s.playUrlOnce(hit.url, hit.playbackId);
+     else if (hit.name !== undefined)
+-      s.onMenuAction({ label: hit.name, anim: hit.name, playbackId: hit.playbackId }, explicitFacing, true);
++      // [PATCH] noMove：只播动画、不改窗口位置（朝屏幕踏步 / 要抱抱）。
++      // 之前这里重建对象时把 noMove 丢了，sprite 的 noMove 早退永远进不去 → tryMove 随机挪位。
++      s.onMenuAction({ label: hit.name, anim: hit.name, playbackId: hit.playbackId, noMove: hit.noMove === true }, explicitFacing, true);
+   }
+ }
  
  /** 位置指令叶子 → 对应宠物挪过去；复用 sprite.moveToCenter，只分发、不重写运动学。 */
  function applyPositionLeaf(petId, leaf) {
@@ -48,6 +60,29 @@ index 8a74dd7..816058b 100644
  /** 抛掷指令叶子 → 按角度/力度飞出去；初速换算在 shared，下游全是既有抛掷物理。 */
  function applyThrowLeaf(petId, leaf) {
    const hit = S.readThrow(leaf);
+diff --git a/runtime/electron-helper/sprite/menu.js b/runtime/electron-helper/sprite/menu.js
+index 5ffa0a0..be20a61 100644
+--- a/runtime/electron-helper/sprite/menu.js
++++ b/runtime/electron-helper/sprite/menu.js
+@@ -151,12 +151,18 @@ Object.assign(PetSprite.prototype, {
+     // 回执归属：这一段若来自第三方点播，编号跟着换源走（自播动画传 null）
+     const playbackId = typeof leaf.playbackId === 'string' && leaf.playbackId ? leaf.playbackId : null;
+     // 文字类（noMirror）朝右是镜像的：点播前强制朝左，避免文字镜像。keepFacing 时跳过（显式值优先）。
+     if (!keepFacing && S.isNoMirrorAnimation(this.animations.categories, leaf.anim) && this.facing === 'right') {
+       this.facing = 'left';
+     }
++    // 不位移的点播（朝屏幕踏步 / 要抱抱）：只播动画，窗口位置一像素都不动。
++    // 移植自旧加强版 sprite.js:2031 —— 新版漏了这段，导致 toward 会触发 tryMove 随机挪位。
++    if (leaf.noMove === true) {
++      this.playOnce(leaf.anim, playbackId);
++      return;
++    }
+     // 点播移动动画：走真实移动（与随机游走同一套），只有「选哪个动画」由菜单决定；挪不动则退化纯播放。
+     if (this.animations.moves.actions.some((a) => a.name === leaf.anim)) {
+       const moved = this.tryMove(leaf.anim, playbackId);
+       if (moved === false) this.playOnce(leaf.anim, playbackId);
+       // moved === true = 已有移动/抛掷在进行中（没换源）：本段不会真的播起来 → 如实回 failed/busy
+       else if (moved === true && playbackId) this.reportPlayback(playbackId, 'failed', 'busy');
 diff --git a/runtime/electron-helper/sprite/motion.js b/runtime/electron-helper/sprite/motion.js
 index 13aa3b5..a6aa787 100644
 --- a/runtime/electron-helper/sprite/motion.js
@@ -366,6 +401,75 @@ index 13aa3b5..a6aa787 100644
        return;
      }
      const token = ++this.posFollowToken;
+diff --git a/src/host/anim.ts b/src/host/anim.ts
+index b5e9e3a..5938cd8 100644
+--- a/src/host/anim.ts
++++ b/src/host/anim.ts
+@@ -23,13 +23,13 @@ export type PetFacing = 'left' | 'right';
+ 
+ /**
+  * 决策结论：通过则给出最终要写进 S 的内容（`name` 与 `url` 恰好一个），否则给出显式原因。
+  * `facing` 缺席 = 调用方没指定，渲染端不动朝向（不是回落 left）。
+  */
+ export type AnimDecision =
+-  | { ok: true; petId: string; name?: string; url?: string; facing?: PetFacing }
++  | { ok: true; petId: string; name?: string; url?: string; facing?: PetFacing; noMove?: boolean }
+   | { ok: false; reason: AnimFailure; message: string };
+ 
+ /** 配置里的池子收窄：非数组、非字符串项一律丢弃。 */
+ function strings(v: unknown): string[] {
+   return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x !== '') : [];
+ }
+@@ -125,23 +125,28 @@ export function normalizeHttpUrl(v: unknown): string | null {
+ export function decideAnim(args: {
+   cfg: Record<string, Record<string, unknown>>;
+   requested: string;
+   name: unknown;
+   url: unknown;
+   facing?: unknown;
++  /** [PATCH] true = 只播动画、不改窗口位置（朝屏幕踏步 / 要抱抱，移植旧版 sprite.js:2031） */
++  noMove?: unknown;
+ }): AnimDecision {
+   const { cfg, requested } = args;
+ 
+   const name = typeof args.name === 'string' ? args.name.trim() : '';
+   const rawUrl = typeof args.url === 'string' ? args.url.trim() : '';
+   if (name && rawUrl) return { ok: false, reason: 'bad-request', message: 'name 与 url 只能给一个' };
+   if (!name && !rawUrl) return { ok: false, reason: 'bad-request', message: 'name 或 url 必须给一个' };
+ 
+   // facing 可选：没给（undefined / null 都算，复用 body 模板时两种都常见）→ 不动朝向，保持宠物
+   // 当前朝向，而不是回落 left。给了就必须合法：非法值不静默忽略（与 /position 的 mode 同一口径，
+   // 全插件没有「非法值当没传」的先例）。放在宠物解析之前——参数是调用方的错，先纠它。
++  // [PATCH] noMove：true = 只播动画、不改窗口位置（朝屏幕踏步 / 要抱抱）
++  const noMove = args.noMove === true ? true : undefined;
++
+   let facing: PetFacing | undefined;
+   if (args.facing !== undefined && args.facing !== null) {
+     const f = petFacing(args.facing);
+     if (f === null) return { ok: false, reason: 'bad-request', message: 'facing 必须是 left / right' };
+     facing = f;
+   }
+@@ -159,18 +164,18 @@ export function decideAnim(args: {
+   // 兜底（浏览器 fetch 失败 / 桌面 video error），会经回执如实报 failed，而不是在这里猜。
+   if (rawUrl) {
+     const url = normalizeHttpUrl(rawUrl);
+     if (url === null) {
+       return { ok: false, reason: 'bad-request', message: 'url 必须是 http/https 的完整地址' };
+     }
+-    return { ok: true, petId, url, facing };
++    return { ok: true, petId, url, facing, ...(noMove === undefined ? {} : { noMove }) };
+   }
+ 
+   // name 形态：名字必须是该宠物菜单里点得到的动画。播放端"名字即文件名"，播不存在的动画只会静默失败，
+   // 所以必须在这里拦住，而不是写进 S 让前端白跑一趟。
+   const allowed = animationNames(found.conf.animations);
+   if (!allowed.includes(name)) {
+     return { ok: false, reason: 'unknown-animation', message: '没有这个动画：' + name };
+   }
+ 
+-  return { ok: true, petId, name, facing };
++  return { ok: true, petId, name, facing, ...(noMove === undefined ? {} : { noMove }) };
+ }
 diff --git a/src/host/motion-cue.ts b/src/host/motion-cue.ts
 index fb161b2..36f83c1 100644
 --- a/src/host/motion-cue.ts
@@ -482,10 +586,39 @@ index fb161b2..36f83c1 100644
   * `angle` 单位度，`0` = 正右、逆时针为正（屏幕坐标 y 向下，所以「往上抛」写 90）；这里不做角度
   * 归一化——前端换算成 vx/vy 时 sin/cos 对任意实数都成立。`power` 是力度倍率（`1.0` = 1200 px/s
 diff --git a/src/host/routes/motion.ts b/src/host/routes/motion.ts
-index a937aa6..1bfdabd 100644
+index a937aa6..47aa7f4 100644
 --- a/src/host/routes/motion.ts
 +++ b/src/host/routes/motion.ts
-@@ -88,12 +88,16 @@ export async function handleMotionRoutes(deps: PetRouteDeps, input: RouteInput):
+@@ -39,12 +39,14 @@ export async function handleMotionRoutes(deps: PetRouteDeps, input: RouteInput):
+       const d = decideAnim({
+         cfg,
+         requested: String(url.searchParams.get('pet') ?? ''),
+         name: o.name,
+         url: o.url,
+         facing: o.facing,
++        // [PATCH] 只播动画不位移（朝屏幕踏步 / 要抱抱）
++        noMove: o.noMove,
+       });
+       if (!d.ok) return failResult(d.reason, d.message);
+       // 显示端对齐：不满足 → pet-not-displayed（+ 实际 display），早于锁门禁
+       const noSurface = surfaceBlocked(cfg, d.petId, url.searchParams);
+       if (noSurface) return noSurface;
+       // 占用门禁：持锁者自己的点播照放行（那是它的演出），别人一律拒
+@@ -54,12 +56,13 @@ export async function handleMotionRoutes(deps: PetRouteDeps, input: RouteInput):
+       // 叶子形状：name 与 url 恰好一个（判定层保证），facing 只在显式给了时才进叶子。
+       const record = playback.create(d.petId, d.url ?? d.name ?? '');
+       state.writePet(d.petId, 'anim', {
+         ...(d.url !== undefined ? { url: d.url } : { name: d.name }),
+         playbackId: record.playbackId,
+         ...(d.facing === undefined ? {} : { facing: d.facing }),
++        ...(d.noMove === undefined ? {} : { noMove: d.noMove }),
+       });
+       return okResult({ ok: true, playbackId: record.playbackId });
+     } catch (e) {
+       // 配置读取失败等（安装损坏）→ 显式失败，不静默
+       return failResult('generate-error', e instanceof Error ? e.message : String(e));
+     }
+@@ -88,12 +91,16 @@ export async function handleMotionRoutes(deps: PetRouteDeps, input: RouteInput):
            cfg,
            requested,
            x: o.x,
@@ -524,10 +657,40 @@ index 95b686d..eedbf8d 100644
    // 随机动作分类：noMirror 分类照样可点播，播放端朝右时强制朝左（见 isNoMirrorAnimation）
    const cats = (animations.categories ?? []).filter((c) => c.actions.length > 0);
 diff --git a/src/shared/state.ts b/src/shared/state.ts
-index d24dbb4..bc3b643 100644
+index d24dbb4..1fa9dc3 100644
 --- a/src/shared/state.ts
 +++ b/src/shared/state.ts
-@@ -305,24 +305,29 @@ export function readSleep(leaf: StateLeaf): SleepState | null {
+@@ -240,25 +240,27 @@ export type PetFacing = 'left' | 'right';
+  *  「这个动画是否存在于该宠物」由宿主在写入前保证，播放端不兜底。
+  *  playbackId 是宿主受理时生成的回执编号，渲染端在播放的四个时机上报真实状态；
+  *  老宿主不写这个字段 → undefined，按「无回执」处理。
+  *  facing 是调用方显式指定的朝向：undefined = 没指定，不动朝向，保持当前朝向——不是回落 left。 */
+ export function readAnim(
+   leaf: StateLeaf,
+-): { name?: string; url?: string; playbackId?: string; facing?: PetFacing } | null {
++): { name?: string; url?: string; playbackId?: string; facing?: PetFacing; noMove?: boolean } | null {
+   if (!leaf.data || typeof leaf.data !== 'object') return null;
+-  const d = leaf.data as { name?: unknown; url?: unknown; playbackId?: unknown; facing?: unknown };
++  const d = leaf.data as { name?: unknown; url?: unknown; playbackId?: unknown; facing?: unknown; noMove?: unknown };
+   const name = typeof d.name === 'string' && d.name ? d.name : undefined;
+   const url = typeof d.url === 'string' && d.url ? d.url : undefined;
+   // 两个都缺席 = 形状非法（宿主写端保证恰好一个，这里不替它猜）
+   if (name === undefined && url === undefined) return null;
+   return {
+     name,
+     url,
+     playbackId: typeof d.playbackId === 'string' && d.playbackId ? d.playbackId : undefined,
+     // 朝向：只认两个字面量，其余（含缺省、老宿主、脏值）一律 undefined = 不动朝向
+     facing: d.facing === 'left' || d.facing === 'right' ? d.facing : undefined,
++    // [PATCH] 只播动画不位移（朝屏幕踏步 / 要抱抱）：只认显式 true
++    noMove: d.noMove === true ? true : undefined,
+   };
+ }
+ 
+ /** 占用锁叶子的形态：`{ locked: true, expiresAt }` = 正被第三方占用，`{ locked: false }` = 没有占用。 */
+ export type LockState = { locked: true; expiresAt: number } | { locked: false };
+ 
+@@ -305,24 +307,29 @@ export function readSleep(leaf: StateLeaf): SleepState | null {
  /** 位置指令的运动模式（三选一）。与宿主半侧的同名联合体是两份，改动时两边要一起改。 */
  export type PositionMode = 'instant' | 'spring' | 'line';
  
