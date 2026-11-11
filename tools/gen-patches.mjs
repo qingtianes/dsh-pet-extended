@@ -374,6 +374,36 @@ const PATCHES = [
 # 应用：git apply 0001..0010（按序）
 `,
   },
+  {
+    id: '0011',
+    file: '0011-position-anim.patch',
+    files: [
+      'src/host/motion-cue.ts',
+      'src/host/routes/motion.ts',
+      'src/shared/state.ts',
+      'src/client/pet/card/props.ts',
+      'src/client/pet/card/cue-effects.ts',
+    ],
+    header: `# Patch 0011 —— /position 支持 anim：位移期间同步播动画（补回 10 方向移动）
+#
+# 上游版本：dsh-pet 0.4.7
+#
+# 问题：上游走路系统只插值 X（client/pet/motion/walk.ts 里 Y 恒取起始值），
+#       竖向/斜向没有对应的走路动画，只能"漂移"。
+#       旧加强版（0.3.8 fork）有 moveByAnimation(rx, ry, animName)：两轴都插值 + 同时播动画
+#       （竖直用「原地漂浮踏步」，水平/斜向用「螃蟹走路」）。
+#
+# 修法：给 POST /position 增加可选 anim 字段：
+#   宿主 motion-cue.ts 校验（非空字符串）并写进 position 叶子；
+#   共享层 state.ts 的 readPosition 透出 anim；
+#   渲染端 cue-effects.ts 在开始插值前直接换源播这段动画（不经菜单动作，
+#   否则 moves 类动画会被 tryMove 接管、自己算横向位移，和插值抢位置）。
+#
+# 兼容：anim 缺省时行为与上游完全一致（叶子不写这个字段）。
+#
+# 应用：git apply 0001..0011（按序）
+`,
+  },
 ]
 
 const onlyIdx = process.argv.indexOf('--only')
