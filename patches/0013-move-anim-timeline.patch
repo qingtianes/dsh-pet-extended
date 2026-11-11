@@ -61,10 +61,10 @@ index 8a74dd7..0e7253b 100644
  function applyThrowLeaf(petId, leaf) {
    const hit = S.readThrow(leaf);
 diff --git a/runtime/electron-helper/main/ipc.js b/runtime/electron-helper/main/ipc.js
-index 9ebd7df..3687d89 100644
+index 9ebd7df..5a701cc 100644
 --- a/runtime/electron-helper/main/ipc.js
 +++ b/runtime/electron-helper/main/ipc.js
-@@ -176,29 +176,80 @@ function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute }) {
+@@ -176,29 +176,86 @@ function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute }) {
      focusDesktopApp().catch((error) => {
        console.warn('[dsh-pet-desktop-helper] focus host failed:', error && error.message);
      });
@@ -115,10 +115,15 @@ index 9ebd7df..3687d89 100644
 +    };
 +    const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize });
 +    const tiles = [];
++    // display_id 匹配 → 精确配屏；匹配不到（部分 Windows 显卡/虚拟显示驱动会缺这个字段）
++    // 就按顺序取一张还没用过的 source，保证「屏多图少」时不整块丢黑。
++    const usedSources = new Set();
 +    for (const d of displays) {
 +      const sc = d.scaleFactor || 1;
-+      const src = sources.find((item) => String(item.display_id) === String(d.id)) ?? null;
++      let src = sources.find((item) => String(item.display_id) === String(d.id) && !usedSources.has(item.id)) ?? null;
++      if (!src) src = sources.find((item) => !usedSources.has(item.id)) ?? null;
 +      if (!src || src.thumbnail.isEmpty()) continue;
++      usedSources.add(src.id);
 +      const img = src.thumbnail;
 +      const { width, height } = img.getSize();
 +      tiles.push({
@@ -146,6 +151,7 @@ index 9ebd7df..3687d89 100644
 +    return {
 +      mediaType: 'image/jpeg',
 +      tiles,
++      expected: displays.length,
 +      virtual: { x: minX, y: minY, width: maxX - minX, height: maxY - minY },
 +      primaryId: prim.id,
      };
@@ -162,7 +168,7 @@ index 9ebd7df..3687d89 100644
  
  module.exports = { registerIpc };
 diff --git a/runtime/electron-helper/sprite/menu.js b/runtime/electron-helper/sprite/menu.js
-index 5ffa0a0..db024d0 100644
+index 5ffa0a0..efbfca5 100644
 --- a/runtime/electron-helper/sprite/menu.js
 +++ b/runtime/electron-helper/sprite/menu.js
 @@ -151,12 +151,18 @@ Object.assign(PetSprite.prototype, {
@@ -184,7 +190,7 @@ index 5ffa0a0..db024d0 100644
        if (moved === false) this.playOnce(leaf.anim, playbackId);
        // moved === true = 已有移动/抛掷在进行中（没换源）：本段不会真的播起来 → 如实回 failed/busy
        else if (moved === true && playbackId) this.reportPlayback(playbackId, 'failed', 'busy');
-@@ -226,27 +232,74 @@ Object.assign(PetSprite.prototype, {
+@@ -226,27 +232,88 @@ Object.assign(PetSprite.prototype, {
        void this.chatMount.setImageFile(file);
        return;
      }
@@ -229,6 +235,9 @@ index 5ffa0a0..db024d0 100644
 +      };
 +    }
 +    const v = shot.virtual;
++    if (typeof shot.expected === 'number' && shot.tiles.length < shot.expected) {
++      console.warn('[dsh-pet] 多屏截图缺屏：tiles=' + shot.tiles.length + ' expected=' + shot.expected);
++    }
 +    const scale = Math.min(1, 3840 / Math.max(1, v.width));
 +    const canvas = document.createElement('canvas');
 +    canvas.width = Math.max(1, Math.round(v.width * scale));
@@ -243,7 +252,18 @@ index 5ffa0a0..db024d0 100644
 +        img.onerror = rej;
 +        img.src = 'data:image/jpeg;base64,' + t.data;
 +      });
-+      ctx.drawImage(img, (t.x - v.x) * scale, (t.y - v.y) * scale, t.w * scale, t.h * scale);
++      // 按比例居中放进这块屏的框里：混合 DPI / 旋转屏时源图比例可能和 bounds 不一致，
++      // 直接拉伸会把人拉变形；宁可留一点黑边。
++      const boxX = (t.x - v.x) * scale;
++      const boxY = (t.y - v.y) * scale;
++      const boxW = t.w * scale;
++      const boxH = t.h * scale;
++      const iw = img.naturalWidth || t.width || boxW;
++      const ih = img.naturalHeight || t.height || boxH;
++      const k = Math.min(boxW / iw, boxH / ih);
++      const dw = iw * k;
++      const dh = ih * k;
++      ctx.drawImage(img, boxX + (boxW - dw) / 2, boxY + (boxH - dh) / 2, dw, dh);
 +    }
 +    const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
 +    const base64 = dataUrl.slice(dataUrl.indexOf(',') + 1);

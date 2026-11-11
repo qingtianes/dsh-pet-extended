@@ -349,3 +349,46 @@ pet_where 终值 (868, 995)
   不是 QQBot 的工具；**任何 DSH 会话**（web/CLI/桌面/QQ）都能走这条路。
 - 硬条件：桥必须跑在 DSH 里（`ctx.get('attachments')` 存在）；目标会话模型支持视觉。
 - 图片字节不进 session log，只留附件引用（与 QQBot 收图同机制）。
+
+---
+
+## 16. 2026-11-12 新增的四个工具/行为
+
+### pet_action 改成「等播完再返回」
+- 桥 `tools.js`：`/anim` 回 `playbackId` 后挂 `GET /playback/<id>?wait=ended,cancelled,failed&timeout=10000`
+  （宿主单次最多挂 10s，循环等，上限 90s），返回 `{finished,status,waitedMs}`。
+- 实测：优雅女仆舞 `status=ended 9924ms`；原地漂浮踏步 `status=ended 10064ms`；她说"跳完了，9.9 秒"。
+
+### pet_hug（完整「过来抱抱」）
+- 流程：`System.Windows.Forms` 读光标+虚拟桌面 → 归一化 `(x-vsX)/vsW,(y-vsY)/vsH`（对任意显示器布局都成立）
+  → `/position` 侧身急躁跑过去 → `/anim {name:'原地漂浮踏步',noMove:true}` → 等播完。
+- 实测：光标 (3333,1074) → 位移 1411px → 落地 (3093,1222) → 抱抱。
+- 注意：`/pose` 返回**顶层 `{x,y,facing}`**，不要再套 `.pose`（踩过：位移恒 0px）。
+- 桥注入给她的「可用工具」规则文本里必须点名 `pet_hug`，否则模型仍会拆成 pet_go+pet_action。
+
+### 截图范围（全局开关）
+- 配置全局字段 `screenshotScope: 'all' | 'current'`，设置 →「全局开关」卡里选（补丁 0015）。
+- `all`：主进程按显示器出 JPEG 瓦片（`tiles[] + virtual + expected`），渲染端 canvas 按坐标拼一张，上限 3840 宽。
+- `current`：只截宠物所在屏（原行为）。
+- 加固：display_id 匹配不到时按顺序回退未用 source；渲染端按比例居中绘制（不拉伸）+ 缺屏 console.warn。
+
+### 多屏截图兼容性备注
+- 混合 DPI/竖屏：几何按 DIP 换算，比例居中，不拉伸；4K 那块可能略糊。
+- 虚拟显示驱动可能给黑瓦片；缺屏有日志。
+
+---
+
+## 17. ⚠️ 插件重装会覆盖桥（2026-11-12 02:35 事故）
+
+现象：`/pet-bridge/*` 全部 404、桥日志停在 02:35；原因是**插件管理器重装插件时把
+`profiles/desktop/node_modules/dsh-pet-bridge` 换成了 npm 上另一个同名插件**
+（`wsxwj123/dsh-plugins` 的 cc-pet 版，完全没有我们的路由/工具）。
+
+恢复（已验证）：
+1. 把本仓库 `E:\DHS\dsh-pet-bridge\lib\*`、`package.json`、`cordis.patch.yml` 覆盖回
+   `E:\dsh-home\profiles\desktop\node_modules\dsh-pet-bridge\`
+2. 往 `profiles\desktop\cordis.patch.yml` 末尾加一行注释触发热重载（4 秒内生效）
+3. 验证：`GET http://127.0.0.1:1981/pet-bridge/sessions` 应回 200
+
+**结论：以后任何插件重装之后，都必须重做上面第 1 步**（或改用从本仓库安装）。
+被覆盖的 npm 版已备份在 `profiles\desktop\node_modules\_dsh-pet-bridge.upstream-0.1.0`。

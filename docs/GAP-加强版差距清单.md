@@ -80,3 +80,18 @@
 4. A2 sensevoice 本地识别            ← 可延后
 5. D2 跨网 / 远程自愈                ← 第二阶段
 ```
+
+---
+
+## 五、2026-11-12 状态更新（以本节为准）
+
+| 项 | 状态 | 说明 |
+|---|---|---|
+| A1 阿里云百炼克隆音色 | ✅ **早已完成** | `host/voice/http-tts-impl.ts:393-531` 已有 WebSocket 实现，`dashscope_tts` 已注册；本清单之前误标"缺" |
+| B1 气泡也念 | ✅ 完成 | 桥 `dispatch.js` 按 `main.voiceEnabled` 决定 speak（5s 缓存） |
+| C1 戳一下 | ✅ 完成 | 真实鼠标点 3 下 → 桥 `poke injected` → 她回话（含 mood） |
+| 任务4 动作等播完 | ✅ 完成 | 桥挂 `/playback/<id>` 等终态；实测 ended 9.9s / 10.06s |
+| 任务5 toward→抱抱 | ✅ 完成 | 新工具 `pet_hug`：读光标→跑过去→抱抱→等播完；实测位移 1411px |
+| 任务6 多屏截图 | ✅ 完成 + 加固 | 全局 `screenshotScope` 开关；display_id 回退、比例绘制、缺屏日志 |
+| A2 sensevoice 本地识别 | ⏸ 待主人决策 | 体积：模型 230MB（sensevoice int8 228MB + silero VAD 1.7MB）、原生库 ~23MB（onnxruntime 17MB + sherpa dll 5.4MB）；旧版多一个 node.exe 88.5MB（新版不需要）→ **新增约 253MB**；可改成按需下载 |
+| D2 跨网/远程自愈 | ⏸ 第二阶段 | 主明确现在不动 |
