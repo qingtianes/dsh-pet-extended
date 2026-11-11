@@ -62,14 +62,16 @@ async function position(body) {
 
 /** 一个模式：mode = 'walk' | 'run'，R 为像素半径 */
 async function runMode(mode, R) {
-  // 2026-11-11 改动后：跑 = 侧身急躁跑（循环），走 = 螃蟹走路 / 竖直 原地漂浮踏步
-  const animH = mode === 'run' ? '侧身急躁跑' : '螃蟹走路'
-  const animV = mode === 'run' ? '侧身急躁跑' : '原地漂浮踏步'
-  const useLoop = mode === 'run'
+  // 2026-11-11 22:52 主人新分配（都是一次性、不循环）：
+  //   走：水平/斜向 开心小跑；上/下 原地漂浮踏步
+  //   跑：水平/斜向 螃蟹走路；上/下 开心小跑
+  const animH = mode === 'run' ? '螃蟹走路' : '开心小跑'
+  const animV = mode === 'run' ? '开心小跑' : '原地漂浮踏步'
+  const useLoop = false
   // 等动画走完：水平/斜向等迈步段（走约 10s、跑约 8s）；竖直按 距离/150 + 起势 0.5s
-  // 跑：500px / 240px·s⁻¹ ≈ 2.1s，留足余量；走：动画迈步段较长
-  const waitH = mode === 'run' ? 5 : 11
-  const waitV = mode === 'run' ? 5 : Math.ceil(R / 150 + 1.5)
+  // 一次性播放：位移窗口 = 动画全长（~10s），等足再量
+  const waitH = 13
+  const waitV = 13
 
   await position({ x: CENTER.x, y: CENTER.y, mode: 'instant' })
   await sleep(900)
@@ -83,7 +85,7 @@ async function runMode(mode, R) {
     const tx = center.x + (d.dx * R) / HULL_W
     const ty = center.y + (d.dy * R) / HULL_H
     const vertical = d.dx === 0
-    await position({ x: tx, y: ty, mode: 'line', duration: mode === 'run' ? Math.round((R / 240) * 1000) : 1600, anim: vertical ? animV : animH, ...(useLoop ? { loop: true } : {}) })
+    await position({ x: tx, y: ty, mode: 'line', duration: mode === 'run' ? 2500 : 1600, anim: vertical ? animV : animH, ...(useLoop ? { loop: true } : {}) })
     await sleep((vertical ? waitV : waitH) * 1000)
     const p = await pose()
     const pdx = Math.round((p.x - center.x) * HULL_W)

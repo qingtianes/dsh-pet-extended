@@ -49,15 +49,38 @@ index 8a74dd7..816058b 100644
  function applyThrowLeaf(petId, leaf) {
    const hit = S.readThrow(leaf);
 diff --git a/runtime/electron-helper/sprite/motion.js b/runtime/electron-helper/sprite/motion.js
-index 13aa3b5..ddcd6a8 100644
+index 13aa3b5..2a3a5f5 100644
 --- a/runtime/electron-helper/sprite/motion.js
 +++ b/runtime/electron-helper/sprite/motion.js
-@@ -5,43 +5,190 @@
+@@ -4,44 +4,252 @@
+  * PetSprite 由 sprite.js 定义，本文件只往原型上挂方法，必须在其后加载。
   * 每条驱动只管自己的帧句柄与世代号；停止由调用方决定，互不 import。
   * @module dsh-pet/runtime/electron-helper/sprite-motion
   */
  'use strict';
  
++/**
++ * 跨池动画的实测数据（ffmpeg 帧差法，5fps，2026-11-11 测 10.04s 素材）。
++ *
++ * 为什么需要：开心小跑 / 侧身急躁跑 这些名字不在 animations.moves.actions 里，
++ * 配置里没有 leadSec/tailSec；切源瞬间 el.duration 也常是 NaN。
++ * 所以一次性播放它们的位移窗口、起势、收势全部用实测值：
++ *   位移窗口 = CROSS_POOL_WINDOW[名字]   → 速度 = 固定距离 ÷ 该窗口（主人定的口径）
++ *   起势/收势 = CROSS_POOL_TIMING[名字]  → 动作没起势之前人不动
++ */
++const CROSS_POOL_WINDOW = {
++  开心小跑: 6.3, // 视觉反馈 23:39：到点晚 1s → 窗口 7.3→6.3
++  螃蟹走路: 8.6,
++  侧身急躁跑: 9.8,
++  原地漂浮踏步: 8.6,
++};
++const CROSS_POOL_TIMING = {
++  开心小跑: { leadSec: 1.0, tailSec: 2.74 }, // 10.04 = 起势1.0 + 窗口6.3 + 收势2.74（动画完整播完；到位时刻不变 7.3s）
++  侧身急躁跑: { leadSec: 0.2, tailSec: 0 },
++  螃蟹走路: { leadSec: 0.2, tailSec: 1 },
++  原地漂浮踏步: { leadSec: 0.6, tailSec: 0.8 },
++};
++
  Object.assign(PetSprite.prototype, {
 +  /**
 +   * [PATCH 0013] 位移驱动：**按动画元素的时间轴插值**（旧加强版 startMoveDrive 的移植）。
@@ -102,12 +125,20 @@ index 13aa3b5..ddcd6a8 100644
 +    const duration = el.duration;
 +    const travelWindow = travelSec !== null ? Math.max(0.1, travelSec) : Math.max(0.1, duration - leadSec - tailSec);
 +    const arriveAt = leadSec + travelWindow;
++    // 时间基准：带固定时长（loop / 跨池动画）的移动用**墙钟**推进 ——
++    // 跨池换源后 el.currentTime 可能是 NaN 或停在 0，会把位移永远卡在起手；
++    // 只有 moves 池动画（没给 travelSec）才吃动画时间轴。
++    const useClock = travelSec !== null;
++    const clockStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
++    const animStart = Number(el.currentTime) || 0;
      const token = ++this.moveToken;
      const W = VIEW.w;
      const H = VIEW.h;
      const step = () => {
        if (this.moveToken !== token) return;
-       const t = el.currentTime || 0;
+-      const t = el.currentTime || 0;
++      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
++      const t = useClock ? (now - clockStart) / 1000 : Math.max(0, (Number(el.currentTime) || 0) - animStart);
        let ratioX;
 -      if (t <= leadSec) ratioX = startRatio;
 -      else if (t >= duration - tailSec) ratioX = targetRatio;
@@ -138,19 +169,27 @@ index 13aa3b5..ddcd6a8 100644
          this.moveRef = null;
 -        this.customPos = { rx: targetRatio, ry: startYRatio };
 +        this.customPos = { rx: targetRatio, ry: targetYRatio };
++        // 收势：到位后**先让动画继续演 tailSec 秒**再切待机（以前是立刻切，收势永远看不到）
++        const pinAfterTail = () => {
 +        // [PATCH 0013] 到位后**钉在待机动画**，不让随机漫游链接手。
 +        // 为什么：走/跑动画播完会回到随机链，随机链可能掷到"移动"档，
 +        // 于是她会自己再走一步 —— 实测"往左跑"最后落在右边（+157px），
 +        // 主人看到的就是"方向反了"。这里直接换到 idle 池第一帧并停住。
-+        try {
-+          const idle = (this.animations && this.animations.idle && this.animations.idle[0]) || '';
-+          if (idle) {
-+            this.anim = idle;
-+            this.once = false;
-+            this.switchTo(idle, false);
++          try {
++            const idle = (this.animations && this.animations.idle && this.animations.idle[0]) || '';
++            if (idle) {
++              this.anim = idle;
++              this.once = false;
++              this.switchTo(idle, false);
++            }
++          } catch {
++            /* 收尾失败不影响位移 */
 +          }
-+        } catch {
-+          /* 收尾失败不影响位移 */
++        };
++        if (Number(tailSec) > 0) {
++          window.setTimeout(pinAfterTail, Number(tailSec) * 1000);
++        } else {
++          pinAfterTail();
 +        }
 +        if (pm.cutAtEnd) {
 +          try {
@@ -197,9 +236,14 @@ index 13aa3b5..ddcd6a8 100644
 +      this.moveToCenter(rx, ry, 'line', 1600);
 +      return;
 +    }
-+    const params = hit
-+      ? Object.assign({}, (this.animations.moves.default || {}), hit.params || {})
-+      : { leadSec: 0, tailSec: 0 };
++    // 实测起收势**优先于**动画自带参数：moves 池里 螃蟹走路 的配置是 lead 2s，
++    // 但实测动作段 0.4s 就动了 —— 用配置会出现"动作起了人还站着"（跑·起势晚）。
++    const measured = CROSS_POOL_TIMING[animName] || null;
++    const params = measured
++      ? Object.assign({}, (this.animations.moves.default || {}), hit ? hit.params || {} : {}, measured)
++      : hit
++        ? Object.assign({}, (this.animations.moves.default || {}), hit.params || {})
++        : { leadSec: 0, tailSec: 0 };
 +    // [PATCH 0013] 先定朝向再换源 —— 旧版 events.js:471 同款。
 +    // 不设的话侧面走路动画按"当前朝向"播，往左走却朝右 → 看起来在倒着跑。
 +    const goingLeft = rx * VIEW.w < this.pos.x + this.halfW;
@@ -220,6 +264,14 @@ index 13aa3b5..ddcd6a8 100644
 +      tailSec: Number(params.tailSec) || 0,
 +      cutAtEnd: false,
 +    };
++    // 一次性跨池动画（开心小跑等）：moves 池里没有它，且切源瞬间 el.duration 可能是 NaN，
++    // 所以位移窗口 = **实测动作段**（ffmpeg 帧差法）；速度由 距离 ÷ 窗口 反算，
++    // 保证"固定距离走完 = 动画演完"（主人 2026-11-11 定的口径）。
++    if (!hit && animName) {
++      pm.travelSec = Math.min(60, Math.max(0.5, CROSS_POOL_WINDOW[animName] || 8));
++      pm.cutAtEnd = false;
++    }
++
 +    // 旧版语义（必须严格照抄，否则会出现"人先到、动画还在原地踏步"）：
 +    //   水平/斜向 → 位移覆盖动画的**完整迈步段**（leadSec 之后到 tailSec 之前），两者同时结束，动画保持原速；
 +    //   竖直      → 踏步没有起势/收势，按 150px/s 单独定迈步时长，到点直接收掉动画（cutAtEnd）。
@@ -236,11 +288,22 @@ index 13aa3b5..ddcd6a8 100644
 +      pm.travelSec = Math.min(60, Math.max(0.4, distPx / perSec));
 +      pm.cutAtEnd = true;
 +    } else if (vertical) {
-+      // 表：竖直 → 起势 0.5s、收势 0、位移时长 = 距离 ÷ 150px/s、到点即停
-+      pm.leadSec = 0.5;
++      // 竖直（原地漂浮踏步）：与"走"同一套口径 ——
++      //   起势 0.8s（视觉反馈 23:48：1.0 多了）
++      //   速度 ~33px/s（原来 150px/s 过快，205px 只走 1.37s）
++      //   收势 = 动画余下部分（10.04 - 起势 - 位移），保证动画完整播完
++      // 竖直没有"收势感"：到位后继续播剩余动画看起来像在原地白走 3 秒（视觉反馈 23:55）。
++      // 所以让位移一直铺到动画末尾：窗口 = 动画 - 起势 - 0.2 收尾，到位≈动画结束。
++      const VERT_ANIM_SEC = 10.04;
++      pm.leadSec = 0.8;
++      // 视觉反馈 00:01：铺到动画末尾反而"漂移"更多（动画尾巴挂得更久）。
++      // 回到"速度略快 + 到位即切"：窗口按 距离 ÷ 37px/s，收势 0（到点直接切待机）。
++      const VERT_SPEED = 45; // 视觉反馈 00:02：到点晚 1s → 37 → 45px/s（205px ≈ 4.54s）
++      pm.leadSec = 0.8;
++      pm.travelSec = Math.min(8, Math.max(0.6, distPx / VERT_SPEED));
 +      pm.tailSec = 0;
-+      pm.travelSec = Math.min(8, Math.max(0.6, distPx / 150));
 +      pm.cutAtEnd = true;
++      pm.cutAtEnd = false;
 +    }
 +    this.pendingMove = pm;
 +    this.anim = animName;
@@ -254,7 +317,7 @@ index 13aa3b5..ddcd6a8 100644
      if (this.moveRef !== null) {
        cancelAnimationFrame(this.moveRef);
        this.moveRef = null;
-@@ -186,25 +333,36 @@ Object.assign(PetSprite.prototype, {
+@@ -186,25 +394,36 @@ Object.assign(PetSprite.prototype, {
    /**
     * 位置指令：把宠物中心挪到归一化坐标 (rx, ry)，与 customPos 同一套语义。
     * mode 三选一：instant 一帧到位；spring 走过阻尼弹簧；line 在 duration 毫秒里直线走完
