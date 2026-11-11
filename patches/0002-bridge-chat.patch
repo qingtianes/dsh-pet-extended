@@ -31,10 +31,10 @@
 
 diff --git a/src/host/bridge-client.ts b/src/host/bridge-client.ts
 new file mode 100644
-index 0000000..d24b11a
+index 0000000..5161506
 --- /dev/null
 +++ b/src/host/bridge-client.ts
-@@ -0,0 +1,162 @@
+@@ -0,0 +1,164 @@
 +/**
 + * [PATCH 0002] 桥客户端：把桌宠的对话转给「养鱼人绑定的那个会话」。
 + *
@@ -120,6 +120,8 @@ index 0000000..d24b11a
 +  cfg: BridgeConfig,
 +  text: string,
 +  timeoutMs = 180_000,
++  /** [PATCH] 图片：{ mediaType, data(base64) }，桥会用 DSH 附件服务存图后注入会话 */
++  image?: { mediaType: string; data: string },
 +): Promise<BridgeChatResult> {
 +  const url = normalizeChatUrl(cfg.url);
 +  if (url === '') return { ok: false, reason: 'generate-error', message: '桥地址为空' };
@@ -133,7 +135,7 @@ index 0000000..d24b11a
 +      headers,
 +      // wait:true = 请桥把这一轮的回复正文一起返回（而不是只回"已投递"）。
 +      // 桌宠拿它当她的回复显示；不带这个的话桥会立刻返回空，界面上就只有空气泡。
-+      body: JSON.stringify({ text, wait: true }),
++      body: JSON.stringify({ text, wait: true, ...(image === undefined ? {} : { image }) }),
 +      signal: AbortSignal.timeout(timeoutMs),
 +    })
 +
@@ -198,7 +200,7 @@ index 0000000..d24b11a
 +  }
 +}
 diff --git a/src/host/plugin/chat-memory.ts b/src/host/plugin/chat-memory.ts
-index d778937..8284b92 100644
+index d778937..8f6514e 100644
 --- a/src/host/plugin/chat-memory.ts
 +++ b/src/host/plugin/chat-memory.ts
 @@ -11,12 +11,15 @@ import { chatActionNames } from '../chat-action.ts';
@@ -217,7 +219,22 @@ index d778937..8284b92 100644
  import { pickVoiceSurface, type VoiceTarget } from '../surface.ts';
  import type { HostSetup } from './setup.ts';
  import type { HostContext } from './context.ts';
-@@ -348,23 +351,31 @@ export function createChatMemory(deps: ChatMemoryInput) {
+@@ -298,12 +301,14 @@ export function createChatMemory(deps: ChatMemoryInput) {
+   /** 与某只宠物对话：截取最近记忆 → 生成回复 → 写入记忆 → 写进 S 的 pets.<id>.say。
+    *  供 POST /chat 与 /chat 命令共用（锁内读写，防两端交错写盘）；成功带回回复文本。 */
+   const chatWithPet = async (
+     petId: string,
+     text: string,
+     image?: PetImageRef,
++    /** [PATCH] 桥接模式的原始图片（宿主没附件服务时透传过来，由桥存成附件） */
++    rawImage?: { mediaType: string; data: string },
+   ): Promise<
+     | { ok: true; text: string; image?: string }
+     | { ok: false; reason: 'provider-missing' | 'generate-error' | 'unknown-pet'; message?: string }
+   > =>
+     withMemoryLock(async () => {
+       const cfg = readAllConfig(configPaths);
+@@ -348,23 +353,31 @@ export function createChatMemory(deps: ChatMemoryInput) {
        // 第三方记忆：对话前修改内容；失败或超时降级为原内容（见 recallPatch）。
        const patch = await recallPatch(petId, {
          system,
@@ -243,7 +260,7 @@ index d778937..8284b92 100644
 +      const bridgeCfg = await readBridgeConfig(userRoot);
 +      const bridge = mode === 'own' ? null : bridgeCfg;
 +      const generated = bridge !== null
-+        ? await chatViaBridge(bridge, patch?.userText ?? text)
++        ? await chatViaBridge(bridge, patch?.userText ?? text, 180_000, rawImage)
 +        : await generateChat({
 +            ctx,
 +            system: patch?.system ?? system,
@@ -260,3 +277,55 @@ index d778937..8284b92 100644
        // AI 配的图只回填名称标记（见 chat.ts 的 historyMarkersOf），同样不带图本体。
        entry.messages.push({ role: 'user', content: text, ts: now, ...(image ? { image } : {}) });
        entry.messages.push({
+diff --git a/src/host/routes/chat.ts b/src/host/routes/chat.ts
+index eeb10f6..98b8095 100644
+--- a/src/host/routes/chat.ts
++++ b/src/host/routes/chat.ts
+@@ -9,14 +9,13 @@ import { readAllConfig, sliceMemoryRounds } from '../config.ts';
+ import { parseImageAttachment, type PetImageRef, type PetImageSink } from '../image-attachment.ts';
+ import type { PetRouteDeps, RouteInput } from './types.ts';
+ import type { RouteResult } from '../http.ts';
+ import { failResult, invalidJson, methodNotAllowed, okResult } from './result.ts';
+ 
+ /** 图片准入结论；`ref` 缺省表示这次请求没带图。 */
+-type ImageAdmission =
+-  { readonly ok: true; readonly ref?: PetImageRef } | { readonly ok: false; readonly res: RouteResult };
++type ImageAdmission = { readonly ok: true; readonly ref?: PetImageRef } | { readonly ok: false; readonly res: RouteResult };
+ 
+ /** 对话领域：未命中返回 undefined，命中返回应答。 */
+ export async function handleChatRoutes(deps: PetRouteDeps, input: RouteInput): Promise<RouteResult | undefined> {
+   const { configPaths, log, memoryPath, memoryRounds, readMemory, requirePet } = deps;
+   const { body, method, rest, url } = input;
+ 
+@@ -126,13 +125,13 @@ async function postChat(deps: PetRouteDeps, petId: string, body: string | undefi
+   const text = typeof parsed.text === 'string' ? parsed.text.trim() : '';
+   if (!text) return failResult('bad-request', '消息为空');
+   if (text.length > 2000) return failResult('bad-request', '消息过长（限 2000 字）');
+   // 图片缺省时直接返回空结论，下面的调用与加入图片前逐字一致（回归测试钉的就是这条）
+   const admitted = await admitImage(deps, parsed.attachment);
+   if (!admitted.ok) return admitted.res;
+-  return okResult(await deps.chatWithPet(petId, text, admitted.ref));
++  return okResult(await deps.chatWithPet(petId, text, admitted.ref, admitted.raw));
+ }
+ 
+ /**
+  * 校验图片入参并交给宿主附件服务落盘。
+  *
+  * @param deps - 路由依赖（附件服务经 optionalService 软取，不进 inject）。
+@@ -143,13 +142,15 @@ async function admitImage(deps: PetRouteDeps, raw: unknown): Promise<ImageAdmiss
+   if (raw === undefined) return { ok: true };
+   const parsed = parseImageAttachment(raw);
+   if (!parsed.ok) return { ok: false, res: failResult('bad-request', parsed.message) };
+   const sink = deps.optionalService('attachments') as PetImageSink | undefined;
+   // 独立模式没有附件服务：图片能力直接不可用，不做假存储（契约见 API.md）
+   if (typeof sink?.saveImages !== 'function') {
+-    return { ok: false, res: failResult('bad-request', '当前模式不支持图片（缺少附件服务）') };
++    // [PATCH] 桥接模式（独立模式 + 配了桥）没有 DSH 附件服务，但桥跑在 DSH 里、它有。
++    // 这里不再硬拒绝，而是把原始图片透传给下一跳（chatWithPet → chatViaBridge → 桥存附件）。
++    return { ok: true, raw: { mediaType: parsed.mediaType, data: Buffer.from(parsed.bytes).toString('base64') } };
+   }
+   const maxBytes = sink.imageLimits?.maxImageBytes;
+   if (maxBytes !== undefined && parsed.bytes.length > maxBytes) {
+     return { ok: false, res: failResult('bad-request', `图片过大（上限 ${maxBytes} 字节，请压缩或降低分辨率）`) };
+   }
+   try {

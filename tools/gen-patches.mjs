@@ -57,7 +57,7 @@ const PATCHES = [
   {
     id: '0002',
     file: '0002-bridge-chat.patch',
-    files: ['src/host/bridge-client.ts', 'src/host/plugin/chat-memory.ts'],
+    files: ['src/host/bridge-client.ts', 'src/host/plugin/chat-memory.ts', 'src/host/routes/chat.ts'],
     header: `# Patch 0002 —— 把对话交给「绑定的那个会话」（桥）
 #
 # 上游版本：dsh-pet 0.4.7

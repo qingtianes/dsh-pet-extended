@@ -316,3 +316,36 @@ pet_where 终值 (868, 995)
 约定：
 - 截图保存到 `%TEMP%\dsh-pet-shots\`，只留最近 5 张
 - 图像尺寸以工具返回的 width/height 为准（可能被模型侧缩放，需按比例换算）
+
+---
+
+## 15. 对话窗口发图（2026-11-12 01:45 打通，真传输不是外挂）
+
+链路（图片真的随 HTTP 传到会话，非本地路径）：
+
+```
+对话框截图/上传
+ {mediaType, data(base64)}
+   ↓ ①桌宠宿主 src/host/routes/chat.ts admitImage
+      没有附件服务（standalone）时不拒绝 → admitted.raw 透传
+   ↓ ②src/host/bridge-client.ts chatViaBridge(cfg, text, timeout, image)
+      body 带 { text, wait:true, image:{mediaType,data} }
+   ↓ ③桥 lib/routes.js  MAX_BODY_BYTES 64KB → 12MB；解析 body.image
+   ↓ ④桥 lib/index.js injectUserText(text, image)
+      ctx.get('attachments').saveImage({data,mediaType}) → ref
+      createUserMessage({ content:[{type:'text'},{type:'image',attachment:ref}] })
+      agent.followup(message)
+```
+
+实测（桌宠 /chat 带 31KB JPEG）：
+```
+桥日志：injectUserText 图片已存附件: sha256:8326ed4d…
+她的回复：准确描述出四块屏布局、窗口、桌宠位置、任务栏，
+          并主动说"压到 800 宽读不出文字，要读字得给原图"
+```
+
+关键认知：
+- 用的是 **DSH 平台 API**（attachments 服务 + createUserMessage 的 image 块），
+  不是 QQBot 的工具；**任何 DSH 会话**（web/CLI/桌面/QQ）都能走这条路。
+- 硬条件：桥必须跑在 DSH 里（`ctx.get('attachments')` 存在）；目标会话模型支持视觉。
+- 图片字节不进 session log，只留附件引用（与 QQBot 收图同机制）。
