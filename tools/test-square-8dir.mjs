@@ -112,6 +112,6 @@ const which = (process.argv[2] || 'both').toLowerCase()
 let ok = 0
 let total = 0
 if (which === 'both' || which === 'walk') { total += 8; ok += await runMode('walk', Math.round(0.03 * HULL_W)) }
-if (which === 'both' || which === 'run') { total += 8; ok += await runMode('run', 500) }
+if (which === 'both' || which === 'run') { total += 8; ok += await runMode('run', Math.round(0.08 * HULL_W)) }
 console.log(`\n总计：通过 ${ok} / ${total}`)
 process.exitCode = ok === total ? 0 : 1
