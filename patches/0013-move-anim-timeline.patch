@@ -417,6 +417,27 @@ index a937aa6..1bfdabd 100644
          if (noSurface) return noSurface;
          const blocked = lockBlocked(d.petId, url.searchParams);
          if (blocked) return blocked;
+diff --git a/src/shared/menu/tree.ts b/src/shared/menu/tree.ts
+index 95b686d..eedbf8d 100644
+--- a/src/shared/menu/tree.ts
++++ b/src/shared/menu/tree.ts
+@@ -112,12 +112,16 @@ export function buildMenuTree(animations: Animations): MenuNode[] {
+   const pools: Array<[string, string[]]> = [
+     ['待机', animations.idle],
+     ['转向', animations.turn],
+     ['拖拽', animations.drag],
+     ['点击回应', animations.clicks],
+     ['移动', animations.moves.actions.map((m) => m.name)],
++    // [临时试验] 玩法池：0.4.7 新增的 baifan（开心小跑/侧身急躁跑/期待开饭/吃饭·碗饭/吃饭团）。
++    // 纯净 0.4.7 的菜单树不引用这个池（它只喂「吃白饭」玩法，且那个玩法仅注册给网页端），
++    // 所以桌面动作菜单里看不到它们。这里临时加一组方便试听，试完按主人意见决定去留。
++    ['玩法', ((animations as unknown as { baifan?: string[] }).baifan ?? [])],
+   ];
+   for (const [label, pool] of pools) {
+     if (pool.length) groups.push({ label, children: pool.map(leaf) });
+   }
+   // 随机动作分类：noMirror 分类照样可点播，播放端朝右时强制朝左（见 isNoMirrorAnimation）
+   const cats = (animations.categories ?? []).filter((c) => c.actions.length > 0);
 diff --git a/src/shared/state.ts b/src/shared/state.ts
 index d24dbb4..bc3b643 100644
 --- a/src/shared/state.ts

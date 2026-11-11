@@ -397,6 +397,7 @@ const PATCHES = [
       'src/host/motion-cue.ts',
       'src/host/routes/motion.ts',
       'src/shared/state.ts',
+      'src/shared/menu/tree.ts',
       'runtime/electron-helper/sprite/motion.js',
       'runtime/electron-helper/events.js',
     ],
