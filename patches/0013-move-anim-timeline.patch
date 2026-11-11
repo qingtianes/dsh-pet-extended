@@ -60,6 +60,102 @@ index 8a74dd7..0e7253b 100644
  /** 抛掷指令叶子 → 按角度/力度飞出去；初速换算在 shared，下游全是既有抛掷物理。 */
  function applyThrowLeaf(petId, leaf) {
    const hit = S.readThrow(leaf);
+diff --git a/runtime/electron-helper/main/ipc.js b/runtime/electron-helper/main/ipc.js
+index 9ebd7df..cc397d8 100644
+--- a/runtime/electron-helper/main/ipc.js
++++ b/runtime/electron-helper/main/ipc.js
+@@ -176,29 +176,75 @@ function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute }) {
+     focusDesktopApp().catch((error) => {
+       console.warn('[dsh-pet-desktop-helper] focus host failed:', error && error.message);
+     });
+   });
+ 
+   /**
+-   * 截一帧桌面：只取宠物所在那块屏，按物理像素请求缩略图，回一次 JPEG base64。
+-   * 不做流、不落盘；渲染端拿到后与上传图片走同一条预算编码。
++   * 截一帧桌面：**所有显示器**各取一张 JPEG 瓦片 + 虚拟桌面坐标，交给渲染端拼接。
++   *
++   * 2026-11-12 主人要求：原版只截宠物所在那块屏，多屏用户看不到别的屏。
++   * 现在：单屏时行为与原来一致（只有 1 个瓦片）；多屏时渲染端按坐标拼成整张。
++   * 不做流、不落盘。
+    */
+   ipcMain.handle('pet:capture-screen', async (event) => {
+-    const win = BrowserWindow.fromWebContents(event.sender);
+-    const display = win ? screen.getDisplayMatching(win.getBounds()) : screen.getPrimaryDisplay();
+-    const scale = display.scaleFactor || 1;
+-    const size = {
+-      width: Math.max(1, Math.min(4096, Math.round(display.size.width * scale))),
+-      height: Math.max(1, Math.min(4096, Math.round(display.size.height * scale))),
++    const displays = screen.getAllDisplays();
++    const prim = screen.getPrimaryDisplay();
++    // 每块屏的边界（DIP）；虚拟桌面 = 所有屏并集
++    let minX = Infinity;
++    let minY = Infinity;
++    let maxX = -Infinity;
++    let maxY = -Infinity;
++    let maxW = 1;
++    let maxH = 1;
++    for (const d of displays) {
++      minX = Math.min(minX, d.bounds.x);
++      minY = Math.min(minY, d.bounds.y);
++      maxX = Math.max(maxX, d.bounds.x + d.bounds.width);
++      maxY = Math.max(maxY, d.bounds.y + d.bounds.height);
++      const sc = d.scaleFactor || 1;
++      maxW = Math.max(maxW, Math.round(d.bounds.width * sc));
++      maxH = Math.max(maxH, Math.round(d.bounds.height * sc));
++    }
++    const thumbnailSize = {
++      width: Math.max(1, Math.min(4096, maxW)),
++      height: Math.max(1, Math.min(4096, maxH)),
++    };
++    const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize });
++    const tiles = [];
++    for (const d of displays) {
++      const sc = d.scaleFactor || 1;
++      const src = sources.find((item) => String(item.display_id) === String(d.id)) ?? null;
++      if (!src || src.thumbnail.isEmpty()) continue;
++      const img = src.thumbnail;
++      const { width, height } = img.getSize();
++      tiles.push({
++        x: d.bounds.x,
++        y: d.bounds.y,
++        w: d.bounds.width,
++        h: d.bounds.height,
++        width,
++        height,
++        data: img.toJPEG(85).toString('base64'),
++      });
++    }
++    if (tiles.length === 0) return null;
++    // 单屏：保持原形状（mediaType/data/width/height/bytes），调用方无需改动
++    if (tiles.length === 1) {
++      const t = tiles[0];
++      return {
++        mediaType: 'image/jpeg',
++        data: t.data,
++        width: t.width,
++        height: t.height,
++        bytes: Math.floor((t.data.length * 3) / 4),
++      };
++    }
++    return {
++      mediaType: 'image/jpeg',
++      tiles,
++      virtual: { x: minX, y: minY, width: maxX - minX, height: maxY - minY },
++      primaryId: prim.id,
+     };
+-    const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: size });
+-    // display_id 是字符串；取不到对应屏时退回第一块，总比"点了没反应"好
+-    const source = sources.find((item) => String(item.display_id) === String(display.id)) ?? sources[0];
+-    if (!source || source.thumbnail.isEmpty()) return null;
+-    const thumbnail = source.thumbnail;
+-    const { width, height } = thumbnail.getSize();
+-    const data = thumbnail.toJPEG(85).toString('base64');
+-    return { mediaType: 'image/jpeg', data, width, height, bytes: Math.floor((data.length * 3) / 4) };
+   });
+ }
+ 
+ module.exports = { registerIpc };
 diff --git a/runtime/electron-helper/sprite/menu.js b/runtime/electron-helper/sprite/menu.js
 index 5ffa0a0..e550fdc 100644
 --- a/runtime/electron-helper/sprite/menu.js

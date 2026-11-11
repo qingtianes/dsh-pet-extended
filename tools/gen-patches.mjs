@@ -401,6 +401,7 @@ const PATCHES = [
       'src/host/routes/motion.ts',
       'src/shared/state.ts',
       'src/shared/menu/tree.ts',
+      'runtime/electron-helper/main/ipc.js',
       'runtime/electron-helper/sprite/motion.js',
       'runtime/electron-helper/sprite/menu.js',
       'runtime/electron-helper/events.js',
@@ -529,8 +530,6 @@ for (const p of PATCHES) {
     // runtime/ 下的渲染端文件也在补丁范围内
     const RUNTIME_PATCHED_FILES = [
       'runtime/electron-helper/main/bridge.js',
-      'runtime/electron-helper/main/ipc.js',
-    'runtime/electron-helper/main/ipc.js',
       'runtime/electron-helper/main/ipc.js',
       'runtime/electron-helper/sprite/motion.js',
       'runtime/electron-helper/sprite/input.js',
