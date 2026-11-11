@@ -1,23 +1,19 @@
 /**
- * 移动「8 方向正方形」测试（复刻旧版调试移动距离时的做法）
+ * 移动「8 方向正方形」测试 —— 像素判定版（复刻 2026-11-11 历史做法）
  *
- * 方法（主人 2026-11-11 修正）：
- *   从同一个原点出发，8 个方向各走一步；**每步之前先回到原点**。
- *   8 个落点围出来的就是正方形：
- *     · 4 个斜向落点 = 四个角
- *     · 4 个正向落点 = 四条边的中点
- *   第 9 个方向 toward 不参与本测试（它只演动作 + 动画自身的真实位移，不许用定位锁死）。
+ * 历史做法（本会话原文，桥 cdecd6d 也引用了）：
+ *   $HULLW=6840; $HULLH=1920; $R=500
+ *   $dx=$R/$HULLW; $dy=$R/$HULLH            ← 两轴各自除以自己的分母
+ *   每个方向：跑 R 像素 → 等 3 秒 → 回中心(instant) → 等 3 秒 → 下一个
+ *   → 8 个落点围成边长 2R 的正方形
  *
- * 判定：
- *   主轴 |Δ| ≈ 步长（≥0.015）；非主轴 |Δ| < 0.006（不许漂移）
- *   走的动画：水平/斜向 螃蟹走路，竖直 原地漂浮踏步
- *   跑的动画：水平/斜向 原地左转奔跑（≥420px 自动跑），竖直 原地漂浮踏步
+ * 判定（像素）：
+ *   主轴 |Δ| 与 R 相差 < 15%；非主轴 |Δ| < 20px
  *
  * 用法：
- *   node tools/test-square-8dir.mjs            # 走 + 跑 各一遍
- *   node tools/test-square-8dir.mjs walk       # 只测走
- *   node tools/test-square-8dir.mjs run        # 只测跑
- * 前置：桌宠 standalone 在跑（默认 18755），token 从 DSH_HOME 的 standalone-runtime.json 读。
+ *   node tools/test-square-8dir.mjs            # 走 205px + 跑 500px
+ *   node tools/test-square-8dir.mjs walk       # 只测走（205px）
+ *   node tools/test-square-8dir.mjs run        # 只测跑（500px）
  */
 import fs from 'node:fs'
 import path from 'node:path'
@@ -26,69 +22,91 @@ const PORT = Number(process.env.DSH_PET_PORT || 18755)
 const HOME = process.env.DSH_HOME || path.resolve(import.meta.dirname, '..', 'test-home')
 const rt = JSON.parse(fs.readFileSync(path.join(HOME, 'dsh-pet', 'standalone-runtime.json'), 'utf8'))
 const BASE = `http://127.0.0.1:${PORT}/dsh-pet-7340`
-const TOKEN = rt.token
-const ORIGIN = { x: 0.2, y: 0.55 }
-const DIRS = ['right', 'down-right', 'down', 'down-left', 'left', 'up-left', 'up', 'up-right']
-const EXPECT = {
-  right: [1, 0], 'down-right': [1, 1], down: [0, 1], 'down-left': [-1, 1],
-  left: [-1, 0], 'up-left': [-1, -1], up: [0, -1], 'up-right': [1, -1],
-}
+const HEADERS = { 'content-type': 'application/json', 'x-dsh-pet-token': rt.token }
+
+// 外接矩形像素（本机实测）；改机器时按窗口并集改这两个数
+const HULL_W = 6840
+const HULL_H = 1920
+/**
+ * 测试起点 = 主屏中心（不是"当前位置"）。
+ * 为什么必须固定：起点贴边时，朝那边的第一步会被屏幕边界夹掉
+ * （实测起点 y=0.29 时往北只走了 67px 就被夹），整张正方形表就废了。
+ * 0.187 = 主屏中心横向（1280/6840），0.55 ≈ 视觉中间偏下。
+ */
+const CENTER = { x: 0.187, y: 0.55 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-const headers = { 'content-type': 'application/json', 'x-dsh-pet-token': TOKEN }
+const DIRS = [
+  { name: '北', dx: 0, dy: -1 },
+  { name: '东北', dx: 1, dy: -1 },
+  { name: '东', dx: 1, dy: 0 },
+  { name: '东南', dx: 1, dy: 1 },
+  { name: '南', dx: 0, dy: 1 },
+  { name: '西南', dx: -1, dy: 1 },
+  { name: '西', dx: -1, dy: 0 },
+  { name: '西北', dx: -1, dy: -1 },
+]
 
 async function pose() {
-  const r = await fetch(`${BASE}/pose?pet=main`, { headers })
+  const r = await fetch(`${BASE}/pose?pet=main`, { headers: HEADERS })
   const j = await r.json()
   return j.pose || j
 }
 
 async function position(body) {
   const r = await fetch(`${BASE}/position?pet=main&surface=desktop`, {
-    method: 'POST', headers, body: JSON.stringify({ ...body, surface: 'desktop' }),
+    method: 'POST', headers: HEADERS, body: JSON.stringify({ ...body, surface: 'desktop' }),
   })
   return r.json()
 }
 
-async function runMode(label, step, mode) {
+/** 一个模式：mode = 'walk' | 'run'，R 为像素半径 */
+async function runMode(mode, R) {
   const animH = mode === 'run' ? '原地左转奔跑' : '螃蟹走路'
   const animV = '原地漂浮踏步'
-  // 动画时长：水平/斜向等迈步段走完（走约 12s、跑约 9s）；竖直 4~5s
-  const waitH = mode === 'run' ? 9 : 12
-  const waitV = mode === 'run' ? 5 : 4
+  // 等动画走完：水平/斜向等迈步段（走约 10s、跑约 8s）；竖直按 距离/150 + 起势 0.5s
+  const waitH = mode === 'run' ? 10 : 11
+  const waitV = Math.ceil(R / 150 + 1.5)
+
+  await position({ x: CENTER.x, y: CENTER.y, mode: 'instant' })
+  await sleep(900)
+  const center = await pose()
+  console.log(`\n########## ${mode === 'run' ? '跑 run' : '走 walk'}  R=${R}px ##########`)
+  console.log(`中心点: x=${center.x.toFixed(4)} y=${center.y.toFixed(4)}  (屏幕约 ${Math.round(center.x * HULL_W)}, ${Math.round(center.y * HULL_H)}px)`)
+  console.log('方向   目标位移        实际位移           判定')
+
   let pass = 0
-  const rows = []
-  for (const dir of DIRS) {
-    await position({ ...ORIGIN, mode: 'instant' })
-    await sleep(800)
-    const before = await pose()
-    const [ex, ey] = EXPECT[dir]
-    const tx = Number((before.x + ex * step).toFixed(4))
-    const ty = Number((before.y + ey * step).toFixed(4))
-    const vertical = ey !== 0 && ex === 0
-    await position({ x: tx, y: ty, mode: 'line', duration: 3000, anim: vertical ? animV : animH })
+  for (const d of DIRS) {
+    const tx = center.x + (d.dx * R) / HULL_W
+    const ty = center.y + (d.dy * R) / HULL_H
+    const vertical = d.dx === 0
+    await position({ x: tx, y: ty, mode: 'line', duration: 1600, anim: vertical ? animV : animH })
     await sleep((vertical ? waitV : waitH) * 1000)
-    const after = await pose()
-    const dx = after.x - before.x
-    const dy = after.y - before.y
-    const okX = ex === 0 ? Math.abs(dx) < 0.006 : Math.sign(dx) === ex && Math.abs(dx) > 0.015
-    const okY = ey === 0 ? Math.abs(dy) < 0.006 : Math.sign(dy) === ey && Math.abs(dy) > 0.015
+    const p = await pose()
+    const pdx = Math.round((p.x - center.x) * HULL_W)
+    const pdy = Math.round((p.y - center.y) * HULL_H)
+    const okX = d.dx === 0 ? Math.abs(pdx) < 20 : Math.abs(Math.abs(pdx) - R) < R * 0.15 && Math.sign(pdx) === d.dx
+    const okY = d.dy === 0 ? Math.abs(pdy) < 20 : Math.abs(Math.abs(pdy) - R) < R * 0.15 && Math.sign(pdy) === d.dy
     const ok = okX && okY
     if (ok) pass += 1
-    rows.push([dir, vertical ? animV : animH, after.x.toFixed(3), after.y.toFixed(3), dx.toFixed(4), dy.toFixed(4), ok ? '✓' : '✗'])
+    console.log(
+      d.name.padEnd(4) +
+        `(${(d.dx * R).toString().padStart(5)},${(d.dy * R).toString().padStart(5)})px`.padEnd(18) +
+        `dx=${pdx.toString().padStart(5)} dy=${pdy.toString().padStart(5)} px`.padEnd(20) +
+        (ok ? '✓' : '✗'),
+    )
+    // 复位（instant）后等 3 秒，与历史做法一致
+    await position({ x: center.x, y: center.y, mode: 'instant' })
+    await sleep(3000)
   }
-  console.log(`\n########## ${label}（步长 ${step}）##########`)
-  console.log('方向        动画        落点x   落点y    dx       dy      判定')
-  for (const r of rows) console.log(r[0].padEnd(11) + r[1].padEnd(12) + r[2].padStart(6) + r[3].padStart(8) + r[4].padStart(9) + r[5].padStart(9) + '   ' + r[6])
-  console.log(`通过 ${pass} / 失败 ${DIRS.length - pass}`)
-  await position({ ...ORIGIN, mode: 'instant' })
+  console.log(`通过 ${pass} / ${DIRS.length}`)
   return pass
 }
 
 const which = (process.argv[2] || 'both').toLowerCase()
 let ok = 0
 let total = 0
-if (which === 'both' || which === 'walk') { total += 8; ok += await runMode('走 walk', 0.03, 'walk') }
-if (which === 'both' || which === 'run') { total += 8; ok += await runMode('跑 run', 0.08, 'run') }
+if (which === 'both' || which === 'walk') { total += 8; ok += await runMode('walk', Math.round(0.03 * HULL_W)) }
+if (which === 'both' || which === 'run') { total += 8; ok += await runMode('run', 500) }
 console.log(`\n总计：通过 ${ok} / ${total}`)
 process.exitCode = ok === total ? 0 : 1
