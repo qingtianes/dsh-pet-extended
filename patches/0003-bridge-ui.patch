@@ -1032,10 +1032,10 @@ index a7c8915..88e26c1 100644
    wireModelPicker();
 diff --git a/src/standalone/settings-page/script/bridge.ts b/src/standalone/settings-page/script/bridge.ts
 new file mode 100644
-index 0000000..501a965
+index 0000000..541a7be
 --- /dev/null
 +++ b/src/standalone/settings-page/script/bridge.ts
-@@ -0,0 +1,417 @@
+@@ -0,0 +1,436 @@
 +/**
 + * 设置页「连接 DSH」卡片的前端脚本。
 + *
@@ -1223,6 +1223,12 @@ index 0000000..501a965
 +      } else if (where === 'local' && was !== 'local') {
 +        // 切回本机：清掉远程端口，让 autoFind() 重新查
 +        portEl.value = '';
++      }
++      // 「这台电脑」与「另一台电脑」互斥：切换后当前连接必须断开，
++      // 用户再点「连接」才会用新选的位置重新连（2026-11-12 主人定的行为）。
++      // 已连接的判据用按钮文案（render 在已连接时把它改成「重新连接」）。
++      if (fromUser === true && was !== where && connectBtn.textContent === '重新连接') {
++        doDisconnect({ silent: true });
 +      }
 +      // 本机/内网不用抄码：服务端会自己去桥要（见 server/bridge-handler.ts 的 fetchShortCodeLocally）
 +      syncCodeVisibility();
@@ -1441,14 +1447,27 @@ index 0000000..501a965
 +        .then(function () { connectBtn.disabled = false; });
 +    });
 +
++    /**
++     * 断开当前连接。
++     * @param {{silent?: boolean}} [opt] silent=true 是"切换 DSH 位置"触发的自动断开，
++     *   不把 userTouchedWhere 复位（那是用户刚做的选择，不能被断开动作抹掉）。
++     */
++    function doDisconnect(opt) {
++      var silent = !!(opt && opt.silent);
++      if (disconnectBtn) disconnectBtn.disabled = true;
++      return api('DELETE')
++        .then(function () {
++          if (!silent) userTouchedWhere = false;
++          say(silent ? '已断开（切换了 DSH 位置，点「连接」重新连）' : '已断开', 'ok');
++          setDot('bad');
++          render({ connected: false });
++        })
++        .catch(function (e) { say('断开失败：' + (e && e.message ? e.message : ''), 'err'); })
++        .then(function () { if (disconnectBtn) disconnectBtn.disabled = false; });
++    }
++
 +    if (disconnectBtn) {
-+      disconnectBtn.addEventListener('click', function () {
-+        disconnectBtn.disabled = true;
-+        api('DELETE')
-+          .then(function () { userTouchedWhere = false; say('已断开', 'ok'); setDot('bad'); render({ connected: false }); })
-+          .catch(function (e) { say('断开失败：' + (e && e.message ? e.message : ''), 'err'); })
-+          .then(function () { disconnectBtn.disabled = false; });
-+      });
++      disconnectBtn.addEventListener('click', function () { doDisconnect(); });
 +    }
 +  })();
 +`
