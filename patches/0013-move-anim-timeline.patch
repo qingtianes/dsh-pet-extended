@@ -22,34 +22,889 @@
 #   横移前设 facing（往哪走朝哪，否则"反着跑"）
 
 diff --git a/runtime/electron-helper/events.js b/runtime/electron-helper/events.js
-index 8a74dd7..29a5a85 100644
+index 8a74dd7..40e4dcf 100644
 --- a/runtime/electron-helper/events.js
 +++ b/runtime/electron-helper/events.js
-@@ -353,26 +353,41 @@ function applyWorkStatusLeaf(leaf) {
-  *  没给 facing 就保持宠物当前朝向；给了则跳过「文字类动画点播前强制朝左」的修正。 */
- function applyAnimLeaf(petId, leaf) {
-   const hit = S.readAnim(leaf);
-   if (!hit) return;
-   for (const s of sprites) {
-     if (s.pet.id !== petId) continue;
-+    s.lastCommandAt = Date.now(); // [PATCH] 外部命令：15 秒内不随机移动/转向
-     const explicitFacing = hit.facing !== undefined;
-     if (explicitFacing) s.facing = hit.facing; // 必须在换源前：switchTo 里按它贴 scaleX(-1)
-     if (hit.url !== undefined) s.playUrlOnce(hit.url, hit.playbackId);
-     else if (hit.name !== undefined)
+@@ -1,505 +1,520 @@
+-/**
+- * 桌面 Helper 的事件联动：余额、碎碎念、第三方点播与工作状态的展示与轮询。
+- *
+- * 展示与 tick 回调挂在 PetSprite.prototype 上，必须在 sprite.js 之后加载（顶层就改写原型）；startLoops 是全部轮询的
+- * 唯一入口，boot 成功后调用。不负责动画播放与气泡渲染本身（见 sprite.js）。依赖 constants.js / sprite.js。
+- *
+- * @module dsh-pet/runtime/electron-helper/events
+- */
+-'use strict';
+-
+-// 工作状态联动：容器每秒轮询 /state，counter 变化才递增 tick，各宠物按 workStatusEnabled 门控。
+-// 气泡驻留：thinking/working/result/waiting 常驻到状态切走，success/error 10s 自动收起，state=null 收起。
+-// 动画：进行中档位循环播，终态播一遍回 idle 链；回空闲时把正在循环的那段改成「播完即停」。
+-PetSprite.prototype.onWorkTick = function onWorkTick(snapshot, tick) {
+-  if (!this.pet.workStatusEnabled) return; // 未启用工作状态联动 -> 该宠物完全免疫（与浏览器一致）
+-  if (tick === 0 || tick === this.prevWorkTick) return;
+-  this.prevWorkTick = tick;
+-  // 占用锁：锁生效时不响应工作状态——它是自动来源（任务事件驱动），没有「用户手动要」这条路。
+-  // 判在 tick 消费之后：占用期间的变化当过去了，解冻时由 applyFreeze 重新对齐当前状态。
+-  // 宿主侧不挡这个全局段：sections.workStatus 是所有宠物共用一份，跳过写入会连带静音别的宠物。
+-  if (this.frozen) return;
+-  const state = snapshot && snapshot.state ? snapshot.state : null;
+-  this.workState = state; // 当前工作状态：互动/事件动画播完恢复档位循环用
+-  // 当前展示条目所属会话：点气泡跳过去要用它。外部槽（`api`）宿主已写成 null，这里只认非空串。
+-  this.workSessionId =
+-    snapshot && typeof snapshot.sessionId === 'string' && snapshot.sessionId ? snapshot.sessionId : null;
+-  const stateChanged = this.prevWorkState !== state;
+-  this.prevWorkState = state;
+-  if (!state) {
+-    // 回空闲：把正在循环播的进行中档位动画改成「播完即停」。进行中档位走 switchTo(name, false)
+-    // （loop=true），正常不触发 ended；这里不切动画，链就拿不到推进信号，
+-    // 宠物会卡在那段工作动画上。只改当前段：它结束后走 handleEnded → playIdle。
+-    // 睡觉时前台那段是睡姿循环：改掉它的 loop/onended 会既打断睡姿又把随机链拽回来，跳过。
+-    if (!this.sleeping && S.poolIncludes(this.animations.events?.workStatus ?? [], this.anim)) {
+-      const frontEl = this.front === 0 ? this.videoA : this.videoB;
+-      if (frontEl) {
+-        frontEl.loop = false;
+-        frontEl.onended = () => this.handleEnded();
+-      }
+-    }
+-    // 空闲：收起常驻气泡
+-    if (this.workTimer !== null) window.clearTimeout(this.workTimer);
+-    this.workTimer = null;
+-    this.workOn = false;
+-    this.workText = null;
+-    this.workSessionId = null;
+-    this.renderBubble();
+-    return;
+-  }
+-  const pool = this.animations.events?.workStatus;
+-  if (!pool || pool.length === 0) {
+-    console.error('[dsh-pet] 配置缺少 animations.events.workStatus，无法播放工作状态动画');
+-    return;
+-  }
+-  const idx = S.WORK_STATUS_INDEX[state];
+-  const slot = pool[idx];
+-  if (slot === undefined) {
+-    console.error('[dsh-pet] work-status 档位索引越界：state=' + state + ' idx=' + idx);
+-    return;
+-  }
+-  const name = S.pickSlot(slot, this.anim); // 数组槽位档内随机抽 1，避开当前正播动画（与浏览器一致）
+-  console.log(
+-    '[dsh-pet] ' +
+-      new Date().toTimeString().slice(0, 8) +
+-      ' workStatus pet=' +
+-      this.pet.id +
+-      ' state=' +
+-      state +
+-      ' -> [' +
+-      idx +
+-      '] ' +
+-      name,
+-  );
+-  this.stopMove();
+-  // 气泡文本：任务详情优先，否则从条目级 workStatusTexts[档位] 随机抽一句；整档缺失则只播动画。
+-  const textGroup = Array.isArray(this.pet.workStatusTexts) ? this.pet.workStatusTexts[idx] : undefined;
+-  const configuredText =
+-    Array.isArray(textGroup) && textGroup.length > 0
+-      ? textGroup[Math.floor(Math.random() * textGroup.length)]
+-      : undefined;
+-  this.workText = (snapshot && snapshot.task) || configuredText || null;
+-  const terminal = state === 'success' || state === 'error';
+-  // 气泡点亮/收起只在状态变化时动作：同状态后续 tick 不重新点亮已自动收起的终态气泡，否则会被反复弹回。
+-  if (stateChanged) {
+-    this.workOn = true;
+-    if (this.workTimer !== null) window.clearTimeout(this.workTimer);
+-    this.workTimer = terminal
+-      ? window.setTimeout(() => {
+-          this.workOn = false;
+-          this.renderBubble();
+-        }, BUBBLE_DURATION_MS)
+-      : null; // 非终态：常驻，不设自动收起
+-  }
+-  this.renderBubble();
+-  // 睡觉：气泡与 workState 已经更新，动画不换——自动来源不该打断睡姿（睡姿循环归睡觉状态机）。
+-  if (this.sleeping) return;
+-  // 循环语义：终态播一遍回 idle；非终态多候选档位播一遍 → ended 轮换到下一候选；
+-  // 非终态单候选档位无限循环。
+-  const rotating = !terminal && Array.isArray(slot) && slot.length > 1;
+-  if (terminal || rotating) this.playOnce(name);
+-  else this.switchTo(name, false); // 进行中循环播（单动画/单候选档位）
+-};
+-
+-// 点工作气泡：发「切到这条会话」的意图，再请主进程把 DSH 主窗口提到前台。
+-// 提窗口必须走主进程的 dsh://（与右键「打开软件」同一条路）：页面侧的 iframe 唤不动被挡住的窗口。
+-// 桌面宠物是独立渲染进程、拿不到页面的会话服务，跨进程这一跳只能经宿主中转（契约见 openapi 的 /focus-session）。
+-PetSprite.prototype.openWorkSession = function openWorkSession() {
+-  const sessionId = this.workSessionId;
+-  if (!sessionId) return;
+-  S.postAction(FOCUS_SESSION_URL, { sessionId }).then((ok) => {
+-    if (!ok) console.warn('[dsh-pet] 跳会话：宿主未接受 pet=' + this.pet.id);
+-  });
+-  if (window.petBridge && typeof window.petBridge.focusDshHost === 'function') {
+-    window.petBridge.focusDshHost();
+-  }
+-};
+-
+-// 余额事件：自动轮询按 balanceEnabled 门控，手动请求无条件。
+-// manual = 这次刷新是用户主动要的（右键「查看余额」/ `/balance` 命令）：不受开关限制，一律给答复。
+-PetSprite.prototype.onBalanceTick = function onBalanceTick(state, tick, manual) {
+-  if (!this.pet.balanceEnabled && !manual) return; // 自动轮询受开关门控；手动无条件通过（与浏览器一致）
+-  if (tick === 0 || tick === this.prevTick) return;
+-  this.prevTick = tick;
+-  // 占用锁：锁生效时不看自动余额（那是宠物自己的行为），手动请求照常（用户交互优先）。
+-  // 判在 tick 消费之后：占用期间这一拍就当过去了，解冻后不补播（事件是瞬时的）。
+-  if (this.frozen && !manual) return;
+-  this.showBalanceNow(state, manual);
+-};
+-
+-// 余额不可用（服务商未登记 / 缺凭证 / 抓取失败）：只弹文字说明气泡，不播档位动画。
+-// 显隐与定时和成功路径同一套；不 stopMove——本次没有动画要抢前台。
+-// 门控：自动轮询要求 balanceEnabled，手动请求无条件弹（包括「服务商不支持」这件事）。
+-// 睡觉一票否决：与档位动画同一口径，手动请求也不打断睡姿。
+-PetSprite.prototype.showBalanceNotice = function showBalanceNotice(state, manual) {
+-  if (!this.pet.balanceEnabled && !manual) return; // 自动轮询受开关门控；手动无条件通过
+-  if (this.frozen && !manual) return; // 占用锁：自动来源不看；手动照常（用户问了就得有答复）
+-  if (this.sleeping) return; // 睡着不弹：睡姿优先于余额说明
+-  if (!state || state.ok) return;
+-  this.bubbleOn = true;
+-  this.balanceWrap = true; // 文字说明可能多行：renderBubble 据此套用紧凑变体（字号缩到 0.75、宽度下限更窄）
+-  this.balanceView = S.balanceBubbleView(state);
+-  this.balanceState = state; // 留着：不可用状态不可展开，但要防止上一次的余额读数残留在字段里
+-  this.balanceViewIndex = 0; // 文字说明只有一页（页数由 balancePageCount 从 state 算）
+-  this.renderBubble();
+-  if (this.bubbleTimer !== null) window.clearTimeout(this.bubbleTimer);
+-  this.bubbleTimer = window.setTimeout(() => {
+-    this.bubbleOn = false;
+-    this.renderBubble();
+-  }, BUBBLE_DURATION_MS);
+-};
+-
+-// 碎碎念 / 命令气泡 / 对话回复 / 清空走同一条通道：都写进 S 的 pets.<id>.say，
+-// 由 /state 统一轮询分发到对应宠物（见 applySayLeaf）——本窗口只装一只宠物，按 id 命中即可。
+-
+-// 推进说话气泡的收起计划并重排计时器：语音合成期间挂起，播完再留一小段尾巴。
+-// 计划与常量在 shared/bubble-hold，与浏览器端共用同一份（两端行为不能各自漂移）。
+-PetSprite.prototype.applyWhisperHold = function applyWhisperHold(event) {
+-  const next = S.reduceBubbleHold(this.whisperHold, event);
+-  if (next === this.whisperHold) return; // 同引用 = 无事发生，不白重排计时器
+-  this.whisperHold = next;
+-  this.whisperOn = next.on;
+-  if (this.whisperTimer !== null) window.clearTimeout(this.whisperTimer);
+-  this.whisperTimer = null;
+-  if (next.delayMs !== null) {
+-    this.whisperTimer = window.setTimeout(() => {
+-      this.whisperTimer = null;
+-      this.applyWhisperHold({ kind: 'hide' });
+-    }, next.delayMs);
+-  }
+-  this.renderBubble();
+-};
+-
+-// 收起说话气泡（POST /bubble/clear 的落点）。只动气泡：正在播的动画、余额气泡、
+-// 工作状态气泡都不碰——气泡与动作是两把锁、分别释放。与浏览器端 clearWhisperBubble 同一语义。
+-PetSprite.prototype.clearWhisper = function clearWhisper() {
+-  this.whisperText = '';
+-  this.whisperView = null;
+-  this.whisperImage = '';
+-  this.whisperUrl = '';
+-  this.applyWhisperHold({ kind: 'clear' });
+-};
+-
+-// 碎碎念展示（本宠物）：随机抽 events.whisper 动画 + 弹文本气泡（与余额同一套定时语义）。
+-// image 是 host 随机抽定的配图名；url 是第三方自带的完整地址：两者二选一（host 判定层保证），
+-// 由字段名区分、不靠嗅探。anim === false 时整段跳过动画联动（不查池、不换源、不 stopMove），
+-// 于是缺 events.whisper 时只弹气泡也走得通。duration === 0 表示这一条不显示，且不动当前气泡
+-// （要收起请用 POST /bubble/clear，两件事不重叠）。
+-PetSprite.prototype.showWhisper = function showWhisper(text, image, url, duration, anim) {
+-  let name = null;
+-  if (anim !== false) {
+-    const pool = this.animations.events?.whisper;
+-    if (!pool || pool.length === 0) {
+-      console.error('[dsh-pet] 配置缺少 animations.events.whisper，无法播放碎碎念动画');
+-      return;
+-    }
+-    // 整池随机抽 1 槽（避开当前正播动画，避免连续重复）；槽位若为数组候选再档内随机（与浏览器一致）
+-    name = S.pickSlot(S.pick(pool, this.anim), this.anim);
+-  }
+-  console.log(
+-    '[dsh-pet] ' +
+-      new Date().toTimeString().slice(0, 8) +
+-      ' whisper pet=' +
+-      this.pet.id +
+-      (name === null ? ' （不联动动画）' : ' -> [' + name + ']') +
+-      ' 「' +
+-      text +
+-      '」' +
+-      (image ? ' [' + image + ']' : ''),
+-  );
+-  // 先起动画：它与气泡时长是两个独立参数（duration=0 时动画照播、只是不弹泡）
+-  // 睡觉：气泡照弹（拒绝台词就是这么来的），动画不换——自动来源不该打断睡姿（睡姿循环归睡觉状态机）。
+-  if (name !== null && !this.sleeping) {
+-    this.stopMove();
+-    this.playOnce(name);
+-  }
+-  if (duration === 0) return;
+-  this.whisperView = S.whisperBubbleView({ ok: true, text, ts: 0 });
+-  this.whisperText = text;
+-  this.whisperImage = typeof image === 'string' ? image : '';
+-  this.whisperUrl = typeof url === 'string' ? url : '';
+-  // 收起时机交给收起计划：这句要念时，随后的语音开始事件会把它挂起（见 applyWhisperHold）。
+-  this.applyWhisperHold({ durationMs: duration ?? BUBBLE_DURATION_MS, kind: 'show' });
+-};
+-
+-// 余额展示（气泡 + 档位动画）：周期轮询与菜单点播共用同一展示路径，视觉与行为严格一致。
+-// 弹气泡：手动请求无条件弹（哪怕关了 balanceEnabled、哪怕没有百分比语义）；自动轮询要求有内容可展示，
+-// custom 形态不看百分比。档位动画只属于启用余额的宠物，且必须有百分比依据，关掉开关的点菜单也不演。
+-PetSprite.prototype.showBalanceNow = function showBalanceNow(state, manual) {
+-  if (!state || !state.ok) return;
+-  const p = S.balancePercent(state);
+-  if (!manual && p === undefined && state.shape !== 'custom') return; // 自动轮询没有百分比语义：没有档位依据，不弹（手动仍要给答复）
+-  this.bubbleOn = true;
+-  this.balanceWrap = false; // 正常余额气泡用常规尺寸，别继承上一次文字说明的紧凑变体
+-  this.balanceView = S.balanceBubbleView(state);
+-  this.balanceState = state; // 展开态按页现算窗口明细与用量行（balanceView 只是收起态那两行）
+-  this.balanceViewIndex = 0; // 新一轮查询一律从第一页开始（与浏览器一致）
+-  this.renderBubble();
+-  // 气泡 10s 定时消失（与动画解耦：即使动画被点击/拖拽打断，气泡也按时收起；重复触发先清旧定时器）
+-  if (this.bubbleTimer !== null) window.clearTimeout(this.bubbleTimer);
+-  this.bubbleTimer = window.setTimeout(() => {
+-    this.bubbleOn = false;
+-    this.renderBubble();
+-  }, BUBBLE_DURATION_MS);
+-  // 档位动画：开关关闭的宠物不演；没有百分比语义（纯余额金额）也没有档位可映射
+-  // 睡觉：气泡已经亮起，动画不换——自动来源不该打断睡姿（睡姿循环归睡觉状态机）。
+-  if (this.sleeping) return;
+-  if (!this.pet.balanceEnabled) return;
+-  if (p === undefined) return;
+-  const pool = this.animations.events?.balance;
+-  if (!pool || pool.length === 0) {
+-    console.error('[dsh-pet] 配置缺少 animations.events.balance，无法播放余额事件动画');
+-    return;
+-  }
+-  const idx = S.balanceEventIndex(p);
+-  const slot = pool[idx];
+-  if (!slot) {
+-    console.error('[dsh-pet] balance 档位索引越界：p=' + p + ' idx=' + idx);
+-    return;
+-  }
+-  const name = S.pickSlot(slot, this.anim); // 数组槽位档内随机抽 1，且避开当前正播动画（避免连续重复，与浏览器一致）
+-  this.stopMove();
+-  this.playOnce(name);
+-};
+-
+-// 点余额气泡：切到下一页（末页回第一页），页数由 balancePageCount 决定。
+-// 淡出 → 换内容 → 淡入（250ms 后才重绘，否则内容会在半透明时被替换 = 硬切）；同时重置 10s 定时器，
+-// 否则第 8 秒才点开就只剩 2 秒。命中区由 renderBubble 末尾的 syncInputBusy() 重报。
+-PetSprite.prototype.toggleBalanceDetail = function toggleBalanceDetail() {
+-  if (!this.balanceClickable()) return;
+-  this.balanceViewIndex = (this.balanceViewIndex + 1) % this.balancePageCount();
+-  this.bubble.classList.add('is-fading');
+-  if (this.balanceFadeTimer !== null) window.clearTimeout(this.balanceFadeTimer);
+-  this.balanceFadeTimer = window.setTimeout(() => {
+-    this.balanceFadeTimer = null;
+-    this.bubble.classList.remove('is-fading');
+-    this.renderBubble(); // 重绘内容 + 重报控件矩形（展开态/换页宽度变了，矩形也得跟着变）
+-  }, BALANCE_FADE_MS);
+-  if (this.bubbleTimer !== null) window.clearTimeout(this.bubbleTimer);
+-  this.bubbleTimer = window.setTimeout(() => {
+-    this.bubbleOn = false;
+-    this.renderBubble();
+-  }, BUBBLE_DURATION_MS);
+-};
+-
+-// 轮询组装：容器统一拉取与触发，与浏览器端同一套路径。
+-
+-// 余额不可用 → 文字说明气泡（周期轮询与手动 /balance 共用这一条路径，判定在 shared）：
+-// explicit（手动触发）一律弹；自动轮询只在原因（含服务商）变化时弹一次，避免反复刷同一句话。
+-function applyBalanceNotice(state, explicit) {
+-  const notice = S.decideBalanceNotice(state, balanceNoticeKey, explicit);
+-  balanceNoticeKey = notice.key;
+-  if (notice.show) for (const s of sprites) s.showBalanceNotice(state, explicit);
+-  // 未登记服务商是配置事实（已由气泡说明），不再刷 console；其余原因照旧显式报错，绝不伪造余额
+-  if (state.reason !== 'unsupported') {
+-    console.error('[dsh-pet] 余额查询失败 reason=' + state.reason + (state.message ? ' ' + state.message : ''));
+-  }
+-}
+-
+-// 统一轮询（GET /state，长轮询）：与浏览器同一份数据来源与渲染入口。
+-// 每个叶子 = { counter, data }：首拉只记基线（不渲染），之后 counter 变了才渲染。
+-let stateBaseline = null;
+-/** 我手里这份 S 的版本号（undefined = 首拉，不带参数 → 立刻拿全量） */
+-let stateSince;
+-/** 宿主支持长轮询吗？响应带 counter = 支持；不带 = 老宿主（会立刻返回全量，必须退避） */
+-let stateLongPoll = true;
+-
+-/** 余额叶子 → 展示（成功播档位动画 + 气泡；不可用按 shared 判定弹文字说明） */
+-function applyBalanceLeaf(leaf) {
+-  const hit = S.readBalance(leaf);
+-  if (!hit) return;
+-  balance = hit.state;
+-  window.__dshPetDebug.lastBalanceOk = hit.state && hit.state.ok === true;
+-  if (hit.state.ok) {
+-    balanceTick++;
+-    // 睡着一律不播：档位动画与气泡都不更新，手动请求也不例外（睡姿优先）
+-    for (const s of sprites) if (!s.sleeping) s.onBalanceTick(hit.state, balanceTick, hit.manual);
+-  } else {
+-    // 不可用：manual（用户主动要的）一律弹，周期刷新只在原因变化时弹一次
+-    applyBalanceNotice(hit.state, hit.manual);
+-  }
+-}
+-
+-/** 说话叶子 → 对应宠物播说话动画 + 气泡。`kind: 'clear'` = 收起气泡，其余 = 弹一个气泡。 */
+-function applySayLeaf(petId, leaf) {
+-  const said = S.readSay(leaf);
+-  if (!said) return;
+-  for (const s of sprites) {
+-    if (s.pet.id !== petId) continue;
+-    if (said.kind === 'clear') {
+-      s.clearWhisper();
+-      continue;
+-    }
+-    s.showWhisper(said.text, said.image, said.url, said.duration, said.anim);
+-    // 两端各判各的：叶子点名 desktop 才念，没点名或点了网页端就只弹气泡。
+-    // 必须留在按 petId 过滤的循环里：每个窗口都收到全部叶子（全局计数器唤醒所有窗口），
+-    // 放到循环外会让没装这只宠物的窗口跟着一起念，N 只桌面宠物就是 N 份语音。
+-    S.playSayVoice(said);
+-  }
+-}
+-
+-/** 工作状态叶子 → 各宠物切档位动画 + 气泡（含回到空闲：state=null 用于收起常驻气泡） */
+-function applyWorkStatusLeaf(leaf) {
+-  const snap = S.toWorkStatus(leaf.data);
+-  if (!snap) return;
+-  workTick++;
+-  // 睡着不看不听：自动来源的工作状态整条跳过（动画与气泡都不更新），醒来后的下一次状态变化重新对齐
+-  for (const s of sprites) if (!s.sleeping) s.onWorkTick(snap, workTick);
+-}
+-
+-/** 点播动画叶子 → 对应宠物播该动画。
+- *  name 复用右键菜单同一个处理函数（镜像修正、移动类走真实位移），url 是第三方完整地址、
+- *  只换源播一次。facing 必须在换源之前赋给 sprite——switchTo 在 onReady 里按它贴 scaleX(-1)。
+- *  没给 facing 就保持宠物当前朝向；给了则跳过「文字类动画点播前强制朝左」的修正。 */
+-function applyAnimLeaf(petId, leaf) {
+-  const hit = S.readAnim(leaf);
+-  if (!hit) return;
+-  for (const s of sprites) {
+-    if (s.pet.id !== petId) continue;
+-    const explicitFacing = hit.facing !== undefined;
+-    if (explicitFacing) s.facing = hit.facing; // 必须在换源前：switchTo 里按它贴 scaleX(-1)
+-    if (hit.url !== undefined) s.playUrlOnce(hit.url, hit.playbackId);
+-    else if (hit.name !== undefined)
 -      s.onMenuAction({ label: hit.name, anim: hit.name, playbackId: hit.playbackId }, explicitFacing, true);
+-  }
+-}
+-
+-/** 位置指令叶子 → 对应宠物挪过去；复用 sprite.moveToCenter，只分发、不重写运动学。 */
+-function applyPositionLeaf(petId, leaf) {
+-  const hit = S.readPosition(leaf);
+-  if (!hit) return;
+-  for (const s of sprites) {
+-    if (s.pet.id === petId) s.moveToCenter(hit.x, hit.y, hit.mode, hit.duration);
+-  }
+-}
+-
+-/** 抛掷指令叶子 → 按角度/力度飞出去；初速换算在 shared，下游全是既有抛掷物理。 */
+-function applyThrowLeaf(petId, leaf) {
+-  const hit = S.readThrow(leaf);
+-  if (!hit) return;
+-  for (const s of sprites) {
+-    if (s.pet.id === petId) s.throwWith(hit.angle, hit.power);
+-  }
+-}
+-
+-/** 占用锁叶子 → 对应宠物冻结/解冻。它不是指令而是状态：sprite 自己按 expiresAt 定时解除，
+- *  因为宿主侧过期是懒判的、不会推「锁没了」。 */
+-function applyLockLeaf(petId, leaf) {
+-  const hit = S.readLock(leaf);
+-  if (!hit) return;
+-  for (const s of sprites) {
+-    if (s.pet.id === petId) s.setLock(hit);
+-  }
+-}
+-
+-/** 睡觉叶子 → 对应宠物进睡/醒来。它同样是状态而不是指令：三段名由宿主挑定，sprite 只照播并
+- *  自己推进「开始（一次）→ 循环（无限）→ 起来（一次）」——视频播完只有渲染端知道。 */
+-function applySleepLeaf(petId, leaf) {
+-  const data = leaf && leaf.data;
+-  if (!data || typeof data !== 'object') return;
+-  let state;
+-  if (data.sleeping === false) {
+-    state = { sleeping: false };
+-  } else if (data.sleeping === true) {
+-    // sleeping: true 却缺任何一段名 = 形状非法：宁可不睡（保持现状），也不播一段不存在的动画
+-    for (const key of ['start', 'loop', 'end']) {
+-      if (typeof data[key] !== 'string' || data[key] === '') return;
+-    }
+-    state = { sleeping: true, start: data.start, loop: data.loop, end: data.end };
+-  } else {
+-    return; // 不认识的取值（老宿主 / 脏数据）：跳过这一拍
+-  }
+-  for (const s of sprites) {
+-    if (s.pet.id === petId) s.setSleep(state);
+-  }
+-}
+-
+-/** 第三方菜单快照叶子 → 灌进各宠物（右键菜单据此拼「更多」）。它是当前状态、不是事件，
+- *  注册与覆盖时写一次，所有窗口共用同一份快照。 */
+-function applyMenuLeaf(leaf) {
+-  const items = S.readMenuItems(leaf ? leaf.data : null, 'desktop');
+-  for (const s of sprites) s.menuItems = items;
+-}
+-
+-/** 跑一拍 /state。返回 true = 按长轮询命中（宿主支持长轮询，可以立刻再请求）。 */
+-async function pollStateOnce() {
+-  try {
+-    const s = await S.fetchState(
+-      STATE_URL,
+-      stateLongPoll && stateSince !== undefined ? { since: stateSince, timeoutMs: STATE_WAIT_MS } : undefined,
+-    );
+-    if (!s) return false;
+-    // 响应带 counter = 宿主支持长轮询；不带 = 老宿主（不认识 since/timeout，会立刻返回全量），
+-    // 这时必须退回固定间隔轮询，否则这个循环就是忙等。
+-    stateLongPoll = typeof s.counter === 'number';
+-    if (stateLongPoll) stateSince = s.counter;
+-    if (stateBaseline === null) {
+-      stateBaseline = S.flattenCounters(s); // 首拉：只记基线，不渲染（避免启动/重载时重放旧气泡）
+-      // 第三方菜单项是状态而不是事件：首拉就要装上，否则 helper 重启后要等下次注册才出现
+-      applyMenuLeaf(s.sections ? s.sections.menu : null);
+-      // 睡觉同样是状态：helper 重启 / 重载配置后宿主仍记着它在睡，这里必须补一次；
+-      // 否则渲染端显示醒着，而宿主因「已在睡」不回写叶子，只能等宿主重启才恢复。
+-      for (const [petId, entry] of Object.entries((s && s.pets) || {})) {
+-        if (entry && entry.sleep && entry.sleep.data !== null) applySleepLeaf(petId, entry.sleep);
+-      }
+-      return true;
+-    }
+-    for (const change of S.takeChanged(s, stateBaseline)) {
+-      if (change.leaf.data === null) continue;
+-      if (change.path === 'sections.balance') applyBalanceLeaf(change.leaf);
+-      else if (change.path === 'sections.workStatus') applyWorkStatusLeaf(change.leaf);
+-      else if (change.path === 'sections.menu') applyMenuLeaf(change.leaf);
+-      else if (change.path.startsWith('pets.') && change.path.endsWith('.say')) {
+-        // 宠物 id 允许含点号：按前缀/后缀切片，绝不 split('.')
+-        applySayLeaf(change.path.slice('pets.'.length, -'.say'.length), change.leaf);
+-      } else if (change.path.startsWith('pets.') && change.path.endsWith('.anim')) {
+-        // 点播动画：同样按前缀/后缀切片（counter 每次写入都递增，连点两次也会分发两次）
+-        applyAnimLeaf(change.path.slice('pets.'.length, -'.anim'.length), change.leaf);
+-      } else if (change.path.startsWith('pets.') && change.path.endsWith('.position')) {
+-        // 位置指令：同样按前缀/后缀切片，绝不 split('.')
+-        applyPositionLeaf(change.path.slice('pets.'.length, -'.position'.length), change.leaf);
+-      } else if (change.path.startsWith('pets.') && change.path.endsWith('.throw')) {
+-        // 抛掷指令：同上
+-        applyThrowLeaf(change.path.slice('pets.'.length, -'.throw'.length), change.leaf);
+-      } else if (change.path.startsWith('pets.') && change.path.endsWith('.lock')) {
+-        // 占用锁：同上切片，绝不 split('.')。它是状态而不是指令（见 applyLockLeaf）
+-        applyLockLeaf(change.path.slice('pets.'.length, -'.lock'.length), change.leaf);
+-      } else if (change.path.startsWith('pets.') && change.path.endsWith('.sleep')) {
+-        // 睡觉：同上切片。它是状态而不是指令（见 applySleepLeaf）
+-        applySleepLeaf(change.path.slice('pets.'.length, -'.sleep'.length), change.leaf);
+-      }
+-    }
+-    return true;
+-  } catch {
+-    /* 轻量轮询失败静默：下一拍再试 */
+-    return false;
+-  }
+-}
+-
+-function startLoops() {
+-  if (loopsStarted) return;
+-  loopsStarted = true;
+-
+-  // 语音状态一变就重绘气泡：转圈 → 喇叭（或退回无角标）要立刻反映出来，
+-  // 不能等到下一条消息把气泡重画。桌面端没有 react，只能靠订阅手动重绘。
+-  S.subscribeVoiceState(() => {
+-    for (const s of sprites) s.renderBubble();
+-  });
+-
+-  // 语音每句的开始/结束推进气泡的收起计划：合成慢时气泡挂住，播完再收。
+-  // 按文本认句：本窗口只装一只宠物，但同一份状态是模块单例，认句才不会算到别人头上。
+-  S.subscribeVoiceUtterance((event) => {
+-    // 状态机只认 hold/release，语音给的是 start/end：翻译与网页端共用同一份，别再各写一遍。
+-    const hold = S.utteranceToHold(event);
+-    for (const s of sprites) if (s.whisperText === event.text) s.applyWhisperHold(hold);
+-  });
+-
+-  // 统一轮询是自调度的长轮询（请求 → 处理 → 立刻再请求）：宿主在版本没变时挂起，空闲时
+-  // 1 请求/秒，叶子一变立刻收到。本窗口只装一只宠物，所以每个窗口各跑一份；全局计数器意味着
+-  // 任意写入会唤醒所有窗口（有意为之）。
+-  const stateLoop = async () => {
+-    const hit = await pollStateOnce();
+-    setTimeout(() => void stateLoop(), hit && stateLongPoll ? 0 : 1000);
+-  };
+-  void stateLoop();
+-}
++/**
++ * 桌面 Helper 的事件联动：余额、碎碎念、第三方点播与工作状态的展示与轮询。
++ *
++ * 展示与 tick 回调挂在 PetSprite.prototype 上，必须在 sprite.js 之后加载（顶层就改写原型）；startLoops 是全部轮询的
++ * 唯一入口，boot 成功后调用。不负责动画播放与气泡渲染本身（见 sprite.js）。依赖 constants.js / sprite.js。
++ *
++ * @module dsh-pet/runtime/electron-helper/events
++ */
++'use strict';
++
++// 工作状态联动：容器每秒轮询 /state，counter 变化才递增 tick，各宠物按 workStatusEnabled 门控。
++// 气泡驻留：thinking/working/result/waiting 常驻到状态切走，success/error 10s 自动收起，state=null 收起。
++// 动画：进行中档位循环播，终态播一遍回 idle 链；回空闲时把正在循环的那段改成「播完即停」。
++PetSprite.prototype.onWorkTick = function onWorkTick(snapshot, tick) {
++  if (!this.pet.workStatusEnabled) return; // 未启用工作状态联动 -> 该宠物完全免疫（与浏览器一致）
++  if (tick === 0 || tick === this.prevWorkTick) return;
++  this.prevWorkTick = tick;
++  // 占用锁：锁生效时不响应工作状态——它是自动来源（任务事件驱动），没有「用户手动要」这条路。
++  // 判在 tick 消费之后：占用期间的变化当过去了，解冻时由 applyFreeze 重新对齐当前状态。
++  // 宿主侧不挡这个全局段：sections.workStatus 是所有宠物共用一份，跳过写入会连带静音别的宠物。
++  if (this.frozen) return;
++  const state = snapshot && snapshot.state ? snapshot.state : null;
++  this.workState = state; // 当前工作状态：互动/事件动画播完恢复档位循环用
++  // 当前展示条目所属会话：点气泡跳过去要用它。外部槽（`api`）宿主已写成 null，这里只认非空串。
++  this.workSessionId =
++    snapshot && typeof snapshot.sessionId === 'string' && snapshot.sessionId ? snapshot.sessionId : null;
++  const stateChanged = this.prevWorkState !== state;
++  this.prevWorkState = state;
++  if (!state) {
++    // 回空闲：把正在循环播的进行中档位动画改成「播完即停」。进行中档位走 switchTo(name, false)
++    // （loop=true），正常不触发 ended；这里不切动画，链就拿不到推进信号，
++    // 宠物会卡在那段工作动画上。只改当前段：它结束后走 handleEnded → playIdle。
++    // 睡觉时前台那段是睡姿循环：改掉它的 loop/onended 会既打断睡姿又把随机链拽回来，跳过。
++    if (!this.sleeping && S.poolIncludes(this.animations.events?.workStatus ?? [], this.anim)) {
++      const frontEl = this.front === 0 ? this.videoA : this.videoB;
++      if (frontEl) {
++        frontEl.loop = false;
++        frontEl.onended = () => this.handleEnded();
++      }
++    }
++    // 空闲：收起常驻气泡
++    if (this.workTimer !== null) window.clearTimeout(this.workTimer);
++    this.workTimer = null;
++    this.workOn = false;
++    this.workText = null;
++    this.workSessionId = null;
++    this.renderBubble();
++    return;
++  }
++  const pool = this.animations.events?.workStatus;
++  if (!pool || pool.length === 0) {
++    console.error('[dsh-pet] 配置缺少 animations.events.workStatus，无法播放工作状态动画');
++    return;
++  }
++  const idx = S.WORK_STATUS_INDEX[state];
++  const slot = pool[idx];
++  if (slot === undefined) {
++    console.error('[dsh-pet] work-status 档位索引越界：state=' + state + ' idx=' + idx);
++    return;
++  }
++  const name = S.pickSlot(slot, this.anim); // 数组槽位档内随机抽 1，避开当前正播动画（与浏览器一致）
++  console.log(
++    '[dsh-pet] ' +
++      new Date().toTimeString().slice(0, 8) +
++      ' workStatus pet=' +
++      this.pet.id +
++      ' state=' +
++      state +
++      ' -> [' +
++      idx +
++      '] ' +
++      name,
++  );
++  this.stopMove();
++  // 气泡文本：任务详情优先，否则从条目级 workStatusTexts[档位] 随机抽一句；整档缺失则只播动画。
++  const textGroup = Array.isArray(this.pet.workStatusTexts) ? this.pet.workStatusTexts[idx] : undefined;
++  const configuredText =
++    Array.isArray(textGroup) && textGroup.length > 0
++      ? textGroup[Math.floor(Math.random() * textGroup.length)]
++      : undefined;
++  this.workText = (snapshot && snapshot.task) || configuredText || null;
++  const terminal = state === 'success' || state === 'error';
++  // 气泡点亮/收起只在状态变化时动作：同状态后续 tick 不重新点亮已自动收起的终态气泡，否则会被反复弹回。
++  if (stateChanged) {
++    this.workOn = true;
++    if (this.workTimer !== null) window.clearTimeout(this.workTimer);
++    this.workTimer = terminal
++      ? window.setTimeout(() => {
++          this.workOn = false;
++          this.renderBubble();
++        }, BUBBLE_DURATION_MS)
++      : null; // 非终态：常驻，不设自动收起
++  }
++  this.renderBubble();
++  // 睡觉：气泡与 workState 已经更新，动画不换——自动来源不该打断睡姿（睡姿循环归睡觉状态机）。
++  if (this.sleeping) return;
++  // 循环语义：终态播一遍回 idle；非终态多候选档位播一遍 → ended 轮换到下一候选；
++  // 非终态单候选档位无限循环。
++  const rotating = !terminal && Array.isArray(slot) && slot.length > 1;
++  if (terminal || rotating) this.playOnce(name);
++  else this.switchTo(name, false); // 进行中循环播（单动画/单候选档位）
++};
++
++// 点工作气泡：发「切到这条会话」的意图，再请主进程把 DSH 主窗口提到前台。
++// 提窗口必须走主进程的 dsh://（与右键「打开软件」同一条路）：页面侧的 iframe 唤不动被挡住的窗口。
++// 桌面宠物是独立渲染进程、拿不到页面的会话服务，跨进程这一跳只能经宿主中转（契约见 openapi 的 /focus-session）。
++PetSprite.prototype.openWorkSession = function openWorkSession() {
++  const sessionId = this.workSessionId;
++  if (!sessionId) return;
++  S.postAction(FOCUS_SESSION_URL, { sessionId }).then((ok) => {
++    if (!ok) console.warn('[dsh-pet] 跳会话：宿主未接受 pet=' + this.pet.id);
++  });
++  if (window.petBridge && typeof window.petBridge.focusDshHost === 'function') {
++    window.petBridge.focusDshHost();
++  }
++};
++
++// 余额事件：自动轮询按 balanceEnabled 门控，手动请求无条件。
++// manual = 这次刷新是用户主动要的（右键「查看余额」/ `/balance` 命令）：不受开关限制，一律给答复。
++PetSprite.prototype.onBalanceTick = function onBalanceTick(state, tick, manual) {
++  if (!this.pet.balanceEnabled && !manual) return; // 自动轮询受开关门控；手动无条件通过（与浏览器一致）
++  if (tick === 0 || tick === this.prevTick) return;
++  this.prevTick = tick;
++  // 占用锁：锁生效时不看自动余额（那是宠物自己的行为），手动请求照常（用户交互优先）。
++  // 判在 tick 消费之后：占用期间这一拍就当过去了，解冻后不补播（事件是瞬时的）。
++  if (this.frozen && !manual) return;
++  this.showBalanceNow(state, manual);
++};
++
++// 余额不可用（服务商未登记 / 缺凭证 / 抓取失败）：只弹文字说明气泡，不播档位动画。
++// 显隐与定时和成功路径同一套；不 stopMove——本次没有动画要抢前台。
++// 门控：自动轮询要求 balanceEnabled，手动请求无条件弹（包括「服务商不支持」这件事）。
++// 睡觉一票否决：与档位动画同一口径，手动请求也不打断睡姿。
++PetSprite.prototype.showBalanceNotice = function showBalanceNotice(state, manual) {
++  if (!this.pet.balanceEnabled && !manual) return; // 自动轮询受开关门控；手动无条件通过
++  if (this.frozen && !manual) return; // 占用锁：自动来源不看；手动照常（用户问了就得有答复）
++  if (this.sleeping) return; // 睡着不弹：睡姿优先于余额说明
++  if (!state || state.ok) return;
++  this.bubbleOn = true;
++  this.balanceWrap = true; // 文字说明可能多行：renderBubble 据此套用紧凑变体（字号缩到 0.75、宽度下限更窄）
++  this.balanceView = S.balanceBubbleView(state);
++  this.balanceState = state; // 留着：不可用状态不可展开，但要防止上一次的余额读数残留在字段里
++  this.balanceViewIndex = 0; // 文字说明只有一页（页数由 balancePageCount 从 state 算）
++  this.renderBubble();
++  if (this.bubbleTimer !== null) window.clearTimeout(this.bubbleTimer);
++  this.bubbleTimer = window.setTimeout(() => {
++    this.bubbleOn = false;
++    this.renderBubble();
++  }, BUBBLE_DURATION_MS);
++};
++
++// 碎碎念 / 命令气泡 / 对话回复 / 清空走同一条通道：都写进 S 的 pets.<id>.say，
++// 由 /state 统一轮询分发到对应宠物（见 applySayLeaf）——本窗口只装一只宠物，按 id 命中即可。
++
++// 推进说话气泡的收起计划并重排计时器：语音合成期间挂起，播完再留一小段尾巴。
++// 计划与常量在 shared/bubble-hold，与浏览器端共用同一份（两端行为不能各自漂移）。
++PetSprite.prototype.applyWhisperHold = function applyWhisperHold(event) {
++  const next = S.reduceBubbleHold(this.whisperHold, event);
++  if (next === this.whisperHold) return; // 同引用 = 无事发生，不白重排计时器
++  this.whisperHold = next;
++  this.whisperOn = next.on;
++  if (this.whisperTimer !== null) window.clearTimeout(this.whisperTimer);
++  this.whisperTimer = null;
++  if (next.delayMs !== null) {
++    this.whisperTimer = window.setTimeout(() => {
++      this.whisperTimer = null;
++      this.applyWhisperHold({ kind: 'hide' });
++    }, next.delayMs);
++  }
++  this.renderBubble();
++};
++
++// 收起说话气泡（POST /bubble/clear 的落点）。只动气泡：正在播的动画、余额气泡、
++// 工作状态气泡都不碰——气泡与动作是两把锁、分别释放。与浏览器端 clearWhisperBubble 同一语义。
++PetSprite.prototype.clearWhisper = function clearWhisper() {
++  this.whisperText = '';
++  this.whisperView = null;
++  this.whisperImage = '';
++  this.whisperUrl = '';
++  this.applyWhisperHold({ kind: 'clear' });
++};
++
++// 碎碎念展示（本宠物）：随机抽 events.whisper 动画 + 弹文本气泡（与余额同一套定时语义）。
++// image 是 host 随机抽定的配图名；url 是第三方自带的完整地址：两者二选一（host 判定层保证），
++// 由字段名区分、不靠嗅探。anim === false 时整段跳过动画联动（不查池、不换源、不 stopMove），
++// 于是缺 events.whisper 时只弹气泡也走得通。duration === 0 表示这一条不显示，且不动当前气泡
++// （要收起请用 POST /bubble/clear，两件事不重叠）。
++PetSprite.prototype.showWhisper = function showWhisper(text, image, url, duration, anim) {
++  let name = null;
++  if (anim !== false) {
++    const pool = this.animations.events?.whisper;
++    if (!pool || pool.length === 0) {
++      console.error('[dsh-pet] 配置缺少 animations.events.whisper，无法播放碎碎念动画');
++      return;
++    }
++    // 整池随机抽 1 槽（避开当前正播动画，避免连续重复）；槽位若为数组候选再档内随机（与浏览器一致）
++    name = S.pickSlot(S.pick(pool, this.anim), this.anim);
++  }
++  console.log(
++    '[dsh-pet] ' +
++      new Date().toTimeString().slice(0, 8) +
++      ' whisper pet=' +
++      this.pet.id +
++      (name === null ? ' （不联动动画）' : ' -> [' + name + ']') +
++      ' 「' +
++      text +
++      '」' +
++      (image ? ' [' + image + ']' : ''),
++  );
++  // 先起动画：它与气泡时长是两个独立参数（duration=0 时动画照播、只是不弹泡）
++  // 睡觉：气泡照弹（拒绝台词就是这么来的），动画不换——自动来源不该打断睡姿（睡姿循环归睡觉状态机）。
++  if (name !== null && !this.sleeping) {
++    this.stopMove();
++    this.playOnce(name);
++  }
++  if (duration === 0) return;
++  this.whisperView = S.whisperBubbleView({ ok: true, text, ts: 0 });
++  this.whisperText = text;
++  this.whisperImage = typeof image === 'string' ? image : '';
++  this.whisperUrl = typeof url === 'string' ? url : '';
++  // 收起时机交给收起计划：这句要念时，随后的语音开始事件会把它挂起（见 applyWhisperHold）。
++  this.applyWhisperHold({ durationMs: duration ?? BUBBLE_DURATION_MS, kind: 'show' });
++};
++
++// 余额展示（气泡 + 档位动画）：周期轮询与菜单点播共用同一展示路径，视觉与行为严格一致。
++// 弹气泡：手动请求无条件弹（哪怕关了 balanceEnabled、哪怕没有百分比语义）；自动轮询要求有内容可展示，
++// custom 形态不看百分比。档位动画只属于启用余额的宠物，且必须有百分比依据，关掉开关的点菜单也不演。
++PetSprite.prototype.showBalanceNow = function showBalanceNow(state, manual) {
++  if (!state || !state.ok) return;
++  const p = S.balancePercent(state);
++  if (!manual && p === undefined && state.shape !== 'custom') return; // 自动轮询没有百分比语义：没有档位依据，不弹（手动仍要给答复）
++  this.bubbleOn = true;
++  this.balanceWrap = false; // 正常余额气泡用常规尺寸，别继承上一次文字说明的紧凑变体
++  this.balanceView = S.balanceBubbleView(state);
++  this.balanceState = state; // 展开态按页现算窗口明细与用量行（balanceView 只是收起态那两行）
++  this.balanceViewIndex = 0; // 新一轮查询一律从第一页开始（与浏览器一致）
++  this.renderBubble();
++  // 气泡 10s 定时消失（与动画解耦：即使动画被点击/拖拽打断，气泡也按时收起；重复触发先清旧定时器）
++  if (this.bubbleTimer !== null) window.clearTimeout(this.bubbleTimer);
++  this.bubbleTimer = window.setTimeout(() => {
++    this.bubbleOn = false;
++    this.renderBubble();
++  }, BUBBLE_DURATION_MS);
++  // 档位动画：开关关闭的宠物不演；没有百分比语义（纯余额金额）也没有档位可映射
++  // 睡觉：气泡已经亮起，动画不换——自动来源不该打断睡姿（睡姿循环归睡觉状态机）。
++  if (this.sleeping) return;
++  if (!this.pet.balanceEnabled) return;
++  if (p === undefined) return;
++  const pool = this.animations.events?.balance;
++  if (!pool || pool.length === 0) {
++    console.error('[dsh-pet] 配置缺少 animations.events.balance，无法播放余额事件动画');
++    return;
++  }
++  const idx = S.balanceEventIndex(p);
++  const slot = pool[idx];
++  if (!slot) {
++    console.error('[dsh-pet] balance 档位索引越界：p=' + p + ' idx=' + idx);
++    return;
++  }
++  const name = S.pickSlot(slot, this.anim); // 数组槽位档内随机抽 1，且避开当前正播动画（避免连续重复，与浏览器一致）
++  this.stopMove();
++  this.playOnce(name);
++};
++
++// 点余额气泡：切到下一页（末页回第一页），页数由 balancePageCount 决定。
++// 淡出 → 换内容 → 淡入（250ms 后才重绘，否则内容会在半透明时被替换 = 硬切）；同时重置 10s 定时器，
++// 否则第 8 秒才点开就只剩 2 秒。命中区由 renderBubble 末尾的 syncInputBusy() 重报。
++PetSprite.prototype.toggleBalanceDetail = function toggleBalanceDetail() {
++  if (!this.balanceClickable()) return;
++  this.balanceViewIndex = (this.balanceViewIndex + 1) % this.balancePageCount();
++  this.bubble.classList.add('is-fading');
++  if (this.balanceFadeTimer !== null) window.clearTimeout(this.balanceFadeTimer);
++  this.balanceFadeTimer = window.setTimeout(() => {
++    this.balanceFadeTimer = null;
++    this.bubble.classList.remove('is-fading');
++    this.renderBubble(); // 重绘内容 + 重报控件矩形（展开态/换页宽度变了，矩形也得跟着变）
++  }, BALANCE_FADE_MS);
++  if (this.bubbleTimer !== null) window.clearTimeout(this.bubbleTimer);
++  this.bubbleTimer = window.setTimeout(() => {
++    this.bubbleOn = false;
++    this.renderBubble();
++  }, BUBBLE_DURATION_MS);
++};
++
++// 轮询组装：容器统一拉取与触发，与浏览器端同一套路径。
++
++// 余额不可用 → 文字说明气泡（周期轮询与手动 /balance 共用这一条路径，判定在 shared）：
++// explicit（手动触发）一律弹；自动轮询只在原因（含服务商）变化时弹一次，避免反复刷同一句话。
++function applyBalanceNotice(state, explicit) {
++  const notice = S.decideBalanceNotice(state, balanceNoticeKey, explicit);
++  balanceNoticeKey = notice.key;
++  if (notice.show) for (const s of sprites) s.showBalanceNotice(state, explicit);
++  // 未登记服务商是配置事实（已由气泡说明），不再刷 console；其余原因照旧显式报错，绝不伪造余额
++  if (state.reason !== 'unsupported') {
++    console.error('[dsh-pet] 余额查询失败 reason=' + state.reason + (state.message ? ' ' + state.message : ''));
++  }
++}
++
++// 统一轮询（GET /state，长轮询）：与浏览器同一份数据来源与渲染入口。
++// 每个叶子 = { counter, data }：首拉只记基线（不渲染），之后 counter 变了才渲染。
++let stateBaseline = null;
++/** 我手里这份 S 的版本号（undefined = 首拉，不带参数 → 立刻拿全量） */
++let stateSince;
++/** 宿主支持长轮询吗？响应带 counter = 支持；不带 = 老宿主（会立刻返回全量，必须退避） */
++let stateLongPoll = true;
++
++/** 余额叶子 → 展示（成功播档位动画 + 气泡；不可用按 shared 判定弹文字说明） */
++function applyBalanceLeaf(leaf) {
++  const hit = S.readBalance(leaf);
++  if (!hit) return;
++  balance = hit.state;
++  window.__dshPetDebug.lastBalanceOk = hit.state && hit.state.ok === true;
++  if (hit.state.ok) {
++    balanceTick++;
++    // 睡着一律不播：档位动画与气泡都不更新，手动请求也不例外（睡姿优先）
++    for (const s of sprites) if (!s.sleeping) s.onBalanceTick(hit.state, balanceTick, hit.manual);
++  } else {
++    // 不可用：manual（用户主动要的）一律弹，周期刷新只在原因变化时弹一次
++    applyBalanceNotice(hit.state, hit.manual);
++  }
++}
++
++/** 说话叶子 → 对应宠物播说话动画 + 气泡。`kind: 'clear'` = 收起气泡，其余 = 弹一个气泡。 */
++function applySayLeaf(petId, leaf) {
++  const said = S.readSay(leaf);
++  if (!said) return;
++  for (const s of sprites) {
++    if (s.pet.id !== petId) continue;
++    if (said.kind === 'clear') {
++      s.clearWhisper();
++      continue;
++    }
++    s.showWhisper(said.text, said.image, said.url, said.duration, said.anim);
++    // 两端各判各的：叶子点名 desktop 才念，没点名或点了网页端就只弹气泡。
++    // 必须留在按 petId 过滤的循环里：每个窗口都收到全部叶子（全局计数器唤醒所有窗口），
++    // 放到循环外会让没装这只宠物的窗口跟着一起念，N 只桌面宠物就是 N 份语音。
++    S.playSayVoice(said);
++  }
++}
++
++/** 工作状态叶子 → 各宠物切档位动画 + 气泡（含回到空闲：state=null 用于收起常驻气泡） */
++function applyWorkStatusLeaf(leaf) {
++  const snap = S.toWorkStatus(leaf.data);
++  if (!snap) return;
++  workTick++;
++  // 睡着不看不听：自动来源的工作状态整条跳过（动画与气泡都不更新），醒来后的下一次状态变化重新对齐
++  for (const s of sprites) if (!s.sleeping) s.onWorkTick(snap, workTick);
++}
++
++/** 点播动画叶子 → 对应宠物播该动画。
++ *  name 复用右键菜单同一个处理函数（镜像修正、移动类走真实位移），url 是第三方完整地址、
++ *  只换源播一次。facing 必须在换源之前赋给 sprite——switchTo 在 onReady 里按它贴 scaleX(-1)。
++ *  没给 facing 就保持宠物当前朝向；给了则跳过「文字类动画点播前强制朝左」的修正。 */
++function applyAnimLeaf(petId, leaf) {
++  const hit = S.readAnim(leaf);
++  if (!hit) return;
++  for (const s of sprites) {
++    if (s.pet.id !== petId) continue;
++    s.lastCommandAt = Date.now(); // [PATCH] 外部命令：15 秒内不随机移动/转向
++    const explicitFacing = hit.facing !== undefined;
++    if (explicitFacing) s.facing = hit.facing; // 必须在换源前：switchTo 里按它贴 scaleX(-1)
++    if (hit.url !== undefined) s.playUrlOnce(hit.url, hit.playbackId);
++    else if (hit.name !== undefined)
 +      // [PATCH] noMove：只播动画、不改窗口位置（朝屏幕踏步 / 要抱抱）。
 +      // 之前这里重建对象时把 noMove 丢了，sprite 的 noMove 早退永远进不去 → tryMove 随机挪位。
 +      s.onMenuAction({ label: hit.name, anim: hit.name, playbackId: hit.playbackId, noMove: hit.noMove === true }, explicitFacing, true);
-   }
- }
- 
- /** 位置指令叶子 → 对应宠物挪过去；复用 sprite.moveToCenter，只分发、不重写运动学。 */
- function applyPositionLeaf(petId, leaf) {
-   const hit = S.readPosition(leaf);
-   if (!hit) return;
-   for (const s of sprites) {
--    if (s.pet.id === petId) s.moveToCenter(hit.x, hit.y, hit.mode, hit.duration);
++  }
++}
++
++/** 位置指令叶子 → 对应宠物挪过去；复用 sprite.moveToCenter，只分发、不重写运动学。 */
++function applyPositionLeaf(petId, leaf) {
++  const hit = S.readPosition(leaf);
++  if (!hit) return;
++  for (const s of sprites) {
 +    // [PATCH 0013] hit.anim = 要边播边走的动画名：
 +    //   给了 → moveByAnimation（换源播动画 + 按动画时间轴推进位移，旧加强版同款）
 +    //   没给 → moveToCenter（纯坐标插值，instant/spring/line）
@@ -63,17 +918,342 @@ index 8a74dd7..29a5a85 100644
 +    } else {
 +      s.moveToCenter(hit.x, hit.y, hit.mode, hit.duration);
 +    }
-   }
- }
- 
- /** 抛掷指令叶子 → 按角度/力度飞出去；初速换算在 shared，下游全是既有抛掷物理。 */
- function applyThrowLeaf(petId, leaf) {
-   const hit = S.readThrow(leaf);
++  }
++}
++
++/** 抛掷指令叶子 → 按角度/力度飞出去；初速换算在 shared，下游全是既有抛掷物理。 */
++function applyThrowLeaf(petId, leaf) {
++  const hit = S.readThrow(leaf);
++  if (!hit) return;
++  for (const s of sprites) {
++    if (s.pet.id === petId) s.throwWith(hit.angle, hit.power);
++  }
++}
++
++/** 占用锁叶子 → 对应宠物冻结/解冻。它不是指令而是状态：sprite 自己按 expiresAt 定时解除，
++ *  因为宿主侧过期是懒判的、不会推「锁没了」。 */
++function applyLockLeaf(petId, leaf) {
++  const hit = S.readLock(leaf);
++  if (!hit) return;
++  for (const s of sprites) {
++    if (s.pet.id === petId) s.setLock(hit);
++  }
++}
++
++/** 睡觉叶子 → 对应宠物进睡/醒来。它同样是状态而不是指令：三段名由宿主挑定，sprite 只照播并
++ *  自己推进「开始（一次）→ 循环（无限）→ 起来（一次）」——视频播完只有渲染端知道。 */
++function applySleepLeaf(petId, leaf) {
++  const data = leaf && leaf.data;
++  if (!data || typeof data !== 'object') return;
++  let state;
++  if (data.sleeping === false) {
++    state = { sleeping: false };
++  } else if (data.sleeping === true) {
++    // sleeping: true 却缺任何一段名 = 形状非法：宁可不睡（保持现状），也不播一段不存在的动画
++    for (const key of ['start', 'loop', 'end']) {
++      if (typeof data[key] !== 'string' || data[key] === '') return;
++    }
++    state = { sleeping: true, start: data.start, loop: data.loop, end: data.end };
++  } else {
++    return; // 不认识的取值（老宿主 / 脏数据）：跳过这一拍
++  }
++  for (const s of sprites) {
++    if (s.pet.id === petId) s.setSleep(state);
++  }
++}
++
++/** 第三方菜单快照叶子 → 灌进各宠物（右键菜单据此拼「更多」）。它是当前状态、不是事件，
++ *  注册与覆盖时写一次，所有窗口共用同一份快照。 */
++function applyMenuLeaf(leaf) {
++  const items = S.readMenuItems(leaf ? leaf.data : null, 'desktop');
++  for (const s of sprites) s.menuItems = items;
++}
++
++/** 跑一拍 /state。返回 true = 按长轮询命中（宿主支持长轮询，可以立刻再请求）。 */
++async function pollStateOnce() {
++  try {
++    const s = await S.fetchState(
++      STATE_URL,
++      stateLongPoll && stateSince !== undefined ? { since: stateSince, timeoutMs: STATE_WAIT_MS } : undefined,
++    );
++    if (!s) return false;
++    // 响应带 counter = 宿主支持长轮询；不带 = 老宿主（不认识 since/timeout，会立刻返回全量），
++    // 这时必须退回固定间隔轮询，否则这个循环就是忙等。
++    stateLongPoll = typeof s.counter === 'number';
++    if (stateLongPoll) stateSince = s.counter;
++    if (stateBaseline === null) {
++      stateBaseline = S.flattenCounters(s); // 首拉：只记基线，不渲染（避免启动/重载时重放旧气泡）
++      // 第三方菜单项是状态而不是事件：首拉就要装上，否则 helper 重启后要等下次注册才出现
++      applyMenuLeaf(s.sections ? s.sections.menu : null);
++      // 睡觉同样是状态：helper 重启 / 重载配置后宿主仍记着它在睡，这里必须补一次；
++      // 否则渲染端显示醒着，而宿主因「已在睡」不回写叶子，只能等宿主重启才恢复。
++      for (const [petId, entry] of Object.entries((s && s.pets) || {})) {
++        if (entry && entry.sleep && entry.sleep.data !== null) applySleepLeaf(petId, entry.sleep);
++      }
++      return true;
++    }
++    for (const change of S.takeChanged(s, stateBaseline)) {
++      if (change.leaf.data === null) continue;
++      if (change.path === 'sections.balance') applyBalanceLeaf(change.leaf);
++      else if (change.path === 'sections.workStatus') applyWorkStatusLeaf(change.leaf);
++      else if (change.path === 'sections.menu') applyMenuLeaf(change.leaf);
++      else if (change.path.startsWith('pets.') && change.path.endsWith('.say')) {
++        // 宠物 id 允许含点号：按前缀/后缀切片，绝不 split('.')
++        applySayLeaf(change.path.slice('pets.'.length, -'.say'.length), change.leaf);
++      } else if (change.path.startsWith('pets.') && change.path.endsWith('.anim')) {
++        // 点播动画：同样按前缀/后缀切片（counter 每次写入都递增，连点两次也会分发两次）
++        applyAnimLeaf(change.path.slice('pets.'.length, -'.anim'.length), change.leaf);
++      } else if (change.path.startsWith('pets.') && change.path.endsWith('.position')) {
++        // 位置指令：同样按前缀/后缀切片，绝不 split('.')
++        applyPositionLeaf(change.path.slice('pets.'.length, -'.position'.length), change.leaf);
++      } else if (change.path.startsWith('pets.') && change.path.endsWith('.throw')) {
++        // 抛掷指令：同上
++        applyThrowLeaf(change.path.slice('pets.'.length, -'.throw'.length), change.leaf);
++      } else if (change.path.startsWith('pets.') && change.path.endsWith('.lock')) {
++        // 占用锁：同上切片，绝不 split('.')。它是状态而不是指令（见 applyLockLeaf）
++        applyLockLeaf(change.path.slice('pets.'.length, -'.lock'.length), change.leaf);
++      } else if (change.path.startsWith('pets.') && change.path.endsWith('.sleep')) {
++        // 睡觉：同上切片。它是状态而不是指令（见 applySleepLeaf）
++        applySleepLeaf(change.path.slice('pets.'.length, -'.sleep'.length), change.leaf);
++      }
++    }
++    return true;
++  } catch {
++    /* 轻量轮询失败静默：下一拍再试 */
++    return false;
++  }
++}
++
++function startLoops() {
++  if (loopsStarted) return;
++  loopsStarted = true;
++
++  // 语音状态一变就重绘气泡：转圈 → 喇叭（或退回无角标）要立刻反映出来，
++  // 不能等到下一条消息把气泡重画。桌面端没有 react，只能靠订阅手动重绘。
++  S.subscribeVoiceState(() => {
++    for (const s of sprites) s.renderBubble();
++  });
++
++  // 语音每句的开始/结束推进气泡的收起计划：合成慢时气泡挂住，播完再收。
++  // 按文本认句：本窗口只装一只宠物，但同一份状态是模块单例，认句才不会算到别人头上。
++  S.subscribeVoiceUtterance((event) => {
++    // 状态机只认 hold/release，语音给的是 start/end：翻译与网页端共用同一份，别再各写一遍。
++    const hold = S.utteranceToHold(event);
++    for (const s of sprites) if (s.whisperText === event.text) s.applyWhisperHold(hold);
++  });
++
++  // 统一轮询是自调度的长轮询（请求 → 处理 → 立刻再请求）：宿主在版本没变时挂起，空闲时
++  // 1 请求/秒，叶子一变立刻收到。本窗口只装一只宠物，所以每个窗口各跑一份；全局计数器意味着
++  // 任意写入会唤醒所有窗口（有意为之）。
++  const stateLoop = async () => {
++    const hit = await pollStateOnce();
++    setTimeout(() => void stateLoop(), hit && stateLongPoll ? 0 : 1000);
++  };
++  void stateLoop();
++}
 diff --git a/runtime/electron-helper/main/ipc.js b/runtime/electron-helper/main/ipc.js
-index 9ebd7df..5a701cc 100644
+index 9ebd7df..ecca437 100644
 --- a/runtime/electron-helper/main/ipc.js
 +++ b/runtime/electron-helper/main/ipc.js
-@@ -176,29 +176,86 @@ function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute }) {
+@@ -120,12 +120,197 @@ function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute }) {
+     petWindows.state.inputRegions.set(win.id, { dragging: input.dragging === true, rects });
+   });
+ 
+   // 文本输入框拿到 DOM 焦点不等于窗口拿到键盘焦点：窗口是 showInactive 显示的，从不主动请求焦点，
+   // 于是光标在闪、按键却落到上一个窗口（Linux/X11 上必现）。这里补一次激活请求；
+   // 已聚焦或已销毁时跳过，避免把焦点从别的应用抢过来。
++  /**
++   * 识别请求该发给谁。
++   *
++   * **关键（2026-11-13 主人指出）**：桌宠连的是远程桥（NAS 上的 DSH）时，
++   * 语音识别也必须走那台机器 —— 否则出现「文字进的是小鱼、语音却在本机识别」，
++   * 两套后端、两份模型，结果对不上。桥本身有 /pet-bridge/hear（它调那台
++   * DSH 的 speechToText），鉴权用 bridge.json 里那个长期配对密钥。
++   *
++   * 没配对（bridge.json 不存在）才回落本机 /voice/hear。
++   */
++  function hearTarget() {
++    // 只打本机宿主路由：**是否转发到桥由宿主自己决定**（它读 bridge.json）。
++    // 在这里再判断一次桥会造成两处决策，设置页那个"用本机 DSH 的识别"也就永远对不上。
++    const base = process.env.DSH_PET_CONFIG_URL || '';
++    if (base === '') return null;
++    const token = chatBoxToken();
++    return {
++      url: base.replace(/\/config$/, '/voice/hear'),
++      headers: token ? { 'x-dsh-pet-token': token } : {},
++      via: 'host',
++    };
++  }
++
++  /**
++   * 独立对话框的宿主请求转发。
++   *
++   * 为什么不让页面自己 fetch：它是 file:// 页面，发出去的请求带 Origin: null，
++   * 宿主的跨站校验会一律 403（实测「不允许跨站请求」）。主进程发就没有这个头，
++   * 且令牌在这里加，页面永远看不到它。
++   *
++   * @param channel - 'chat' | 'hear'
++   * @param body - 原样透传的 JSON
++   */
++  const chatBoxRequest = (channel) => async (event, body) => {
++    const base = process.env.DSH_PET_CONFIG_URL || '';
++    if (base === '') return { ok: false, reason: 'no-base', message: '没有配置地址' };
++    if (channel === 'hear') {
++      const target = hearTarget();
++      if (!target) return { ok: false, reason: 'no-base', message: '没有可用的识别地址' };
++      try {
++        const res = await fetch(target.url, {
++          method: 'POST',
++          headers: Object.assign({ 'content-type': 'application/json' }, target.headers),
++          body: JSON.stringify(Object.assign({ language: 'zh' }, body || {})),
++          signal: AbortSignal.timeout(120000),
++        });
++        const json = await res.json().catch(() => null);
++        if (!json || typeof json !== 'object') {
++          return { ok: false, reason: 'bad-response', message: '识别返回不是 JSON（HTTP ' + res.status + '）' };
++        }
++        return json;
++      } catch (e) {
++        return { ok: false, reason: 'network', message: String((e && e.message) || e) };
++      }
++    }
++    const url = base.replace(/\/config$/, '/chat?pet=main&surface=desktop');
++    const token = chatBoxToken();
++    // 识别要带语言：本机的 sensevoice 拿到空语言会直接拒（2026-11-13 实测
++    // "Speech provider sensevoice-local does not support language:"）。
++    // 中文场景先固定 zh；要支持别的语种时从配置读。
++    const payload = channel === 'hear' ? Object.assign({ language: 'zh' }, body || {}) : (body || {});
++    try {
++      const res = await fetch(url, {
++        method: 'POST',
++        headers: Object.assign(
++          { 'content-type': 'application/json' },
++          token ? { 'x-dsh-pet-token': token } : {},
++        ),
++        body: JSON.stringify(payload),
++        signal: AbortSignal.timeout(120000),
++      });
++      const json = await res.json().catch(() => null);
++      if (!json || typeof json !== 'object') {
++        return { ok: false, reason: 'bad-response', message: '宿主返回不是 JSON（HTTP ' + res.status + '）' };
++      }
++      return json;
++    } catch (e) {
++      return { ok: false, reason: 'network', message: String((e && e.message) || e) };
++    }
++  };
++
++  /** 本进程的启动令牌（写接口要用）：先看宿主注入的已鉴权 URL，再回落运行状态文件。 */
++  function chatBoxToken() {
++    const site = process.env.DSH_PET_SITE_URL || '';
++    const at = site.indexOf('#token=');
++    if (at >= 0) return site.slice(at + 7);
++    try {
++      const fs2 = require('node:fs');
++      const os2 = require('node:os');
++      const path2 = require('node:path');
++      const home = (process.env.DSH_HOME || '').trim() || path2.join(os2.homedir(), '.dsh');
++      const json = JSON.parse(fs2.readFileSync(path2.join(home, 'dsh-pet', 'standalone-runtime.json'), 'utf8'));
++      return typeof json.token === 'string' ? json.token : '';
++    } catch {
++      return '';
++    }
++  }
++
++  /** 点小 X：把 alwaysShowChatBox 写回 false（页面不碰令牌）。 */
++  ipcMain.handle('pet:chatbox-disable', async () => {
++    const base = process.env.DSH_PET_CONFIG_URL || '';
++    if (base === '') return { ok: false };
++    const token = chatBoxToken();
++    try {
++      const res = await fetch(base + '?pet=main', {
++        method: 'PUT',
++        headers: Object.assign(
++          { 'content-type': 'application/json' },
++          token ? { 'x-dsh-pet-token': token } : {},
++        ),
++        body: JSON.stringify({ alwaysShowChatBox: false }),
++        signal: AbortSignal.timeout(15000),
++      });
++      return await res.json().catch(() => ({ ok: res.ok }));
++    } catch {
++      return { ok: false };
++    }
++  });
++
++  /**
++   * 探测这个宿主有没有语音识别。
++   *
++   * 为什么需要：桌宠可以连远程桥（比如 NAS 上的 DSH），那边的 DSH 不一定配了
++   * speech-to-text。没配时麦克风按下去只会得到「unsupported」——不如启动就探一次，
++   * 没能力就把按钮藏起来（2026-11-13 主人实测：连 NAS 时录音被拒）。
++   *
++   * 探法：发一段 20ms 静音 WAV。开着的宿主会走到识别（可能报 silent/no-speech），
++   * 没开的直接回 unsupported —— 只认 unsupported 为"没有能力"。
++   */
++  ipcMain.handle('pet:chatbox-probe-hear', async () => {
++    const base = process.env.DSH_PET_CONFIG_URL || '';
++    if (base === '') return { supported: false };
++    const target = hearTarget();
++    if (!target) return { supported: false };
++    const url = target.url;
++    // 16kHz 单声道 20ms 静音 WAV
++    const samples = 320;
++    const buf = Buffer.alloc(44 + samples * 2);
++    buf.write('RIFF', 0);
++    buf.writeUInt32LE(36 + samples * 2, 4);
++    buf.write('WAVE', 8);
++    buf.write('fmt ', 12);
++    buf.writeUInt32LE(16, 16);
++    buf.writeUInt16LE(1, 20);
++    buf.writeUInt16LE(1, 22);
++    buf.writeUInt32LE(16000, 24);
++    buf.writeUInt32LE(32000, 28);
++    buf.writeUInt16LE(2, 32);
++    buf.writeUInt16LE(16, 34);
++    buf.write('data', 36);
++    buf.writeUInt32LE(samples * 2, 40);
++    try {
++      const res = await fetch(url, {
++        method: 'POST',
++        headers: Object.assign({ 'content-type': 'application/json' }, target.headers),
++        body: JSON.stringify({ audio: buf.toString('base64'), language: 'zh' }),
++        signal: AbortSignal.timeout(20000),
++      });
++      const json = await res.json().catch(() => null);
++      if (!json || typeof json !== 'object') return { supported: false };
++      if (json.ok === true) return { supported: true };
++      // 只把 unsupported 当成"没有能力"；silent/没听清这类说明识别服务在
++      return { supported: json.reason !== 'unsupported', reason: json.reason };
++    } catch {
++      return { supported: false, reason: 'unreachable' };
++    }
++  });
++
++  ipcMain.handle('pet:chatbox-chat', chatBoxRequest('chat'));
++  ipcMain.handle('pet:chatbox-hear', chatBoxRequest('hear'));
++
++  // 独立常驻对话框窗口：关闭自己（配置已由渲染端写成 false）
++  ipcMain.on('pet:chatbox-close', (event) => {
++    const win = BrowserWindow.fromWebContents(event.sender);
++    if (win && !win.isDestroyed()) win.close();
++  });
++
++  // 独立常驻对话框窗口：补一次键盘焦点（窗口是 showInactive 起来的）
++  ipcMain.on('pet:chatbox-focus', (event) => {
++    const win = BrowserWindow.fromWebContents(event.sender);
++    if (!win || win.isDestroyed() || win.isFocused()) return;
++    win.focus();
++    win.webContents.focus();
++  });
++
+   ipcMain.on('pet:request-keyboard-focus', (event) => {
+     const win = BrowserWindow.fromWebContents(event.sender);
+     if (!win || win.isDestroyed() || win.isFocused()) return;
+     win.focus();
+     win.webContents.focus();
+   });
+@@ -176,29 +361,86 @@ function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute }) {
      focusDesktopApp().catch((error) => {
        console.warn('[dsh-pet-desktop-helper] focus host failed:', error && error.message);
      });
@@ -177,57 +1357,1102 @@ index 9ebd7df..5a701cc 100644
  
  module.exports = { registerIpc };
 diff --git a/runtime/electron-helper/sprite/init.js b/runtime/electron-helper/sprite/init.js
-index 34ae2da..3ae4ac2 100644
+index 34ae2da..b958ae6 100644
 --- a/runtime/electron-helper/sprite/init.js
 +++ b/runtime/electron-helper/sprite/init.js
-@@ -99,12 +99,16 @@ Object.assign(PetSprite.prototype, {
-     this.bubbleSlot = 'none'; // 当前显示的气泡槽位（renderBubble 写）：点击处理据此分清翻页与跳会话
-     this.prevWorkState = null; // 上一档状态（气泡只在状态变化时点亮/收起）
-     this.prevWorkTick = 0;
-     // 占用锁：frozen = 此刻正被第三方占用；lockTimer 按叶子里的 expiresAt 自己到点解除
-     // （宿主侧过期是懒判的，不会推「锁没了」）。
-     this.frozen = false;
+@@ -1,297 +1,301 @@
+-/**
+- * 构建期初始化：DOM 骨架、事件绑定、各面板与驱动的初值、跨窗碰撞订阅。
+- *
+- * 只由 constructor 调用一次；运行期的行为在 sprite-playback / sprite-motion / sprite-input。
+- * PetSprite 由 sprite.js 定义，本文件只往原型上挂方法，必须在其后加载。
+- * @module dsh-pet/runtime/electron-helper/sprite-init
+- */
+-'use strict';
+-
+-Object.assign(PetSprite.prototype, {
+-  initPlayback(pet) {
+-    // 动画池与权重由拍平层按条目注入（renderer 的 S.flattenConfigPets），条目缺 animations 就是配置不全：
+-    // 明确报错交给 boot 的红条与 5s 重试，绝不回落到没有定义的全局（那只会变成一句 ReferenceError）。
+-    if (!pet.animations) throw new Error('宠物缺少 animations 段：' + String(pet.id ?? ''));
+-    this.animations = pet.animations;
+-    this.weights = pet.animationWeights;
+-    this.front = 0; // 0 = A, 1 = B
+-    this.pending = null;
+-    this.gen = 0;
+-    this.anim = this.animations.idle[0] ?? '';
+-    this.once = true;
+-    // 播放回执：当前正在播的第三方点播编号（null = 自播动画，不上报）。单独一个字段是因为
+-    // 动画名分不出「这一段该不该上报」——菜单点播与第三方 /anim 可以播同名动画。
+-    this.playback = null;
+-    // 朝向走 accessor：赋值即标记实况脏。初始化阶段直接写 `_facing`，避免其它字段就绪前触发上报。
+-    this._facing = 'left';
+-    this.poseTimer = null; // 实况上报的节流定时器（见 markPoseDirty）
+-  },
+-
+-  /** 拖拽 / 抛掷 / 移动 / 挤压的帧句柄与状态；stop 之前这些只有一份。 */
+-  initMotion() {
+-    // 交互/移动
+-    this.dragState = { active: false, dragging: false, sx: 0, sy: 0, petX: 0, petY: 0 };
+-    this.justDragged = false;
+-    // 上一次按下的时刻（0 = 还没记过）：弹弓的判定依据是两次按下之间隔了多久，与松手时间无关。
+-    this.lastPressAt = 0;
+-    this._interactive = null; // 已上报的可交互状态（setInteractive 去重用）
+-    this._inputBusy = null; // 已上报的"正在用输入"状态（syncInputBusy 去重用）
+-    // 拖拽抛掷物理（纯计算在 shared）：弹簧跟随包围盒左上角，松手按指针轨迹估速 → 抛掷
+-    this.dragTrail = []; // 指针轨迹采样（screenX/Y + performance.now()，初速估算用）
+-    this.dragTarget = null;
+-    this.dragVel = { vx: 0, vy: 0 };
+-    this.dragFollow = null; // 弹簧跟随 rAF handle
+-    this.dragFollowToken = 0;
+-    this.throwRef = null; // 抛掷 rAF handle
+-    this.throwToken = 0;
+-    // 位置指令的跟随 rAF（spring 与 line 共用）：与拖拽跟手分开——这条有终点，收敛或到点必须自己收掉。
+-    this.posFollow = null;
+-    this.posFollowToken = 0;
+-    this.space = null; // 抛掷空间（逐屏 AABB）缓存；显示器变化时由 relayout() 置空重建
+-    // Q 弹挤压（点击回应 / 抛掷落地）：rAF + 待压标记（等新动画成为前台再压，压新首帧）
+-    this.squashRef = null;
+-    this.squashToken = 0;
+-    this.pendingSquash = false;
+-    this._interactive = null; // 当前可交互状态（null=未定；只在变化时发 IPC，避免逐帧刷屏）
+-    this.moveRef = null;
+-    this.moveToken = 0;
+-    this.pendingMove = null;
+-    this.customPos = null; // 拖拽后的会话内位置（{rx, ry} 比例）；restart 回角落
+-  },
+-
+-  /** 菜单、气泡、提示、余额、碎碎念、工作状态、占用锁与对话弹窗的开关状态。 */
+-  initPanels() {
+-    // 第三方菜单项（/state 的 sections.menu 快照）：只在右键那一刻拼进菜单，不参与渲染。
+-    this.menuItems = [];
+-    // 右键菜单（统一自绘组件，两端共用同一份：树+渲染均来自 shared-core）
+-    this.menuOpen = false; // 菜单开启期间强制整窗可交互（悬停菜单不触发穿透翻转）
+-    this.menuClose = null; // 当前菜单的 close()（打开时挂载，关闭后置空）
+-    // 余额气泡
+-    this.bubbleOn = false;
+-    this.bubbleTimer = null;
+-    // 悬浮提示（替代原生 title）：显隐 + 最近一次光标位置（视口坐标，见 renderTip）
+-    this.tipOn = false;
+-    this.tipCursor = null;
+-    this.balanceView = null;
+-    this.balanceWrap = false; // true = 当前余额气泡是不可用的「文字说明」（多行，需换行变体）
+-    this.balanceState = null; // 最近一次余额读数（展开态按页现算窗口明细与用量；balanceView 只是收起态的行）
+-    this.balanceViewIndex = 0; // 当前页：点一下切下一页（windows 是收起 / 窗口明细 / 用量，有用量才有第三页；custom 是 views.length 页）
+-    this.balanceFadeTimer = null; // 展开/收起的淡出等待（250ms 后才换内容，避免硬切）
+-    this.prevTick = 0;
+-    // 说话（碎碎念/命令气泡/对话回复）：文本与配图由容器统一轮询 /state 后经 showWhisper 送进来。
+-    this.whisperOn = false;
+-    this.whisperTimer = null;
+-    this.whisperView = null;
+-    this.whisperText = '';
+-    // 收起计划：合成期间挂起计时，播完再留尾巴（状态机在 shared/bubble-hold，与浏览器端同一份）
+-    this.whisperHold = S.BUBBLE_HOLD_IDLE;
+-    // 配图名称（配置 memes 的键；whisperImageEnabled 开启时由 host 随机抽定，随文本一起来）
+-    this.whisperImage = '';
+-    // 配图地址（与 whisperImage 二选一）：两种形态由字段名区分，不靠嗅探。
+-    this.whisperUrl = '';
+-    // 工作状态联动：容器每秒轮询递增 workTick → 本宠物按档位播动画与气泡，未启用时完全免疫。
+-    // 气泡单槽优先级：终态任务 > whisper > balance > 非终态任务（见 renderBubble）。
+-    this.workOn = false;
+-    this.workTimer = null;
+-    this.workText = null;
+-    this.workState = null; // 最近一次工作状态（互动/事件动画播完恢复档位循环用）
+-    this.workSessionId = null; // 当前展示条目所属会话：有值才让工作气泡可点（点了跳过去）
+-    this.bubbleSlot = 'none'; // 当前显示的气泡槽位（renderBubble 写）：点击处理据此分清翻页与跳会话
+-    this.prevWorkState = null; // 上一档状态（气泡只在状态变化时点亮/收起）
+-    this.prevWorkTick = 0;
+-    // 占用锁：frozen = 此刻正被第三方占用；lockTimer 按叶子里的 expiresAt 自己到点解除
+-    // （宿主侧过期是懒判的，不会推「锁没了」）。
+-    this.frozen = false;
+-    this.lockTimer = null;
+-    // 睡觉：sleeping = 此刻处于睡觉态（含「起来」那段过渡），sleepSet = 宿主挑定的三段名，
+-    // sleepPhase = 当前段（start / loop / end）。阶段由 handleEnded 推进——视频播完只有渲染端知道。
+-    this.sleeping = false;
+-    this.sleepSet = null;
+-    this.sleepPhase = null;
+-    // 对话弹窗：当前挂载句柄（close / startHear / stopHear）+ 开启标记。chatOpen 是穿透守卫——
+-    // 弹窗是窗口内 DOM，期间整窗保持可交互，否则光标移到输入框就会被 onMouseMove 翻回穿透、点击全被透传。
+-    this.chatMount = null;
+-    this.chatOpen = false;
+-    // 快捷键「按住 M 说话」：按下开录、松手收尾。状态机在 shared（自动重复与失焦都要拦），
+-    // 本实例只负责把两个键盘事件原样送进去，动作落到 menu 的 startHearChat / stopHearChat。
+-    // 闸门两条：鼠标在宠物身上，或光标还在宠物自己的弹窗里——弹窗一开焦点就在输入框，
+-    // 那时恰恰是最想按住说话的时候（判定不看焦点，开录时由 chat/dom 把输入框 blur 掉）。
+-    this.hearHold = S.createHearHold({
+-      isArmed: () =>
+-        Boolean(this.hoverBody) || Boolean(this.chatMount && this.chatMount.el.contains(document.activeElement)),
+-      onPress: () => this.startHearChat(),
+-      onRelease: () => this.stopHearChat(),
+-    });
+-    // 待办面板：与对话弹窗同一套穿透守卫（面板同样是窗口内 DOM，而且比对话窗更大）。
+-    // todoPanel 是面板句柄（占气泡槽，节点塞在 this.bubble 里），todoOpen 是穿透守卫标记。
+-    this.todoPanel = null;
+-    this.todoOpen = false;
+-  },
+-
+-  /** 建 DOM 并把首帧位置落到窗口；布局数值全部来自上面算好的 geometry。 */
+-  buildDom() {
+-    // DOM：sprite 摆在窗口内 (winOffset.x, winOffset.y)；宠物"位置"= sprite 位置，窗口随余量外扩。
+-    // 初值等于余量，窗口被系统钳回工作区后由 fitWindow 逐帧改成更大的偏移。
+-    this.el = document.createElement('div');
+-    this.el.className = 'pet-sprite';
+-    this.el.style.left = this.winOffset.x + 'px';
+-    this.el.style.top = this.winOffset.y + 'px';
+-    this.el.style.setProperty('--pet-size', this.size + 'px');
+-    // 字号（配置 font）：按本宠物尺寸算好最终 px 注入，气泡与提示的 CSS 读这两个变量
+-    const fontPx = S.resolveFontPx(this.font, this.size);
+-    this.el.style.setProperty('--dsh-pet-font-bubble', fontPx.bubble + 'px');
+-    this.el.style.setProperty('--dsh-pet-font-tip', fontPx.tip + 'px');
+-    const stage = document.createElement('div');
+-    stage.className = 'pet-stage';
+-    // 位移恒定：拖拽中也不取消，否则视频会相对光标上跳、抓取点全程偏移 bottomPad。
+-    stage.style.transform = 'translateY(' + this.bottomPad + 'px)';
+-    this.videoA = document.createElement('video');
+-    this.videoA.className = 'pet-video is-front';
+-    this.videoB = document.createElement('video');
+-    this.videoB.className = 'pet-video';
+-    for (const v of [this.videoA, this.videoB]) {
+-      v.muted = true;
+-      v.playsInline = true;
+-      v.autoplay = true;
+-    }
+-    this.hit = document.createElement('div');
+-    this.hit.className = 'pet-hit';
+-    this.hit.style.left = (S.HIT_BOX.x0 / 640) * 100 + '%';
+-    this.hit.style.top = (S.HIT_BOX.y0 / 360) * 100 + '%';
+-    this.hit.style.width = ((S.HIT_BOX.x1 - S.HIT_BOX.x0) / 640) * 100 + '%';
+-    this.hit.style.height = ((S.HIT_BOX.y1 - S.HIT_BOX.y0) / 360) * 100 + '%';
+-    // 命中层挂 aria-label：原生 title 已换成自绘浮层，但无障碍名称不能跟着丢
+-    this.hit.setAttribute('aria-label', this.pet.name);
+-    this.bubble = document.createElement('div');
+-    this.bubble.className = 'pet-bubble';
+-    // 气泡点击按当前槽位分流：工作气泡跳会话，余额气泡切页。都就地吞掉事件，别落到下面的本体命中层。
+-    this.bubble.addEventListener('click', (e) => {
+-      if (this.workClickable()) {
+-        e.stopPropagation();
+-        e.preventDefault();
+-        this.openWorkSession();
+-        return;
+-      }
+-      if (!this.balanceClickable()) return;
+-      e.stopPropagation();
+-      e.preventDefault();
+-      this.toggleBalanceDetail();
+-    });
+-    // 悬浮提示：this.el 内的绝对定位浮层，位置与翻边由 renderTip 决定，样式走 shared 的 TOOLTIP_CSS。
+-    this.tip = document.createElement('div');
+-    this.tip.className = S.TOOLTIP_CLASS;
+-    this.tip.setAttribute('aria-hidden', 'true');
+-
+-    stage.appendChild(this.videoA);
+-    stage.appendChild(this.videoB);
+-    stage.appendChild(this.hit);
+-    this.el.appendChild(this.bubble);
+-    this.el.appendChild(this.tip);
+-    this.el.appendChild(stage);
+-    rootEl.appendChild(this.el);
+-    this.position();
+-  },
+-
+-  /** 绑定指针、窗口与碰撞广播；一次性 AbortController 在 dispose 里统一取消。 */
+-  bindEvents() {
+-    // 事件（与浏览器同一套：pointerdown/move、click、window pointerup/cancel）
+-    const ac = new AbortController();
+-    this.ac = ac;
+-    // 级联菜单新增面板、聊天输入增长都可能在鼠标停住时发生，不能只等下一次 mousemove。
+-    this.inputRegionResize = new ResizeObserver(() => this.syncInputRegions());
+-    this.inputRegionElements = new Set();
+-    this.inputRegionMutation = new MutationObserver(() => this.syncInputRegions());
+-    this.inputRegionMutation.observe(document.body, { childList: true, subtree: true });
+-    this.hit.addEventListener('pointerdown', (e) => this.onPointerDown(e), { signal: ac.signal });
+-    this.hit.addEventListener('pointermove', (e) => this.onPointerMove(e), { signal: ac.signal });
+-    this.hit.addEventListener('click', (e) => this.onClick(e), { signal: ac.signal });
+-    this.hit.addEventListener('contextmenu', (e) => this.onContextMenu(e), { signal: ac.signal });
+-    window.addEventListener('pointerup', (e) => this.onPointerUp(e), { signal: ac.signal });
+-    window.addEventListener('pointercancel', (e) => this.onPointerUp(e), { signal: ac.signal });
+-    this.hit.addEventListener('lostpointercapture', (e) => this.onPointerUp(e), { signal: ac.signal });
+-    // 拖一张图到宠物身上：直接开对话并挂成待发送图（浏览器端同一套判据）
+-    this.hit.addEventListener('dragover', (e) => this.onDragOverImage(e), { signal: ac.signal });
+-    this.hit.addEventListener('drop', (e) => this.onDropImage(e), { signal: ac.signal });
+-    // 悬停时按键：L 开对话、按住 M 说话、D 开关待办、S 截图、Z 切换睡/醒。
+-    // 窗口未被聚焦时收不到按键（透明窗用 showInactive 显示，不抢焦点）
+-    window.addEventListener('keydown', (e) => this.onHotkey(e), { signal: ac.signal });
+-    // 悬停时粘贴：剪贴板里有图就直接开对话（或塞进已经开着的对话）
+-    window.addEventListener('paste', (e) => this.onPasteImage(e), { signal: ac.signal });
+-    // 按住说话靠 keyup 收尾：这条必须在按住期间一直有效，与 keydown 同一生命周期
+-    window.addEventListener('keyup', (e) => this.onHotkeyUp(e), { signal: ac.signal });
+-    // 文本输入拿到焦点时补一次系统键盘焦点：X11/KWin 不会因为 DOM 聚焦就把键盘焦点给窗口，
+-    // 不补的话光标在闪、按键却落到上一个窗口。判据复用 shared 的 isTypingTarget，
+-    // 对话弹窗与待办面板都是窗口内 DOM，一处委托全覆盖。
+-    document.addEventListener(
+-      'focusin',
+-      (e) => {
+-        if (S.isTypingTarget(e.target) && window.petBridge && window.petBridge.requestKeyboardFocus) {
+-          window.petBridge.requestKeyboardFocus();
+-        }
+-      },
+-      { signal: ac.signal },
+-    );
+-    // 点击穿透：窗口默认整窗穿透，光标进出身体命中区时翻转可交互；穿透期间 mousemove 由主进程
+-    // 转发进来（forward:true），mouseleave 保证光标离开窗口立即恢复穿透。
+-    window.addEventListener('mousemove', (e) => this.onMouseMove(e), { signal: ac.signal });
+-    window.addEventListener(
+-      'blur',
+-      () => {
+-        // 切到其它应用后旧菜单不该继续占着透明窗口；丢失松手时也释放拖拽。
+-        this.closeMenu();
+-        // 切走时松手收不到 keyup：不在这里收尾，录音会一直开到 24 秒上限
+-        this.hearHold.release();
+-        if (this.dragState.active) this.onPointerUp();
+-        if (!this.chatOpen && !this.todoOpen) this.setInteractive(false);
+-      },
+-      { signal: ac.signal },
+-    );
+-    window.addEventListener(
+-      'mouseleave',
+-      () => {
+-        // 光标离开窗口：菜单若开着立刻收起（窗口内 DOM，离开即不可达），再恢复穿透。
+-        // 拖拽中与对话弹窗开着都不恢复：前者会绕过 busy 并丢失 pointerup，后者要留光标回来点输入框。
+-        this.closeMenu();
+-        if (!this.chatOpen && !this.todoOpen && !this.dragState.active) this.setInteractive(false);
+-      },
+-      { signal: ac.signal },
+-    );
+-
+-    this.subscribeCollision();
+-  },
+-
+-  /**
+-   * 宠物间碰撞（跨窗 broker）：订阅其它宠物状态广播 + 「被撞」事件 → onDeskHit。
+-   * 退订由窗口销毁自然回收（webContents 销毁后 ipc 事件不再派发），无需显式取消。
+-   */
+-  subscribeCollision() {
+-    this.others = {}; // petId -> {x,y,vx,vy,size,bottomPad}（其它宠物的最新状态，来自主进程广播）
+-    this.throwState = null; // 飞行中的实时状态（被撞查询 / 其它窗碰撞检测时上报用）
+-    this.pressScoreFired = false; // 按下瞬间已触发过积分（pointerdown 即触发；click 据此不重复弹，同浏览器）
+-    if (window.petBridge && window.petBridge.onFlightStates) {
+-      window.petBridge.onFlightStates((states) => {
+-        if (!states || typeof states !== 'object') return;
+-        const next = {};
+-        for (const pid of Object.keys(states)) {
+-          if (pid === this.pet.id) continue; // 排除自己
+-          const s = states[pid];
+-          next[pid] = {
+-            // 碰撞 broker 协议单位是物理像素：÷scale 进本窗口 CSS 系
+-            x: toLocal(Number(s && s.x) || 0),
+-            y: toLocal(Number(s && s.y) || 0),
+-            vx: toLocal(Number(s && s.vx) || 0),
+-            vy: toLocal(Number(s && s.vy) || 0),
+-            size: toLocal(Number(s && s.size) || 0),
+-            bottomPad: toLocal(Number(s && s.bottomPad) || 0),
+-          };
+-        }
+-        this.others = next;
+-      });
+-      window.petBridge.onPetHit((payload) => {
+-        const vx = Number(payload && payload.vx);
+-        const vy = Number(payload && payload.vy);
+-        if (Number.isFinite(vx) && Number.isFinite(vy)) this.onDeskHit(toLocal(vx), toLocal(vy));
+-      });
+-    }
+-  },
+-});
++/**
++ * 构建期初始化：DOM 骨架、事件绑定、各面板与驱动的初值、跨窗碰撞订阅。
++ *
++ * 只由 constructor 调用一次；运行期的行为在 sprite-playback / sprite-motion / sprite-input。
++ * PetSprite 由 sprite.js 定义，本文件只往原型上挂方法，必须在其后加载。
++ * @module dsh-pet/runtime/electron-helper/sprite-init
++ */
++'use strict';
++
++Object.assign(PetSprite.prototype, {
++  initPlayback(pet) {
++    // 动画池与权重由拍平层按条目注入（renderer 的 S.flattenConfigPets），条目缺 animations 就是配置不全：
++    // 明确报错交给 boot 的红条与 5s 重试，绝不回落到没有定义的全局（那只会变成一句 ReferenceError）。
++    if (!pet.animations) throw new Error('宠物缺少 animations 段：' + String(pet.id ?? ''));
++    this.animations = pet.animations;
++    this.weights = pet.animationWeights;
++    this.front = 0; // 0 = A, 1 = B
++    this.pending = null;
++    this.gen = 0;
++    this.anim = this.animations.idle[0] ?? '';
++    this.once = true;
++    // 播放回执：当前正在播的第三方点播编号（null = 自播动画，不上报）。单独一个字段是因为
++    // 动画名分不出「这一段该不该上报」——菜单点播与第三方 /anim 可以播同名动画。
++    this.playback = null;
++    // 朝向走 accessor：赋值即标记实况脏。初始化阶段直接写 `_facing`，避免其它字段就绪前触发上报。
++    this._facing = 'left';
++    this.poseTimer = null; // 实况上报的节流定时器（见 markPoseDirty）
++  },
++
++  /** 拖拽 / 抛掷 / 移动 / 挤压的帧句柄与状态；stop 之前这些只有一份。 */
++  initMotion() {
++    // 交互/移动
++    this.dragState = { active: false, dragging: false, sx: 0, sy: 0, petX: 0, petY: 0 };
++    this.justDragged = false;
++    // 上一次按下的时刻（0 = 还没记过）：弹弓的判定依据是两次按下之间隔了多久，与松手时间无关。
++    this.lastPressAt = 0;
++    this._interactive = null; // 已上报的可交互状态（setInteractive 去重用）
++    this._inputBusy = null; // 已上报的"正在用输入"状态（syncInputBusy 去重用）
++    // 拖拽抛掷物理（纯计算在 shared）：弹簧跟随包围盒左上角，松手按指针轨迹估速 → 抛掷
++    this.dragTrail = []; // 指针轨迹采样（screenX/Y + performance.now()，初速估算用）
++    this.dragTarget = null;
++    this.dragVel = { vx: 0, vy: 0 };
++    this.dragFollow = null; // 弹簧跟随 rAF handle
++    this.dragFollowToken = 0;
++    this.throwRef = null; // 抛掷 rAF handle
++    this.throwToken = 0;
++    // 位置指令的跟随 rAF（spring 与 line 共用）：与拖拽跟手分开——这条有终点，收敛或到点必须自己收掉。
++    this.posFollow = null;
++    this.posFollowToken = 0;
++    this.space = null; // 抛掷空间（逐屏 AABB）缓存；显示器变化时由 relayout() 置空重建
++    // Q 弹挤压（点击回应 / 抛掷落地）：rAF + 待压标记（等新动画成为前台再压，压新首帧）
++    this.squashRef = null;
++    this.squashToken = 0;
++    this.pendingSquash = false;
++    this._interactive = null; // 当前可交互状态（null=未定；只在变化时发 IPC，避免逐帧刷屏）
++    this.moveRef = null;
++    this.moveToken = 0;
++    this.pendingMove = null;
++    this.customPos = null; // 拖拽后的会话内位置（{rx, ry} 比例）；restart 回角落
++  },
++
++  /** 菜单、气泡、提示、余额、碎碎念、工作状态、占用锁与对话弹窗的开关状态。 */
++  initPanels() {
++    // 第三方菜单项（/state 的 sections.menu 快照）：只在右键那一刻拼进菜单，不参与渲染。
++    this.menuItems = [];
++    // 右键菜单（统一自绘组件，两端共用同一份：树+渲染均来自 shared-core）
++    this.menuOpen = false; // 菜单开启期间强制整窗可交互（悬停菜单不触发穿透翻转）
++    this.menuClose = null; // 当前菜单的 close()（打开时挂载，关闭后置空）
++    // 余额气泡
++    this.bubbleOn = false;
++    this.bubbleTimer = null;
++    // 悬浮提示（替代原生 title）：显隐 + 最近一次光标位置（视口坐标，见 renderTip）
++    this.tipOn = false;
++    this.tipCursor = null;
++    this.balanceView = null;
++    this.balanceWrap = false; // true = 当前余额气泡是不可用的「文字说明」（多行，需换行变体）
++    this.balanceState = null; // 最近一次余额读数（展开态按页现算窗口明细与用量；balanceView 只是收起态的行）
++    this.balanceViewIndex = 0; // 当前页：点一下切下一页（windows 是收起 / 窗口明细 / 用量，有用量才有第三页；custom 是 views.length 页）
++    this.balanceFadeTimer = null; // 展开/收起的淡出等待（250ms 后才换内容，避免硬切）
++    this.prevTick = 0;
++    // 说话（碎碎念/命令气泡/对话回复）：文本与配图由容器统一轮询 /state 后经 showWhisper 送进来。
++    this.whisperOn = false;
++    this.whisperTimer = null;
++    this.whisperView = null;
++    this.whisperText = '';
++    // 收起计划：合成期间挂起计时，播完再留尾巴（状态机在 shared/bubble-hold，与浏览器端同一份）
++    this.whisperHold = S.BUBBLE_HOLD_IDLE;
++    // 配图名称（配置 memes 的键；whisperImageEnabled 开启时由 host 随机抽定，随文本一起来）
++    this.whisperImage = '';
++    // 配图地址（与 whisperImage 二选一）：两种形态由字段名区分，不靠嗅探。
++    this.whisperUrl = '';
++    // 工作状态联动：容器每秒轮询递增 workTick → 本宠物按档位播动画与气泡，未启用时完全免疫。
++    // 气泡单槽优先级：终态任务 > whisper > balance > 非终态任务（见 renderBubble）。
++    this.workOn = false;
++    this.workTimer = null;
++    this.workText = null;
++    this.workState = null; // 最近一次工作状态（互动/事件动画播完恢复档位循环用）
++    this.workSessionId = null; // 当前展示条目所属会话：有值才让工作气泡可点（点了跳过去）
++    this.bubbleSlot = 'none'; // 当前显示的气泡槽位（renderBubble 写）：点击处理据此分清翻页与跳会话
++    this.prevWorkState = null; // 上一档状态（气泡只在状态变化时点亮/收起）
++    this.prevWorkTick = 0;
++    // 占用锁：frozen = 此刻正被第三方占用；lockTimer 按叶子里的 expiresAt 自己到点解除
++    // （宿主侧过期是懒判的，不会推「锁没了」）。
++    this.frozen = false;
 +    // [PATCH] 最近一次"外部命令"（/anim 或 /position）的时间戳。
 +    // 刚被指挥过的一段时间内不随机移动/转向 —— 否则指令刚到位她就自己再挪一段，
 +    // 看起来就是"算完又补了一点"（2026-11-12 实测：pet_go 到位后 3 秒被随机移动顶掉 308px）。
 +    this.lastCommandAt = 0;
-     this.lockTimer = null;
-     // 睡觉：sleeping = 此刻处于睡觉态（含「起来」那段过渡），sleepSet = 宿主挑定的三段名，
-     // sleepPhase = 当前段（start / loop / end）。阶段由 handleEnded 推进——视频播完只有渲染端知道。
-     this.sleeping = false;
-     this.sleepSet = null;
-     this.sleepPhase = null;
++    this.lockTimer = null;
++    // 睡觉：sleeping = 此刻处于睡觉态（含「起来」那段过渡），sleepSet = 宿主挑定的三段名，
++    // sleepPhase = 当前段（start / loop / end）。阶段由 handleEnded 推进——视频播完只有渲染端知道。
++    this.sleeping = false;
++    this.sleepSet = null;
++    this.sleepPhase = null;
++    // 对话弹窗：当前挂载句柄（close / startHear / stopHear）+ 开启标记。chatOpen 是穿透守卫——
++    // 弹窗是窗口内 DOM，期间整窗保持可交互，否则光标移到输入框就会被 onMouseMove 翻回穿透、点击全被透传。
++    this.chatMount = null;
++    this.chatOpen = false;
++    // 快捷键「按住 M 说话」：按下开录、松手收尾。状态机在 shared（自动重复与失焦都要拦），
++    // 本实例只负责把两个键盘事件原样送进去，动作落到 menu 的 startHearChat / stopHearChat。
++    // 闸门两条：鼠标在宠物身上，或光标还在宠物自己的弹窗里——弹窗一开焦点就在输入框，
++    // 那时恰恰是最想按住说话的时候（判定不看焦点，开录时由 chat/dom 把输入框 blur 掉）。
++    this.hearHold = S.createHearHold({
++      isArmed: () =>
++        Boolean(this.hoverBody) || Boolean(this.chatMount && this.chatMount.el.contains(document.activeElement)),
++      onPress: () => this.startHearChat(),
++      onRelease: () => this.stopHearChat(),
++    });
++    // 待办面板：与对话弹窗同一套穿透守卫（面板同样是窗口内 DOM，而且比对话窗更大）。
++    // todoPanel 是面板句柄（占气泡槽，节点塞在 this.bubble 里），todoOpen 是穿透守卫标记。
++    this.todoPanel = null;
++    this.todoOpen = false;
++  },
++
++  /** 建 DOM 并把首帧位置落到窗口；布局数值全部来自上面算好的 geometry。 */
++  buildDom() {
++    // DOM：sprite 摆在窗口内 (winOffset.x, winOffset.y)；宠物"位置"= sprite 位置，窗口随余量外扩。
++    // 初值等于余量，窗口被系统钳回工作区后由 fitWindow 逐帧改成更大的偏移。
++    this.el = document.createElement('div');
++    this.el.className = 'pet-sprite';
++    this.el.style.left = this.winOffset.x + 'px';
++    this.el.style.top = this.winOffset.y + 'px';
++    this.el.style.setProperty('--pet-size', this.size + 'px');
++    // 字号（配置 font）：按本宠物尺寸算好最终 px 注入，气泡与提示的 CSS 读这两个变量
++    const fontPx = S.resolveFontPx(this.font, this.size);
++    this.el.style.setProperty('--dsh-pet-font-bubble', fontPx.bubble + 'px');
++    this.el.style.setProperty('--dsh-pet-font-tip', fontPx.tip + 'px');
++    const stage = document.createElement('div');
++    stage.className = 'pet-stage';
++    // 位移恒定：拖拽中也不取消，否则视频会相对光标上跳、抓取点全程偏移 bottomPad。
++    stage.style.transform = 'translateY(' + this.bottomPad + 'px)';
++    this.videoA = document.createElement('video');
++    this.videoA.className = 'pet-video is-front';
++    this.videoB = document.createElement('video');
++    this.videoB.className = 'pet-video';
++    for (const v of [this.videoA, this.videoB]) {
++      v.muted = true;
++      v.playsInline = true;
++      v.autoplay = true;
++    }
++    this.hit = document.createElement('div');
++    this.hit.className = 'pet-hit';
++    this.hit.style.left = (S.HIT_BOX.x0 / 640) * 100 + '%';
++    this.hit.style.top = (S.HIT_BOX.y0 / 360) * 100 + '%';
++    this.hit.style.width = ((S.HIT_BOX.x1 - S.HIT_BOX.x0) / 640) * 100 + '%';
++    this.hit.style.height = ((S.HIT_BOX.y1 - S.HIT_BOX.y0) / 360) * 100 + '%';
++    // 命中层挂 aria-label：原生 title 已换成自绘浮层，但无障碍名称不能跟着丢
++    this.hit.setAttribute('aria-label', this.pet.name);
++    this.bubble = document.createElement('div');
++    this.bubble.className = 'pet-bubble';
++    // 气泡点击按当前槽位分流：工作气泡跳会话，余额气泡切页。都就地吞掉事件，别落到下面的本体命中层。
++    this.bubble.addEventListener('click', (e) => {
++      if (this.workClickable()) {
++        e.stopPropagation();
++        e.preventDefault();
++        this.openWorkSession();
++        return;
++      }
++      if (!this.balanceClickable()) return;
++      e.stopPropagation();
++      e.preventDefault();
++      this.toggleBalanceDetail();
++    });
++    // 悬浮提示：this.el 内的绝对定位浮层，位置与翻边由 renderTip 决定，样式走 shared 的 TOOLTIP_CSS。
++    this.tip = document.createElement('div');
++    this.tip.className = S.TOOLTIP_CLASS;
++    this.tip.setAttribute('aria-hidden', 'true');
++
++    stage.appendChild(this.videoA);
++    stage.appendChild(this.videoB);
++    stage.appendChild(this.hit);
++    this.el.appendChild(this.bubble);
++    this.el.appendChild(this.tip);
++    this.el.appendChild(stage);
++    rootEl.appendChild(this.el);
++    this.position();
++  },
++
++  /** 绑定指针、窗口与碰撞广播；一次性 AbortController 在 dispose 里统一取消。 */
++  bindEvents() {
++    // 事件（与浏览器同一套：pointerdown/move、click、window pointerup/cancel）
++    const ac = new AbortController();
++    this.ac = ac;
++    // 级联菜单新增面板、聊天输入增长都可能在鼠标停住时发生，不能只等下一次 mousemove。
++    this.inputRegionResize = new ResizeObserver(() => this.syncInputRegions());
++    this.inputRegionElements = new Set();
++    this.inputRegionMutation = new MutationObserver(() => this.syncInputRegions());
++    this.inputRegionMutation.observe(document.body, { childList: true, subtree: true });
++    this.hit.addEventListener('pointerdown', (e) => this.onPointerDown(e), { signal: ac.signal });
++    this.hit.addEventListener('pointermove', (e) => this.onPointerMove(e), { signal: ac.signal });
++    this.hit.addEventListener('click', (e) => this.onClick(e), { signal: ac.signal });
++    this.hit.addEventListener('contextmenu', (e) => this.onContextMenu(e), { signal: ac.signal });
++    window.addEventListener('pointerup', (e) => this.onPointerUp(e), { signal: ac.signal });
++    window.addEventListener('pointercancel', (e) => this.onPointerUp(e), { signal: ac.signal });
++    this.hit.addEventListener('lostpointercapture', (e) => this.onPointerUp(e), { signal: ac.signal });
++    // 拖一张图到宠物身上：直接开对话并挂成待发送图（浏览器端同一套判据）
++    this.hit.addEventListener('dragover', (e) => this.onDragOverImage(e), { signal: ac.signal });
++    this.hit.addEventListener('drop', (e) => this.onDropImage(e), { signal: ac.signal });
++    // 悬停时按键：L 开对话、按住 M 说话、D 开关待办、S 截图、Z 切换睡/醒。
++    // 窗口未被聚焦时收不到按键（透明窗用 showInactive 显示，不抢焦点）
++    window.addEventListener('keydown', (e) => this.onHotkey(e), { signal: ac.signal });
++    // 悬停时粘贴：剪贴板里有图就直接开对话（或塞进已经开着的对话）
++    window.addEventListener('paste', (e) => this.onPasteImage(e), { signal: ac.signal });
++    // 按住说话靠 keyup 收尾：这条必须在按住期间一直有效，与 keydown 同一生命周期
++    window.addEventListener('keyup', (e) => this.onHotkeyUp(e), { signal: ac.signal });
++    // 文本输入拿到焦点时补一次系统键盘焦点：X11/KWin 不会因为 DOM 聚焦就把键盘焦点给窗口，
++    // 不补的话光标在闪、按键却落到上一个窗口。判据复用 shared 的 isTypingTarget，
++    // 对话弹窗与待办面板都是窗口内 DOM，一处委托全覆盖。
++    document.addEventListener(
++      'focusin',
++      (e) => {
++        if (S.isTypingTarget(e.target) && window.petBridge && window.petBridge.requestKeyboardFocus) {
++          window.petBridge.requestKeyboardFocus();
++        }
++      },
++      { signal: ac.signal },
++    );
++    // 点击穿透：窗口默认整窗穿透，光标进出身体命中区时翻转可交互；穿透期间 mousemove 由主进程
++    // 转发进来（forward:true），mouseleave 保证光标离开窗口立即恢复穿透。
++    window.addEventListener('mousemove', (e) => this.onMouseMove(e), { signal: ac.signal });
++    window.addEventListener(
++      'blur',
++      () => {
++        // 切到其它应用后旧菜单不该继续占着透明窗口；丢失松手时也释放拖拽。
++        this.closeMenu();
++        // 切走时松手收不到 keyup：不在这里收尾，录音会一直开到 24 秒上限
++        this.hearHold.release();
++        if (this.dragState.active) this.onPointerUp();
++        if (!this.chatOpen && !this.todoOpen) this.setInteractive(false);
++      },
++      { signal: ac.signal },
++    );
++    window.addEventListener(
++      'mouseleave',
++      () => {
++        // 光标离开窗口：菜单若开着立刻收起（窗口内 DOM，离开即不可达），再恢复穿透。
++        // 拖拽中与对话弹窗开着都不恢复：前者会绕过 busy 并丢失 pointerup，后者要留光标回来点输入框。
++        this.closeMenu();
++        if (!this.chatOpen && !this.todoOpen && !this.dragState.active) this.setInteractive(false);
++      },
++      { signal: ac.signal },
++    );
++
++    this.subscribeCollision();
++  },
++
++  /**
++   * 宠物间碰撞（跨窗 broker）：订阅其它宠物状态广播 + 「被撞」事件 → onDeskHit。
++   * 退订由窗口销毁自然回收（webContents 销毁后 ipc 事件不再派发），无需显式取消。
++   */
++  subscribeCollision() {
++    this.others = {}; // petId -> {x,y,vx,vy,size,bottomPad}（其它宠物的最新状态，来自主进程广播）
++    this.throwState = null; // 飞行中的实时状态（被撞查询 / 其它窗碰撞检测时上报用）
++    this.pressScoreFired = false; // 按下瞬间已触发过积分（pointerdown 即触发；click 据此不重复弹，同浏览器）
++    if (window.petBridge && window.petBridge.onFlightStates) {
++      window.petBridge.onFlightStates((states) => {
++        if (!states || typeof states !== 'object') return;
++        const next = {};
++        for (const pid of Object.keys(states)) {
++          if (pid === this.pet.id) continue; // 排除自己
++          const s = states[pid];
++          next[pid] = {
++            // 碰撞 broker 协议单位是物理像素：÷scale 进本窗口 CSS 系
++            x: toLocal(Number(s && s.x) || 0),
++            y: toLocal(Number(s && s.y) || 0),
++            vx: toLocal(Number(s && s.vx) || 0),
++            vy: toLocal(Number(s && s.vy) || 0),
++            size: toLocal(Number(s && s.size) || 0),
++            bottomPad: toLocal(Number(s && s.bottomPad) || 0),
++          };
++        }
++        this.others = next;
++      });
++      window.petBridge.onPetHit((payload) => {
++        const vx = Number(payload && payload.vx);
++        const vy = Number(payload && payload.vy);
++        if (Number.isFinite(vx) && Number.isFinite(vy)) this.onDeskHit(toLocal(vx), toLocal(vy));
++      });
++    }
++  },
++});
 diff --git a/runtime/electron-helper/sprite/menu.js b/runtime/electron-helper/sprite/menu.js
-index 5ffa0a0..efbfca5 100644
+index 5ffa0a0..e696c38 100644
 --- a/runtime/electron-helper/sprite/menu.js
 +++ b/runtime/electron-helper/sprite/menu.js
-@@ -151,12 +151,18 @@ Object.assign(PetSprite.prototype, {
-     // 回执归属：这一段若来自第三方点播，编号跟着换源走（自播动画传 null）
-     const playbackId = typeof leaf.playbackId === 'string' && leaf.playbackId ? leaf.playbackId : null;
-     // 文字类（noMirror）朝右是镜像的：点播前强制朝左，避免文字镜像。keepFacing 时跳过（显式值优先）。
-     if (!keepFacing && S.isNoMirrorAnimation(this.animations.categories, leaf.anim) && this.facing === 'right') {
-       this.facing = 'left';
-     }
+@@ -1,414 +1,558 @@
+-/**
+- * 右键菜单：打开/关闭、叶子动作派发，以及菜单里用到的自绘节点渲染。
+- *
+- * PetSprite 由 sprite.js 定义，本文件只往原型上挂方法，必须在其后加载。
+- * 菜单结构与文案来自 shared-core（两端同一份）；这里只决定点下去之后做什么。
+- * @module dsh-pet/runtime/electron-helper/sprite-menu
+- */
+-'use strict';
+-
+-// 菜单首项文案随宿主形态变：桌面应用唤起主窗口，独立模式打开本机 AI 设置页，web 宿主打开站点。
+-const OPEN_LABEL = { desktop: '打开软件', standalone: '打开 AI 设置', web: '打开网站' };
+-
+-/** 睡觉拒绝台词的气泡时长（ms）：比默认 10s 略短，它只是「被打扰了」的一句回绝。 */
+-const SLEEP_REFUSE_BUBBLE_MS = 8000;
+-
+-Object.assign(PetSprite.prototype, {
+-  onContextMenu(e) {
+-    const d = this.dragState;
+-    if (d.active || d.dragging || this.justDragged || this.menuOpen) return;
+-    e.preventDefault();
+-    this.stopThrow(); // 菜单弹出前停住飞行中的宠物
+-    this.stopMove(); // 菜单悬停期间宠物不漫游
+-    // 桌面专属工具根项 + 共享菜单树（动作 → 分类 → 具体动画）。碎碎念/对话无条件显示：手动触发
+-    // 不受 whisperEnabled 限制（该字段只影响自动轮询）。首项文案与去向随宿主形态变，见 OPEN_LABEL。
+-    // 顺序：打开软件 / 余额 / 待办 / 碎碎念 / 对话 / 配图 / 睡觉 → 动作树 → 显示位置 / 重载配置 / 回到初始位置。
+-    const tools = [
+-      {
+-        label: OPEN_LABEL[OPEN_TARGET],
+-        action: 'open-site',
+-        hint: OPEN_SHORTCUT_HINT,
+-      },
+-      // 「查看余额」无条件显示：关了 balanceEnabled 的宠物也能点，手动请求不受开关限制，点了一定给答复。
+-      { label: '查看余额', action: 'show-balance' },
+-      // 「待办事项」是待办面板的唯一入口（单击宠物不再弹面板），排在余额之后。
+-      { label: '待办事项', action: 'todo', hint: S.TODO_HOTKEY_HINT },
+-      { label: '碎碎念', action: 'whisper' },
+-      { label: '对话', action: 'chat', hint: S.CHAT_HOTKEY_HINT },
+-    ];
+-    // 「配图」：与浏览器端同一份分支（纳入对话的配图 / 其他），点一张就用它说一句；没有可用图时
+-    // 返回 null，整项不出现。数据来自拍平层吹入的条目级字段（this.pet.memes / chatImageEnabled /
+-    // chatImageLimit），与网页端同一个 flattenConfigPets；缩略图走 BASE 的 /pic/memes 绝对地址
+-    // （桌面窗口是 file://，相对路径取不到图）。
+-    const memeBranch = S.buildMemeBranch(this.pet, (name) => S.memeThumbUrl(BASE, this.pet.assetRoot, name));
+-    if (memeBranch) tools.push(memeBranch);
+-    // 睡觉/起来：睡着时这一项是「起来」（点它等于叫醒），醒着时是「睡觉」。两种文案共用一个位置，
+-    // 排在「配图」之后、动作树之前（与浏览器端的菜单同一排法）。
+-    // 该条目没配 animations.sleep 就整项不出现——与配置注释「不写 = 没有睡觉功能」一致。
+-    if (Array.isArray(this.animations.sleep) && this.animations.sleep.length > 0) {
+-      if (this.sleeping) tools.push({ label: '起来', action: 'wake', hint: S.SLEEP_HOTKEY_HINT });
+-      else tools.push({ label: '睡觉', action: 'sleep', hint: S.SLEEP_HOTKEY_HINT });
+-    }
+-    // 动作树之后是维护类：显示位置 → 重载配置 → 回到初始位置。
+-    const tail = [
+-      // 显示位置（仅网页/仅桌面/两者/都不）：改这只宠物的 display 配置，由宿主重载生效。
+-      // 与浏览器端注入同一份子菜单，两端文案与取值不会漂移。不就地开关窗：窗口是进程启动时按
+-      // DSH_PET_PETS 一次性建的，就地增删既改不了磁盘配置也改不了窗口数量。
+-      S.displayMenuBranch(),
+-      // 重载配置：请宿主重启桌面 Helper，全部窗口按最新配置重建。维护动作，排在回到初始位置之前。
+-      { label: '重载配置', action: 'reload' },
+-      { label: '回到初始位置', action: 'home' },
+-    ];
+-    // 第三方菜单项统一收在「更多」下：label 唯一的直接平铺，label 重名的按 owner 分子菜单。
+-    // 放在最后——「更多」不插在工具项与动作之间。
+-    const more = S.buildMoreBranch(this.menuItems);
+-    const tree = tools.concat(S.buildMenuTree(this.animations), tail, more ? [more] : []);
+-    if (!tree.length) return;
+-    this.menuOpen = true;
+-    this.setInteractive(true); // 菜单是窗口内 DOM：悬停期间整窗保持可交互，关闭后恢复命中区穿透
+-    this.syncInputBusy();
+-    window.__dshPetDebug.menuOpen = true;
+-    const m = S.mountContextMenu({
+-      tree,
+-      x: e.clientX,
+-      y: e.clientY,
+-      // 只允许在「窗口 ∩ 工作区」内显示：宠物贴边时外扩余量伸出屏幕，菜单走进那里会被 OS 裁掉
+-      clamp: this.visibleClampRect(),
+-      onAction: (leaf) => this.onMenuAction(leaf),
+-      // 菜单被点外/Esc 关闭（非菜单项路径）：同样复位可交互标记，恢复命中区判定
+-      onClose: () => {
+-        this.menuOpen = false;
+-        window.__dshPetDebug.menuOpen = false;
+-        this.syncInputBusy();
+-        if (!this.inputBusy()) this.setInteractive(false);
+-      },
+-    });
+-    this.menuClose = m.close;
+-    this.syncInputRegions(); // mountContextMenu 完成布局后才能读取菜单矩形
+-  },
+-
+-  /** keepFacing = 调用方已显式指定朝向：跳过下面「文字类动画点播前强制朝左」的镜像修正，显式值优先。 */
+-  onMenuAction(leaf, keepFacing, fromHost) {
+-    this.closeMenu();
+-    if (!leaf || typeof leaf !== 'object') return;
+-    // 睡觉：打扰类动作在点击这一刻就拒绝——弹一句台词，什么都不执行。持锁时让路（锁=控制权交给第三方）。
+-    // 对话弹窗、待办面板、点播动画都是渲染端行为，宿主闸门拦不到；两端用同一份放行判定。
+-    if (this.sleeping && !this.frozen && !fromHost && !S.isSleepAllowedAction(leaf.action)) {
+-      const pool = Array.isArray(this.pet.sleepRefuseTexts) ? this.pet.sleepRefuseTexts : [];
+-      const text = pool[Math.floor(Math.random() * pool.length)];
+-      if (text !== undefined) this.showWhisper(text, undefined, undefined, SLEEP_REFUSE_BUBBLE_MS, false);
+-      return;
+-    }
+-    if (leaf.action === 'third-party') {
+-      // 第三方菜单项：只把 (owner, label) 交给宿主，具体做什么由注册方自己查 /menu/events。
+-      // 带上宠物 id——同一条菜单项在不同宠物上被点，注册方要能分辨是哪只。
+-      if (leaf.owner) {
+-        S.postAction(BASE + '/menu/click', { owner: leaf.owner, label: leaf.label, pet: this.pet.id }).catch(() => {
+-          /* 上报失败不影响本地：注册方下次轮询自然拿不到这次触发 */
+-        });
+-      }
+-      return;
+-    }
+-    if (leaf.action === 'open-site') {
+-      if (window.petBridge) window.petBridge.openDshSite(ORIGIN); // 系统默认浏览器打开（等效 Ctrl+点击链接）
+-      return;
+-    }
+-    if (leaf.action === 'show-balance') {
+-      this.showBalanceFromMenu(); // 立即拉余额并展示（无需等 1s 触发轮询，展示路径与周期触发一致）
+-      return;
+-    }
+-    if (leaf.action === 'sleep' || leaf.action === 'wake') {
+-      // 只发请求，画面等 sleep 叶子回来才动：三段名与时机都由宿主/渲染端状态机决定（见 setSleep）
+-      this.postSleepAction(leaf.action);
+-      return;
+-    }
+-    if (leaf.action === 'whisper') {
+-      // leaf.image 只在「配图」菜单的子项上出现：指定这一句用哪张图，其余入口不带（仍随机抽图）。
+-      this.showWhisperFromMenu(leaf.image); // 立即让 host 强制新生成一句并展示（绕过节流；展示路径与周期触发一致）
+-      return;
+-    }
+-    if (leaf.action === 'chat') {
+-      this.showChatFromMenu(); // 打开对话弹窗（记忆经 host /chat 读写，浏览器/桌面同一实例共享）
+-      return;
+-    }
+-    if (leaf.action === 'todo') {
+-      this.toggleTodo(); // 打开待办面板（右键菜单入口）
+-      return;
+-    }
+-    if (leaf.action === 'home') {
+-      this.goHome(); // 停漫游/移动，清会话位置，回配置角落
+-      return;
+-    }
+-    if (leaf.action === 'set-display') {
+-      this.setPetDisplay(leaf.display); // 改这只宠物的显示位置：写 display 配置，由宿主重载生效
+-      return;
+-    }
+-    if (leaf.action === 'reload') {
+-      this.reloadDesktop(); // 请宿主重启桌面 Helper：全部桌面宠物窗口按最新配置重建
+-      return;
+-    }
+-    if (!leaf.anim) return;
+-    // 回执归属：这一段若来自第三方点播，编号跟着换源走（自播动画传 null）
+-    const playbackId = typeof leaf.playbackId === 'string' && leaf.playbackId ? leaf.playbackId : null;
+-    // 文字类（noMirror）朝右是镜像的：点播前强制朝左，避免文字镜像。keepFacing 时跳过（显式值优先）。
+-    if (!keepFacing && S.isNoMirrorAnimation(this.animations.categories, leaf.anim) && this.facing === 'right') {
+-      this.facing = 'left';
+-    }
+-    // 点播移动动画：走真实移动（与随机游走同一套），只有「选哪个动画」由菜单决定；挪不动则退化纯播放。
+-    if (this.animations.moves.actions.some((a) => a.name === leaf.anim)) {
+-      const moved = this.tryMove(leaf.anim, playbackId);
+-      if (moved === false) this.playOnce(leaf.anim, playbackId);
+-      // moved === true = 已有移动/抛掷在进行中（没换源）：本段不会真的播起来 → 如实回 failed/busy
+-      else if (moved === true && playbackId) this.reportPlayback(playbackId, 'failed', 'busy');
+-      return;
+-    }
+-    this.playOnce(leaf.anim, playbackId);
+-  },
+-
+-  closeMenu() {
+-    if (this.menuClose) {
+-      this.menuClose();
+-      this.menuClose = null;
+-    }
+-    this.menuOpen = false;
+-    window.__dshPetDebug.menuOpen = false;
+-    this.syncInputBusy(); // 菜单关：若没有别的占用（拖拽/弹窗）则交还常规判定
+-    if (!this.inputBusy()) this.setInteractive(false);
+-  },
+-
+-  // 「查看余额」菜单：POST 动作让宿主刷新余额。结果这里什么都不用做——写叶子会让版本号变，
+-  // 挂着的长轮询那一拍立刻返回并展示（同一展示路径）。数据只有一个出口（S），菜单只负责让它刷新。
+-  // 不做 balanceEnabled 门控：手动请求不受开关限制，关了余额的宠物被点一次也该看到数据。
+-  showBalanceFromMenu() {
+-    S.postAction(BALANCE_URL)
+-      .then((ok) => {
+-        if (!ok) console.warn('[dsh-pet] 菜单查看余额：刷新动作未成功');
+-      })
+-      .catch((e) => {
+-        console.error('[dsh-pet] 菜单查看余额异常', e);
+-      });
+-  },
+-
+-  // 「碎碎念」菜单：POST 动作让宿主立即新生成一句（写进 S）。动作不回文本，文本随版本号变化由
+-  // 挂着的长轮询送达。手动触发不受 whisperEnabled 限制（该字段只关自动周期）。
+-  // image 给了就只用这张（「配图」菜单点的是具体某张）：不在池内宿主回 unknown-image，本端只记日志。
+-  showWhisperFromMenu(image) {
+-    // surface 必填：本窗口就是桌面端
+-    // 桌面窗口是 file://，语音接口得走 bridge 绝对地址；念不念由 say.voiceTo 决定，
+-    // 本端身份在启动时已经 S.setSurface('desktop') 登记过。
+-    S.setVoiceBase(BASE);
+-    // 图名是配置里的中文键，必须编码（可能含空格与全角字符）
+-    const pic = image ? '&image=' + encodeURIComponent(image) : '';
+-    S.postAction(WHISPER_URL + '?pet=' + encodeURIComponent(this.pet.id) + '&surface=desktop' + pic)
+-      .then((ok) => {
+-        if (!ok)
+-          console.warn('[dsh-pet] 菜单碎碎念：生成动作未成功 pet=' + this.pet.id + (image ? ' image=' + image : ''));
+-      })
+-      .catch((e) => {
+-        console.warn('[dsh-pet] 菜单碎碎念异常', e);
+-      });
+-  },
+-
+-  // 「对话」菜单：最简输入框（shared 组件）——回车发送后弹窗消失，回复用碎碎念同款显示（说话动画 +
+-  // 气泡 10s），只多一步用户输入。记忆经宿主 /chat 读写，同一实例的浏览器与桌面共享。
+-  // 弹窗跟随身体命中区 this.hit（桌宠在视频中间，视频框右上角 ≠ 宠物右上角），超出视口自动夹回；
+-  // 弹窗是窗口内 DOM，期间整窗保持可交互，关闭后恢复命中区穿透。
+-  /** 悬停时粘贴一张图：弹窗没开就带着图打开，开着就塞进去；纯文字交给系统自己处理。 */
+-  onPasteImage(e) {
+-    if (!this.hoverBody) return;
+-    // 焦点在输入框里是正常粘贴，抢了会把文字粘丢——那种情况弹窗自己会接
+-    const active = document.activeElement;
+-    if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable)) return;
+-    const file = S.firstImageFromClipboard(e.clipboardData);
+-    if (!file) return;
+-    e.preventDefault();
+-    if (this.chatMount) {
+-      void this.chatMount.setImageFile(file);
+-      return;
+-    }
+-    this.showChatFromMenu(file);
+-  },
+-
+-  /** 截一帧（主进程取宠物所在屏）；形状与浏览器侧 EncodedImage 一致，拿不到就抛给调用方决定。 */
+-  async captureEncoded() {
+-    if (!window.petBridge || typeof window.petBridge.captureScreen !== 'function') {
+-      throw new Error('当前环境不支持截屏');
+-    }
+-    const shot = await window.petBridge.captureScreen();
+-    if (!shot) throw new Error('没有取到屏幕画面');
+-    return {
+-      base64: shot.data,
+-      mediaType: shot.mediaType,
+-      bytes: shot.bytes,
+-      width: shot.width,
+-      height: shot.height,
+-      resized: true,
+-      previewUrl: 'data:' + shot.mediaType + ';base64,' + shot.data,
+-    };
+-  },
+-
+-  /** 截图快捷键：弹窗开着就把图塞进当前弹窗，没开就带着图打开；截不到也开弹窗把原因写出来。 */
+-  async screenshotFromShortcut() {
+-    let encoded;
++/**
++ * 右键菜单：打开/关闭、叶子动作派发，以及菜单里用到的自绘节点渲染。
++ *
++ * PetSprite 由 sprite.js 定义，本文件只往原型上挂方法，必须在其后加载。
++ * 菜单结构与文案来自 shared-core（两端同一份）；这里只决定点下去之后做什么。
++ * @module dsh-pet/runtime/electron-helper/sprite-menu
++ */
++'use strict';
++
++// 菜单首项文案随宿主形态变：桌面应用唤起主窗口，独立模式打开本机 AI 设置页，web 宿主打开站点。
++const OPEN_LABEL = { desktop: '打开软件', standalone: '打开 AI 设置', web: '打开网站' };
++
++/** 睡觉拒绝台词的气泡时长（ms）：比默认 10s 略短，它只是「被打扰了」的一句回绝。 */
++const SLEEP_REFUSE_BUBBLE_MS = 8000;
++
++Object.assign(PetSprite.prototype, {
++  onContextMenu(e) {
++    const d = this.dragState;
++    if (d.active || d.dragging || this.justDragged || this.menuOpen) return;
++    e.preventDefault();
++    this.stopThrow(); // 菜单弹出前停住飞行中的宠物
++    this.stopMove(); // 菜单悬停期间宠物不漫游
++    // 桌面专属工具根项 + 共享菜单树（动作 → 分类 → 具体动画）。碎碎念/对话无条件显示：手动触发
++    // 不受 whisperEnabled 限制（该字段只影响自动轮询）。首项文案与去向随宿主形态变，见 OPEN_LABEL。
++    // 顺序：打开软件 / 余额 / 待办 / 碎碎念 / 对话 / 配图 / 睡觉 → 动作树 → 显示位置 / 重载配置 / 回到初始位置。
++    const tools = [
++      {
++        label: OPEN_LABEL[OPEN_TARGET],
++        action: 'open-site',
++        hint: OPEN_SHORTCUT_HINT,
++      },
++      // 「查看余额」无条件显示：关了 balanceEnabled 的宠物也能点，手动请求不受开关限制，点了一定给答复。
++      { label: '查看余额', action: 'show-balance' },
++      // 「待办事项」是待办面板的唯一入口（单击宠物不再弹面板），排在余额之后。
++      { label: '待办事项', action: 'todo', hint: S.TODO_HOTKEY_HINT },
++      { label: '碎碎念', action: 'whisper' },
++      { label: '对话', action: 'chat', hint: S.CHAT_HOTKEY_HINT },
++    ];
++    // 「配图」：与浏览器端同一份分支（纳入对话的配图 / 其他），点一张就用它说一句；没有可用图时
++    // 返回 null，整项不出现。数据来自拍平层吹入的条目级字段（this.pet.memes / chatImageEnabled /
++    // chatImageLimit），与网页端同一个 flattenConfigPets；缩略图走 BASE 的 /pic/memes 绝对地址
++    // （桌面窗口是 file://，相对路径取不到图）。
++    const memeBranch = S.buildMemeBranch(this.pet, (name) => S.memeThumbUrl(BASE, this.pet.assetRoot, name));
++    if (memeBranch) tools.push(memeBranch);
++    // 睡觉/起来：睡着时这一项是「起来」（点它等于叫醒），醒着时是「睡觉」。两种文案共用一个位置，
++    // 排在「配图」之后、动作树之前（与浏览器端的菜单同一排法）。
++    // 该条目没配 animations.sleep 就整项不出现——与配置注释「不写 = 没有睡觉功能」一致。
++    if (Array.isArray(this.animations.sleep) && this.animations.sleep.length > 0) {
++      if (this.sleeping) tools.push({ label: '起来', action: 'wake', hint: S.SLEEP_HOTKEY_HINT });
++      else tools.push({ label: '睡觉', action: 'sleep', hint: S.SLEEP_HOTKEY_HINT });
++    }
++    // 动作树之后是维护类：显示位置 → 重载配置 → 回到初始位置。
++    const tail = [
++      // 显示位置（仅网页/仅桌面/两者/都不）：改这只宠物的 display 配置，由宿主重载生效。
++      // 与浏览器端注入同一份子菜单，两端文案与取值不会漂移。不就地开关窗：窗口是进程启动时按
++      // DSH_PET_PETS 一次性建的，就地增删既改不了磁盘配置也改不了窗口数量。
++      S.displayMenuBranch(),
++      // 重载配置：请宿主重启桌面 Helper，全部窗口按最新配置重建。维护动作，排在回到初始位置之前。
++      { label: '重载配置', action: 'reload' },
++      { label: '回到初始位置', action: 'home' },
++    ];
++    // 第三方菜单项统一收在「更多」下：label 唯一的直接平铺，label 重名的按 owner 分子菜单。
++    // 放在最后——「更多」不插在工具项与动作之间。
++    const more = S.buildMoreBranch(this.menuItems);
++    const tree = tools.concat(S.buildMenuTree(this.animations), tail, more ? [more] : []);
++    if (!tree.length) return;
++    this.menuOpen = true;
++    this.setInteractive(true); // 菜单是窗口内 DOM：悬停期间整窗保持可交互，关闭后恢复命中区穿透
++    this.syncInputBusy();
++    window.__dshPetDebug.menuOpen = true;
++    const m = S.mountContextMenu({
++      tree,
++      x: e.clientX,
++      y: e.clientY,
++      // 只允许在「窗口 ∩ 工作区」内显示：宠物贴边时外扩余量伸出屏幕，菜单走进那里会被 OS 裁掉
++      clamp: this.visibleClampRect(),
++      onAction: (leaf) => this.onMenuAction(leaf),
++      // 菜单被点外/Esc 关闭（非菜单项路径）：同样复位可交互标记，恢复命中区判定
++      onClose: () => {
++        this.menuOpen = false;
++        window.__dshPetDebug.menuOpen = false;
++        this.syncInputBusy();
++        if (!this.inputBusy()) this.setInteractive(false);
++      },
++    });
++    this.menuClose = m.close;
++    this.syncInputRegions(); // mountContextMenu 完成布局后才能读取菜单矩形
++  },
++
++  /** keepFacing = 调用方已显式指定朝向：跳过下面「文字类动画点播前强制朝左」的镜像修正，显式值优先。 */
++  onMenuAction(leaf, keepFacing, fromHost) {
++    this.closeMenu();
++    if (!leaf || typeof leaf !== 'object') return;
++    // 睡觉：打扰类动作在点击这一刻就拒绝——弹一句台词，什么都不执行。持锁时让路（锁=控制权交给第三方）。
++    // 对话弹窗、待办面板、点播动画都是渲染端行为，宿主闸门拦不到；两端用同一份放行判定。
++    if (this.sleeping && !this.frozen && !fromHost && !S.isSleepAllowedAction(leaf.action)) {
++      const pool = Array.isArray(this.pet.sleepRefuseTexts) ? this.pet.sleepRefuseTexts : [];
++      const text = pool[Math.floor(Math.random() * pool.length)];
++      if (text !== undefined) this.showWhisper(text, undefined, undefined, SLEEP_REFUSE_BUBBLE_MS, false);
++      return;
++    }
++    if (leaf.action === 'third-party') {
++      // 第三方菜单项：只把 (owner, label) 交给宿主，具体做什么由注册方自己查 /menu/events。
++      // 带上宠物 id——同一条菜单项在不同宠物上被点，注册方要能分辨是哪只。
++      if (leaf.owner) {
++        S.postAction(BASE + '/menu/click', { owner: leaf.owner, label: leaf.label, pet: this.pet.id }).catch(() => {
++          /* 上报失败不影响本地：注册方下次轮询自然拿不到这次触发 */
++        });
++      }
++      return;
++    }
++    if (leaf.action === 'open-site') {
++      if (window.petBridge) window.petBridge.openDshSite(ORIGIN); // 系统默认浏览器打开（等效 Ctrl+点击链接）
++      return;
++    }
++    if (leaf.action === 'show-balance') {
++      this.showBalanceFromMenu(); // 立即拉余额并展示（无需等 1s 触发轮询，展示路径与周期触发一致）
++      return;
++    }
++    if (leaf.action === 'sleep' || leaf.action === 'wake') {
++      // 只发请求，画面等 sleep 叶子回来才动：三段名与时机都由宿主/渲染端状态机决定（见 setSleep）
++      this.postSleepAction(leaf.action);
++      return;
++    }
++    if (leaf.action === 'whisper') {
++      // leaf.image 只在「配图」菜单的子项上出现：指定这一句用哪张图，其余入口不带（仍随机抽图）。
++      this.showWhisperFromMenu(leaf.image); // 立即让 host 强制新生成一句并展示（绕过节流；展示路径与周期触发一致）
++      return;
++    }
++    if (leaf.action === 'chat') {
++      this.showChatFromMenu(); // 打开对话弹窗（记忆经 host /chat 读写，浏览器/桌面同一实例共享）
++      return;
++    }
++    if (leaf.action === 'todo') {
++      this.toggleTodo(); // 打开待办面板（右键菜单入口）
++      return;
++    }
++    if (leaf.action === 'home') {
++      this.goHome(); // 停漫游/移动，清会话位置，回配置角落
++      return;
++    }
++    if (leaf.action === 'set-display') {
++      this.setPetDisplay(leaf.display); // 改这只宠物的显示位置：写 display 配置，由宿主重载生效
++      return;
++    }
++    if (leaf.action === 'reload') {
++      this.reloadDesktop(); // 请宿主重启桌面 Helper：全部桌面宠物窗口按最新配置重建
++      return;
++    }
++    if (!leaf.anim) return;
++    // 回执归属：这一段若来自第三方点播，编号跟着换源走（自播动画传 null）
++    const playbackId = typeof leaf.playbackId === 'string' && leaf.playbackId ? leaf.playbackId : null;
++    // 文字类（noMirror）朝右是镜像的：点播前强制朝左，避免文字镜像。keepFacing 时跳过（显式值优先）。
++    if (!keepFacing && S.isNoMirrorAnimation(this.animations.categories, leaf.anim) && this.facing === 'right') {
++      this.facing = 'left';
++    }
 +    // 不位移的点播（朝屏幕踏步 / 要抱抱）：只播动画，窗口位置一像素都不动。
 +    // 移植自旧加强版 sprite.js:2031 —— 新版漏了这段，导致 toward 会触发 tryMove 随机挪位。
 +    if (leaf.noMove === true) {
 +      this.playOnce(leaf.anim, playbackId);
 +      return;
 +    }
-     // 点播移动动画：走真实移动（与随机游走同一套），只有「选哪个动画」由菜单决定；挪不动则退化纯播放。
-     if (this.animations.moves.actions.some((a) => a.name === leaf.anim)) {
-       const moved = this.tryMove(leaf.anim, playbackId);
-       if (moved === false) this.playOnce(leaf.anim, playbackId);
-       // moved === true = 已有移动/抛掷在进行中（没换源）：本段不会真的播起来 → 如实回 failed/busy
-       else if (moved === true && playbackId) this.reportPlayback(playbackId, 'failed', 'busy');
-@@ -226,27 +232,88 @@ Object.assign(PetSprite.prototype, {
-       void this.chatMount.setImageFile(file);
-       return;
-     }
-     this.showChatFromMenu(file);
-   },
- 
--  /** 截一帧（主进程取宠物所在屏）；形状与浏览器侧 EncodedImage 一致，拿不到就抛给调用方决定。 */
++    // 点播移动动画：走真实移动（与随机游走同一套），只有「选哪个动画」由菜单决定；挪不动则退化纯播放。
++    if (this.animations.moves.actions.some((a) => a.name === leaf.anim)) {
++      const moved = this.tryMove(leaf.anim, playbackId);
++      if (moved === false) this.playOnce(leaf.anim, playbackId);
++      // moved === true = 已有移动/抛掷在进行中（没换源）：本段不会真的播起来 → 如实回 failed/busy
++      else if (moved === true && playbackId) this.reportPlayback(playbackId, 'failed', 'busy');
++      return;
++    }
++    this.playOnce(leaf.anim, playbackId);
++  },
++
++  closeMenu() {
++    if (this.menuClose) {
++      this.menuClose();
++      this.menuClose = null;
++    }
++    this.menuOpen = false;
++    window.__dshPetDebug.menuOpen = false;
++    this.syncInputBusy(); // 菜单关：若没有别的占用（拖拽/弹窗）则交还常规判定
++    if (!this.inputBusy()) this.setInteractive(false);
++  },
++
++  // 「查看余额」菜单：POST 动作让宿主刷新余额。结果这里什么都不用做——写叶子会让版本号变，
++  // 挂着的长轮询那一拍立刻返回并展示（同一展示路径）。数据只有一个出口（S），菜单只负责让它刷新。
++  // 不做 balanceEnabled 门控：手动请求不受开关限制，关了余额的宠物被点一次也该看到数据。
++  showBalanceFromMenu() {
++    S.postAction(BALANCE_URL)
++      .then((ok) => {
++        if (!ok) console.warn('[dsh-pet] 菜单查看余额：刷新动作未成功');
++      })
++      .catch((e) => {
++        console.error('[dsh-pet] 菜单查看余额异常', e);
++      });
++  },
++
++  // 「碎碎念」菜单：POST 动作让宿主立即新生成一句（写进 S）。动作不回文本，文本随版本号变化由
++  // 挂着的长轮询送达。手动触发不受 whisperEnabled 限制（该字段只关自动周期）。
++  // image 给了就只用这张（「配图」菜单点的是具体某张）：不在池内宿主回 unknown-image，本端只记日志。
++  showWhisperFromMenu(image) {
++    // surface 必填：本窗口就是桌面端
++    // 桌面窗口是 file://，语音接口得走 bridge 绝对地址；念不念由 say.voiceTo 决定，
++    // 本端身份在启动时已经 S.setSurface('desktop') 登记过。
++    S.setVoiceBase(BASE);
++    // 图名是配置里的中文键，必须编码（可能含空格与全角字符）
++    const pic = image ? '&image=' + encodeURIComponent(image) : '';
++    S.postAction(WHISPER_URL + '?pet=' + encodeURIComponent(this.pet.id) + '&surface=desktop' + pic)
++      .then((ok) => {
++        if (!ok)
++          console.warn('[dsh-pet] 菜单碎碎念：生成动作未成功 pet=' + this.pet.id + (image ? ' image=' + image : ''));
++      })
++      .catch((e) => {
++        console.warn('[dsh-pet] 菜单碎碎念异常', e);
++      });
++  },
++
++  // 「对话」菜单：最简输入框（shared 组件）——回车发送后弹窗消失，回复用碎碎念同款显示（说话动画 +
++  // 气泡 10s），只多一步用户输入。记忆经宿主 /chat 读写，同一实例的浏览器与桌面共享。
++  // 弹窗跟随身体命中区 this.hit（桌宠在视频中间，视频框右上角 ≠ 宠物右上角），超出视口自动夹回；
++  // 弹窗是窗口内 DOM，期间整窗保持可交互，关闭后恢复命中区穿透。
++  /** 悬停时粘贴一张图：弹窗没开就带着图打开，开着就塞进去；纯文字交给系统自己处理。 */
++  onPasteImage(e) {
++    if (!this.hoverBody) return;
++    // 焦点在输入框里是正常粘贴，抢了会把文字粘丢——那种情况弹窗自己会接
++    const active = document.activeElement;
++    if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable)) return;
++    const file = S.firstImageFromClipboard(e.clipboardData);
++    if (!file) return;
++    e.preventDefault();
++    if (this.chatMount) {
++      void this.chatMount.setImageFile(file);
++      return;
++    }
++    this.showChatFromMenu(file);
++  },
++
 +  /**
 +   * 截一帧桌面；形状与浏览器侧 EncodedImage 一致，拿不到就抛给调用方决定。
 +   *
@@ -235,11 +2460,10 @@ index 5ffa0a0..efbfca5 100644
 +   * 多屏（2026-11-12）：主进程回 tiles[] + virtual 坐标 → 这里用 canvas 按坐标拼成整张，
 +   *   上限 3840 宽（太大的图对话/模型会拒或糊），JPEG q85。
 +   */
-   async captureEncoded() {
-     if (!window.petBridge || typeof window.petBridge.captureScreen !== 'function') {
-       throw new Error('当前环境不支持截屏');
-     }
--    const shot = await window.petBridge.captureScreen();
++  async captureEncoded() {
++    if (!window.petBridge || typeof window.petBridge.captureScreen !== 'function') {
++      throw new Error('当前环境不支持截屏');
++    }
 +    // 截图范围是**全局偏好**（设置 → 全局开关）：配置里有 current/all，缺省 all。
 +    // 渲染端直接读宿主 /config（GET 不需要令牌），拿不到就按 all。
 +    let scope = 'all';
@@ -252,7 +2476,7 @@ index 5ffa0a0..efbfca5 100644
 +      /* 读不到就用 all */
 +    }
 +    const shot = await window.petBridge.captureScreen({ scope });
-     if (!shot) throw new Error('没有取到屏幕画面');
++    if (!shot) throw new Error('没有取到屏幕画面');
 +    if (!Array.isArray(shot.tiles) || shot.tiles.length <= 1 || !shot.virtual) {
 +      return {
 +        base64: shot.data,
@@ -297,37 +2521,721 @@ index 5ffa0a0..efbfca5 100644
 +    }
 +    const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
 +    const base64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
-     return {
--      base64: shot.data,
--      mediaType: shot.mediaType,
--      bytes: shot.bytes,
--      width: shot.width,
--      height: shot.height,
++    return {
 +      base64,
 +      mediaType: 'image/jpeg',
 +      bytes: Math.floor((base64.length * 3) / 4),
 +      width: canvas.width,
 +      height: canvas.height,
-       resized: true,
--      previewUrl: 'data:' + shot.mediaType + ';base64,' + shot.data,
++      resized: true,
 +      previewUrl: dataUrl,
-     };
++    };
++  },
++
++  /** 截图快捷键：弹窗开着就把图塞进当前弹窗，没开就带着图打开；截不到也开弹窗把原因写出来。 */
++  async screenshotFromShortcut() {
++    let encoded;
++    try {
++      encoded = await this.captureEncoded();
++    } catch (error) {
++      const reason = '截屏失败：' + (error && error.message ? error.message : error);
++      if (this.chatMount) {
++        this.chatMount.flash(reason);
++        return;
++      }
++      this.showChatFromMenu();
++      if (this.chatMount) this.chatMount.flash(reason);
++      return;
++    }
++    if (this.chatMount) {
++      this.chatMount.setEncoded(encoded);
++      return;
++    }
++    this.showChatFromMenu(undefined, encoded);
++  },
++
++  showChatFromMenu(image, encoded) {
++    if (this.chatMount) {
++      this.chatMount.close();
++      this.chatMount = null;
++      return; // 已开着：先关旧的
++    }
++    // 语音接口同样走 bridge 地址；念不念由 say.voiceTo 决定（本端身份启动时已 setSurface('desktop')）
++    S.setVoiceBase(BASE);
++    const m = S.mountChatDialog({
++      petId: this.pet.id,
++      baseUrl: BASE + '/chat',
++      surface: 'desktop',
++      x: Math.max(4, this.hit.getBoundingClientRect().right + 6),
++      y: Math.max(4, this.hit.getBoundingClientRect().top + 6),
++      // 拖拽落到宠物身上时直接带着图开弹窗
++      ...(image ? { initialImage: image } : {}),
++      // 截图快捷键：截到的帧是 base64，没有 File
++      ...(encoded ? { initialEncoded: encoded } : {}),
++      // 截屏：主进程取宠物所在屏的一帧（JPEG base64），形状与浏览器侧一致
++      capture: () => this.captureEncoded(),
++      // 弹窗同菜单：只允许在「窗口 ∩ 工作区」内显示，贴边时不被屏幕裁掉
++      clamp: this.visibleClampRect(),
++      onSent: () => {
++        // 发送成功：回复已写进 S → 版本号变 → 挂着的长轮询立刻返回并弹气泡
++        console.info('[dsh-pet] 对话已发送 pet=' + this.pet.id);
++      },
++      onClose: () => {
++        this.chatMount = null;
++        this.chatOpen = false;
++        window.__dshPetDebug.chatOpen = false;
++        this.syncInputBusy(); // 弹窗关：交还常规判定（菜单还开着的话仍保持忙）
++        if (!this.menuOpen) this.setInteractive(false); // 无菜单时恢复命中区穿透
++      },
++    });
++    this.chatMount = m;
++    this.chatOpen = true; // 穿透守卫：弹窗期间整窗保持可交互
++    window.__dshPetDebug.chatOpen = true;
++    this.syncInputBusy();
++    this.setInteractive(true);
++  },
++
++  /**
++   * 常驻对话框：配置 alwaysShowChatBox=true 时在桌面挂一个一直开着的输入框。
++   *
++   * 与右键「对话」的关系（2026-11-13 主人定 B 方案）：**两个独立的东西** ——
++   * 右键那个是临时弹窗（点外面就关），这个是常驻的（只有右上角小 X 关）。
++   * 点小 X 时会把配置改回 false，设置页那个开关跟着变，重启也不会再自动出现。
++   */
++  async syncPersistentChatBox() {
++    let want = false;
+     try {
+-      encoded = await this.captureEncoded();
+-    } catch (error) {
+-      const reason = '截屏失败：' + (error && error.message ? error.message : error);
+-      if (this.chatMount) {
+-        this.chatMount.flash(reason);
+-        return;
+-      }
+-      this.showChatFromMenu();
+-      if (this.chatMount) this.chatMount.flash(reason);
+-      return;
++      const r = await fetch(BASE + '/config?pet=' + encodeURIComponent(this.pet.id));
++      const cfg = await r.json();
++      const g = cfg && cfg.main ? cfg.main : null;
++      want = Boolean(g && g.alwaysShowChatBox === true);
++    } catch {
++      want = false; // 读不到配置就不挂（宁可不出现，也别出现关不掉的东西）
+     }
+-    if (this.chatMount) {
+-      this.chatMount.setEncoded(encoded);
+-      return;
++    if (want && !this.persistentChat) this.mountPersistentChat();
++    else if (!want && this.persistentChat) {
++      this.persistentChat.close();
++      this.persistentChat = null;
+     }
+-    this.showChatFromMenu(undefined, encoded);
    },
  
-   /** 截图快捷键：弹窗开着就把图塞进当前弹窗，没开就带着图打开；截不到也开弹窗把原因写出来。 */
-   async screenshotFromShortcut() {
-     let encoded;
+-  showChatFromMenu(image, encoded) {
+-    if (this.chatMount) {
+-      this.chatMount.close();
+-      this.chatMount = null;
+-      return; // 已开着：先关旧的
+-    }
+-    // 语音接口同样走 bridge 地址；念不念由 say.voiceTo 决定（本端身份启动时已 setSurface('desktop')）
++  /** 真正挂载常驻对话框（复用 shared 的对话弹窗，persistent 模式）。 */
++  mountPersistentChat() {
++    if (this.persistentChat) return;
+     S.setVoiceBase(BASE);
++    const rect = this.hit.getBoundingClientRect();
+     const m = S.mountChatDialog({
+       petId: this.pet.id,
+       baseUrl: BASE + '/chat',
+       surface: 'desktop',
+-      x: Math.max(4, this.hit.getBoundingClientRect().right + 6),
+-      y: Math.max(4, this.hit.getBoundingClientRect().top + 6),
+-      // 拖拽落到宠物身上时直接带着图开弹窗
+-      ...(image ? { initialImage: image } : {}),
+-      // 截图快捷键：截到的帧是 base64，没有 File
+-      ...(encoded ? { initialEncoded: encoded } : {}),
+-      // 截屏：主进程取宠物所在屏的一帧（JPEG base64），形状与浏览器侧一致
++      x: Math.max(4, rect.right + 6),
++      y: Math.max(4, rect.top + 6),
++      persistent: true,
++      // 截图能力与临时弹窗一致
+       capture: () => this.captureEncoded(),
+-      // 弹窗同菜单：只允许在「窗口 ∩ 工作区」内显示，贴边时不被屏幕裁掉
+       clamp: this.visibleClampRect(),
+       onSent: () => {
+-        // 发送成功：回复已写进 S → 版本号变 → 挂着的长轮询立刻返回并弹气泡
+-        console.info('[dsh-pet] 对话已发送 pet=' + this.pet.id);
++        console.info('[dsh-pet] 常驻对话框已发送 pet=' + this.pet.id);
+       },
+       onClose: () => {
+-        this.chatMount = null;
+-        this.chatOpen = false;
+-        window.__dshPetDebug.chatOpen = false;
+-        this.syncInputBusy(); // 弹窗关：交还常规判定（菜单还开着的话仍保持忙）
+-        if (!this.menuOpen) this.setInteractive(false); // 无菜单时恢复命中区穿透
++        this.persistentChat = null;
++        // 点小 X 关闭 → 配置同步改回 false，设置页开关跟着变
++        this.saveChatBoxOff();
++        // 交还穿透守卫：没有临时弹窗、菜单也没开时恢复命中区穿透
++        if (!this.chatMount) {
++          this.chatOpen = false;
++          window.__dshPetDebug.chatOpen = false;
++          this.syncInputBusy();
++          this.syncInputRegions();
++          if (!this.menuOpen) this.setInteractive(false);
++        }
+       },
+     });
+-    this.chatMount = m;
+-    this.chatOpen = true; // 穿透守卫：弹窗期间整窗保持可交互
++    this.persistentChat = m;
++    // 穿透守卫：与临时弹窗同一套（chatOpen=true 时整窗不穿透，并把 .dsh-pet-chat
++    // 登记成可点矩形）。漏了这三行，框会「看得见但点不动」——2026-11-13 实测踩到。
++    this.chatOpen = true;
+     window.__dshPetDebug.chatOpen = true;
+     this.syncInputBusy();
++    this.syncInputRegions();
+     this.setInteractive(true);
+   },
+ 
+-  // 快捷键「按住 M 说话」的两端：按下时若没有弹窗就先开一个，再让它开录；松开只收尾、不关窗，
+-  // 识别结果落进输入框等用户确认（不自动发送）。
+-  startHearChat() {
+-    if (!this.chatMount) this.showChatFromMenu();
+-    if (this.chatMount) this.chatMount.startHear();
+-  },
+-
+-  stopHearChat() {
+-    if (this.chatMount) this.chatMount.stopHear();
+-  },
+-
+-  // 待办面板开关：面板占气泡槽（优先级最高），期间整窗保持可交互，关闭后交还命中区穿透。
+-  // 与浏览器半侧共用 shared/todo/panel，只有接口基址不同（桌面是 file:// 页面，必须绝对地址）。
+-  toggleTodo() {
+-    if (this.todoPanel) {
+-      this.closeTodo();
+-      return;
+-    }
+-    const panel = S.createTodoPanel({
+-      baseUrl: BASE + '/todos',
+-      onClose: () => this.closeTodo(),
+-      // 点宠物本体不收起：拖它走是常见需求，收起就没法一边看清单一边挪位置。
+-      keepOpenOn: (target) => typeof target?.closest === 'function' && target.closest('.pet-hit') !== null,
+-    });
+-    // replaceChildren 而不是 appendChild：气泡里还留着上一次渲染的行（碎碎念/余额），
+-    // 而 renderBubble 在面板开着时会提前返回、走不到清空那一步，不清就会叠在面板上方。
+-    this.bubble.replaceChildren(panel.el);
+-    this.todoPanel = panel;
+-    this.todoOpen = true;
+-    window.__dshPetDebug.todoOpen = true;
+-    this.renderBubble();
+-    this.syncInputBusy();
+-    this.setInteractive(true);
+-  },
+-
+-  // 收起待办面板：摘掉面板节点、撤掉气泡变体类，再把槽位交回正常判定。
+-  closeTodo() {
+-    const panel = this.todoPanel;
+-    if (!panel) return;
+-    panel.dispose();
+-    this.todoPanel = null;
+-    this.todoOpen = false;
+-    window.__dshPetDebug.todoOpen = false;
+-    this.renderBubble();
+-    if (!this.menuOpen && !this.chatOpen) this.setInteractive(false);
+-  },
+-
+-  // 「回到初始位置」菜单：停掉漫游/移动，清掉会话位置，回到配置角落
+-  goHome() {
+-    this.stopThrow();
+-    this.stopMove();
+-    this.customPos = null;
+-    this.position();
+-  },
+-
+-  // 「重载配置」菜单：请宿主重启桌面 Helper，与设置页「保存」同一条重启路径（宿主 POST /reload →
+-  // syncDesktop）。不在渲染端就地重拉：窗口数量/display/size 由宿主按 DSH_PET_PETS 建，且全局轮询是
+-  // 一次性启动的（loopsStarted），就地重建会漏启新循环或留下旧定时器。
+-  // 本请求由即将被重启的进程发出，响应可能永远不回（宿主杀进程时回调地址已失效），故不 await、
+-  // 不重试，失败只记日志——重载本身就是把本进程换掉。
+-  reloadDesktop() {
+-    fetch(BASE + '/reload', { method: 'POST' }).catch((e) => {
+-      console.warn('[dsh-pet] 重载配置请求失败（宿主不可达？）', e);
+-    });
+-  },
+-
+-  // 「显示位置」菜单：改这一只宠物的 display，写它自己的配置，再由宿主重载生效。取值直接来自菜单项，
+-  // 渲染端不做推导（当前状态以配置为准）。不就地开关窗：窗口是进程启动时按 DSH_PET_PETS 一次性建的。
+-  // 与 reloadDesktop 同一处境：选「仅网页/都不」时本进程会在重载中被换掉，故不 await、不重试。
+-  setPetDisplay(display) {
+-    if (!display) return;
+-    fetch(BASE + '/pet-display', {
+-      method: 'POST',
++  /** 把「常驻对话框」配置写成 false（点小 X 时用）。 */
++  saveChatBoxOff() {
++    fetch(BASE + '/config?pet=' + encodeURIComponent(this.pet.id), {
++      method: 'PUT',
+       headers: { 'content-type': 'application/json' },
+-      body: JSON.stringify({ id: this.pet.id, display }),
+-    }).catch((e) => {
+-      console.warn('[dsh-pet] 显示位置请求失败（宿主不可达？）', e);
++      body: JSON.stringify({ alwaysShowChatBox: false }),
++    }).catch(() => {
++      /* 写不进去也不影响界面：下次启动会按配置重新判断 */
+     });
+   },
+ 
+-  /**
+-   * 自定义节点树 → DOM（custom 形态的渲染器）。
+-   *
+-   * tag 与样式白名单在 shared 的解析层已裁过，这里只做映射：不用 innerHTML，文本走 createTextNode，
+-   * 第三方内容因而没有注入面。样式键是 camelCase，直接赋给 el.style 即可。
+-   */
+-  renderTree(node) {
+-    const el = document.createElement(node.tag);
+-    if (node.style) {
+-      for (const [key, value] of Object.entries(node.style)) el.style[key] = value;
+-    }
+-    if (node.tag === 'img') {
+-      el.src = node.src || '';
+-      el.alt = '';
+-      return el;
+-    }
+-    // 文本与子节点可同时存在：先文本、后子节点（与 textContent + appendChild 的顺序一致）
+-    if (node.text) el.appendChild(document.createTextNode(node.text));
+-    for (const child of node.children || []) el.appendChild(this.renderTree(child));
+-    return el;
+-  },
+-});
++  // 快捷键「按住 M 说话」的两端：按下时若没有弹窗就先开一个，再让它开录；松开只收尾、不关窗，
++  // 识别结果落进输入框等用户确认（不自动发送）。
++  startHearChat() {
++    if (!this.chatMount) this.showChatFromMenu();
++    if (this.chatMount) this.chatMount.startHear();
++  },
++
++  stopHearChat() {
++    if (this.chatMount) this.chatMount.stopHear();
++  },
++
++  // 待办面板开关：面板占气泡槽（优先级最高），期间整窗保持可交互，关闭后交还命中区穿透。
++  // 与浏览器半侧共用 shared/todo/panel，只有接口基址不同（桌面是 file:// 页面，必须绝对地址）。
++  toggleTodo() {
++    if (this.todoPanel) {
++      this.closeTodo();
++      return;
++    }
++    const panel = S.createTodoPanel({
++      baseUrl: BASE + '/todos',
++      onClose: () => this.closeTodo(),
++      // 点宠物本体不收起：拖它走是常见需求，收起就没法一边看清单一边挪位置。
++      keepOpenOn: (target) => typeof target?.closest === 'function' && target.closest('.pet-hit') !== null,
++    });
++    // replaceChildren 而不是 appendChild：气泡里还留着上一次渲染的行（碎碎念/余额），
++    // 而 renderBubble 在面板开着时会提前返回、走不到清空那一步，不清就会叠在面板上方。
++    this.bubble.replaceChildren(panel.el);
++    this.todoPanel = panel;
++    this.todoOpen = true;
++    window.__dshPetDebug.todoOpen = true;
++    this.renderBubble();
++    this.syncInputBusy();
++    this.setInteractive(true);
++  },
++
++  // 收起待办面板：摘掉面板节点、撤掉气泡变体类，再把槽位交回正常判定。
++  closeTodo() {
++    const panel = this.todoPanel;
++    if (!panel) return;
++    panel.dispose();
++    this.todoPanel = null;
++    this.todoOpen = false;
++    window.__dshPetDebug.todoOpen = false;
++    this.renderBubble();
++    if (!this.menuOpen && !this.chatOpen) this.setInteractive(false);
++  },
++
++  // 「回到初始位置」菜单：停掉漫游/移动，清掉会话位置，回到配置角落
++  goHome() {
++    this.stopThrow();
++    this.stopMove();
++    this.customPos = null;
++    this.position();
++  },
++
++  // 「重载配置」菜单：请宿主重启桌面 Helper，与设置页「保存」同一条重启路径（宿主 POST /reload →
++  // syncDesktop）。不在渲染端就地重拉：窗口数量/display/size 由宿主按 DSH_PET_PETS 建，且全局轮询是
++  // 一次性启动的（loopsStarted），就地重建会漏启新循环或留下旧定时器。
++  // 本请求由即将被重启的进程发出，响应可能永远不回（宿主杀进程时回调地址已失效），故不 await、
++  // 不重试，失败只记日志——重载本身就是把本进程换掉。
++  reloadDesktop() {
++    fetch(BASE + '/reload', { method: 'POST' }).catch((e) => {
++      console.warn('[dsh-pet] 重载配置请求失败（宿主不可达？）', e);
++    });
++  },
++
++  // 「显示位置」菜单：改这一只宠物的 display，写它自己的配置，再由宿主重载生效。取值直接来自菜单项，
++  // 渲染端不做推导（当前状态以配置为准）。不就地开关窗：窗口是进程启动时按 DSH_PET_PETS 一次性建的。
++  // 与 reloadDesktop 同一处境：选「仅网页/都不」时本进程会在重载中被换掉，故不 await、不重试。
++  setPetDisplay(display) {
++    if (!display) return;
++    fetch(BASE + '/pet-display', {
++      method: 'POST',
++      headers: { 'content-type': 'application/json' },
++      body: JSON.stringify({ id: this.pet.id, display }),
++    }).catch((e) => {
++      console.warn('[dsh-pet] 显示位置请求失败（宿主不可达？）', e);
++    });
++  },
++
++  /**
++   * 自定义节点树 → DOM（custom 形态的渲染器）。
++   *
++   * tag 与样式白名单在 shared 的解析层已裁过，这里只做映射：不用 innerHTML，文本走 createTextNode，
++   * 第三方内容因而没有注入面。样式键是 camelCase，直接赋给 el.style 即可。
++   */
++  renderTree(node) {
++    const el = document.createElement(node.tag);
++    if (node.style) {
++      for (const [key, value] of Object.entries(node.style)) el.style[key] = value;
++    }
++    if (node.tag === 'img') {
++      el.src = node.src || '';
++      el.alt = '';
++      return el;
++    }
++    // 文本与子节点可同时存在：先文本、后子节点（与 textContent + appendChild 的顺序一致）
++    if (node.text) el.appendChild(document.createTextNode(node.text));
++    for (const child of node.children || []) el.appendChild(this.renderTree(child));
++    return el;
++  },
++});
 diff --git a/runtime/electron-helper/sprite/motion.js b/runtime/electron-helper/sprite/motion.js
-index 13aa3b5..a4fb68f 100644
+index 13aa3b5..470bf10 100644
 --- a/runtime/electron-helper/sprite/motion.js
 +++ b/runtime/electron-helper/sprite/motion.js
-@@ -4,44 +4,281 @@
-  * PetSprite 由 sprite.js 定义，本文件只往原型上挂方法，必须在其后加载。
-  * 每条驱动只管自己的帧句柄与世代号；停止由调用方决定，互不 import。
-  * @module dsh-pet/runtime/electron-helper/sprite-motion
-  */
- 'use strict';
- 
+@@ -1,312 +1,560 @@
+-/**
+- * 运动驱动：拖拽跟随、抛掷、位置指令与 Q 弹挤压的帧循环。
+- *
+- * PetSprite 由 sprite.js 定义，本文件只往原型上挂方法，必须在其后加载。
+- * 每条驱动只管自己的帧句柄与世代号；停止由调用方决定，互不 import。
+- * @module dsh-pet/runtime/electron-helper/sprite-motion
+- */
+-'use strict';
+-
+-Object.assign(PetSprite.prototype, {
+-  startMoveDrive(el) {
+-    const pm = this.pendingMove;
+-    if (!pm || this.moveRef !== null) return;
+-    this.pendingMove = null;
+-    const { startRatio, startYRatio, targetRatio, leadSec, tailSec } = pm;
+-    const duration = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 10.09;
+-    const travelWindow = Math.max(0.1, duration - leadSec - tailSec);
+-    const token = ++this.moveToken;
+-    const W = VIEW.w;
+-    const H = VIEW.h;
+-    const step = () => {
+-      if (this.moveToken !== token) return;
+-      const t = el.currentTime || 0;
+-      let ratioX;
+-      if (t <= leadSec) ratioX = startRatio;
+-      else if (t >= duration - tailSec) ratioX = targetRatio;
+-      // 按规划落点插值而不是 dir × 距离：minDist/maxDist 为负时符号必须保留，
+-      // 否则规划往左、驱动往右，走完再跳回原本的方向。
+-      else ratioX = startRatio + (targetRatio - startRatio) * ((t - leadSec) / travelWindow);
+-      // 移动的是窗口（宠物包围盒跟随）；本体在窗口内的偏移由 sendBounds 按钳制情况算
+-      this.sendBounds(ratioX * W - this.halfW, startYRatio * H - this.halfH);
+-      if (t < duration - tailSec) {
+-        this.moveRef = requestAnimationFrame(step);
+-      } else {
+-        this.moveRef = null;
+-        this.customPos = { rx: targetRatio, ry: startYRatio };
+-      }
+-    };
+-    this.moveRef = requestAnimationFrame(step);
+-  },
+-
+-  stopMove() {
+-    this.pendingMove = null;
+-    this.moveToken++;
+-    if (this.moveRef !== null) {
+-      cancelAnimationFrame(this.moveRef);
+-      this.moveRef = null;
+-    }
+-    // 位置指令的弹簧也是自主移动：停走路时一并停掉，否则两套运动系统会同时改窗口位置。
+-    this.stopPosFollow();
+-  },
+-
+-  // 拖拽抛掷物理（弹簧跟手 + 甩抛 + 重力反弹）
+-  stopDragFollow() {
+-    this.dragFollowToken++;
+-    if (this.dragFollow !== null) {
+-      cancelAnimationFrame(this.dragFollow);
+-      this.dragFollow = null;
+-    }
+-    this.dragTarget = null;
+-    this.dragVel = { vx: 0, vy: 0 };
+-  },
+-
+-  /** rAF 弹簧跟随：窗口朝拖拽目标过阻尼追赶（不再硬贴指针），抹平高频抖动 */
+-  startDragFollow() {
+-    if (this.dragFollow !== null) return;
+-    const token = ++this.dragFollowToken;
+-    let last = performance.now();
+-    const step = () => {
+-      if (this.dragFollowToken !== token) return;
+-      const target = this.dragTarget;
+-      if (!target) {
+-        this.dragFollow = null;
+-        return;
+-      }
+-      const now = performance.now();
+-      const dt = Math.min((now - last) / 1000, 1 / 30);
+-      last = now;
+-      const vel = this.dragVel;
+-      let x = this.pos.x;
+-      let y = this.pos.y;
+-      vel.vx = S.springStep(vel.vx, x, target.x, dt, this.physics.throwPower);
+-      vel.vy = S.springStep(vel.vy, y, target.y, dt, this.physics.throwPower);
+-      x += vel.vx * dt;
+-      y += vel.vy * dt;
+-      this.sendBounds(x, y); // 移动的是窗口（this.pos 实时更新）；本体偏移由 sendBounds 统一算
+-      this.dragFollow = requestAnimationFrame(step);
+-    };
+-    this.dragFollow = requestAnimationFrame(step);
+-  },
+-
+-  /** 停止抛掷（空中被抓/点菜单/回家时定格在当前落点）。必须同时清 throwState——否则「抓住后温柔放下」
+-   *  会残留最后一次飞行速度，静止的宠物点一下就被误判成飞行中。 */
+-  stopThrow() {
+-    this.throwToken++;
+-    if (this.throwRef !== null) {
+-      cancelAnimationFrame(this.throwRef);
+-      this.throwRef = null;
+-    }
+-    this.throwState = null;
+-  },
+-
+-  /** 抛掷驱动：重力 + 边缘反弹 + 落地摩擦，落定后写入 customPos */
+-  startThrow(px, py, vx, vy) {
+-    this.stopDragFollow();
+-    this.stopMove();
+-    // 边界 = 工作区并集：空洞是墙，屏缝不是墙（跨屏弹跳照旧）。confineToScreen 开启时改为锁定
+-    // 松手这一刻所在的那块屏，飞行途中不重取；relayout 改了屏数时由 throwStepRegion 退回不锁定。
+-    const lockScreen = this.confineToScreen ? S.screenOfBox(this.throwSpaceOf(), px, py) : -1;
+-    const token = ++this.throwToken;
+-    let state = { x: px, y: py, vx, vy };
+-    let last = performance.now();
+-    let prevGrounded = false; // 落地 Q 弹：只在空中→地面转换帧触发一次
+-    const step = () => {
+-      if (this.throwToken !== token) return;
+-      const now = performance.now();
+-      const dt = (now - last) / 1000;
+-      last = now;
+-      const fallingVy = state.vy; // 本帧积分前的竖直速度（正=下落）：即落地冲击速度
+-      // 每帧重取：显示器变化时 relayout() 会让缓存失效，res.screen 必须与这一份对应
+-      const sp = this.throwSpaceOf();
+-      // 细分积分：弹弓没有速度上限，一帧可能跨过上百 px；不拆会跳过落地/反弹那几帧，
+-      // Q 弹、地面摩擦与 atRest 判定都会漏。普通甩抛算出 1 步，与单步积分逐位相同。
+-      const substeps = S.throwSubsteps(state.vx, state.vy, dt);
+-      let res = S.throwStepRegion(state, dt / substeps, sp, this.physics, lockScreen);
+-      for (let i = 1; i < substeps && !res.atRest; i++) {
+-        res = S.throwStepRegion(res, dt / substeps, sp, this.physics, lockScreen);
+-      }
+-      state = { x: res.x, y: res.y, vx: res.vx, vy: res.vy };
+-      this.throwState = state;
+-      // 宠物间碰撞（仅 petCollision 开启）：飞行中的自己撞到其它宠物 → 动量弹开
+-      if (this.physics && this.physics.petCollision) {
+-        const myBody = S.bodyPixelBox({ x: state.x, y: state.y, size: this.size, bottomPad: this.bottomPad });
+-        for (const pid of Object.keys(this.others)) {
+-          const o = this.others[pid];
+-          if (!o || !o.size) continue;
+-          const otherBody = S.bodyPixelBox({ x: o.x, y: o.y, size: o.size, bottomPad: o.bottomPad });
+-          if (!S.rectsOverlap(myBody, otherBody)) continue;
+-          const hit = S.collidePet(
+-            { x: state.x, y: state.y, vx: state.vx, vy: state.vy, size: this.size },
+-            { x: o.x, y: o.y, vx: o.vx, vy: o.vy, size: o.size },
+-          );
+-          if (hit) {
+-            // 飞行方：按动量结果继续弹开；被撞方：主进程转发给目标窗口 → 目标窗 startThrow
+-            state.vx = hit.fvx;
+-            state.vy = hit.fvy;
+-            this.throwState = state;
+-            if (window.petBridge && window.petBridge.reportCollide) {
+-              // 被撞方初速同为 broker 物理像素协议：×scale
+-              window.petBridge.reportCollide(pid, toScreen(hit.hvx), toScreen(hit.hvy));
+-            }
+-            break; // 一帧只处理一次碰撞（避免连锁触发抖动）
+-          }
+-        }
+-      }
+-      this.sendBounds(res.x, res.y);
+-      // 落地 Q 弹：只在空中→地面转换帧触发一次，力度随冲击速度；「地面」是当前所在屏的底边。
+-      const curBounds = sp.bounds[res.screen] || sp.bounds[0];
+-      const grounded = curBounds ? res.y >= curBounds.maxY - 1 : false;
+-      if (res.bounced && grounded && !prevGrounded) {
+-        const frontEl = this.front === 0 ? this.videoA : this.videoB;
+-        this.startSquash(frontEl, S.landingSquash(fallingVy));
+-      }
+-      prevGrounded = grounded;
+-      if (res.atRest) {
+-        this.throwRef = null;
+-        this.throwState = null;
+-        this.customPos = { rx: (this.pos.x + this.halfW) / VIEW.w, ry: (this.pos.y + this.halfH) / VIEW.h };
+-        window.__dshPetDebug.lastDragRelease = { x: this.pos.x, y: this.pos.y };
+-        return;
+-      }
+-      this.throwRef = requestAnimationFrame(step);
+-    };
+-    this.throwRef = requestAnimationFrame(step);
+-  },
+-
+-  // 位置 / 抛掷指令（POST /position、POST /throw）
+-  stopPosFollow() {
+-    this.posFollowToken++;
+-    if (this.posFollow !== null) {
+-      cancelAnimationFrame(this.posFollow);
+-      this.posFollow = null;
+-    }
+-  },
+-
+-  /**
+-   * 位置指令：把宠物中心挪到归一化坐标 (rx, ry)，与 customPos 同一套语义。
+-   * mode 三选一：instant 一帧到位；spring 走过阻尼弹簧；line 在 duration 毫秒里直线走完
+-   * （duration <= 0 等同 instant）。用户正按着宠物时整拍静默丢弃——手指底下的东西不该跑。
+-   * 归一化空间是工作区并集的外接矩形，落点会被夹到 AREAS 并集（空洞不可达）。
+-   */
+-  moveToCenter(rx, ry, mode, duration) {
+-    if (this.dragState.active) return; // 用户交互优先
+-    this.stopThrow(); // 先显式接管：停掉飞行与走路（stopMove 顺带停掉上一次的位置跟随）
+-    this.stopMove();
+-    // 归一化空间是外接矩形，不规则布局里含大片空洞；position() 的 customPos 分支零夹取，
+-    // 不夹的话落进空洞的坐标会把宠物放进看不见的地方。鼠标拖拽到不了那里不是因为代码在拦，
+-    // 而是光标物理上出不去屏幕——位置接口必须自己补这道守卫：把身体中心夹到 AREAS 并集。
+-    const c = S.clampPointToRegion(AREAS, rx * VIEW.w, ry * VIEW.h);
+-    // 夹取后的比例才是要写进 customPos 的值：position() 会按它重算窗口位置。
+-    const fx = c.x / VIEW.w;
+-    const fy = c.y / VIEW.h;
+-    const px = c.x - this.halfW;
+-    const py = c.y - this.halfH;
+-    if (mode === 'instant' || (mode === 'line' && duration <= 0)) {
+-      this.sendBounds(px, py);
+-      this.customPos = { rx: fx, ry: fy };
+-      return;
+-    }
+-    const token = ++this.posFollowToken;
+-    if (mode === 'line') {
+-      // 直线补间：在像素空间插值——按归一化比例插值会把斜线走歪（外接矩形不是正方形）
+-      const fromX = this.pos.x;
+-      const fromY = this.pos.y;
+-      const t0 = performance.now();
+-      const step = () => {
+-        if (this.posFollowToken !== token) return;
+-        const p = Math.min((performance.now() - t0) / duration, 1);
+-        if (p >= 1) {
+-          // 精确落位：终点不留残余偏差（弹簧那条靠收敛阈值收尾，这条靠 p 到 1）
+-          this.posFollow = null;
+-          this.sendBounds(px, py);
+-          this.customPos = { rx: fx, ry: fy };
+-          return;
+-        }
+-        this.sendBounds(fromX + (px - fromX) * p, fromY + (py - fromY) * p);
+-        this.posFollow = requestAnimationFrame(step);
+-      };
+-      this.posFollow = requestAnimationFrame(step);
+-      return;
+-    }
+-    // spring：过阻尼弹簧跟随——没有行程时间，靠收敛判定自己收尾
+-    let last = performance.now();
+-    const vel = { vx: 0, vy: 0 };
+-    const step = () => {
+-      if (this.posFollowToken !== token) return;
+-      const now = performance.now();
+-      const dt = Math.min((now - last) / 1000, 1 / 30);
+-      last = now;
+-      let x = this.pos.x;
+-      let y = this.pos.y;
+-      vel.vx = S.springStep(vel.vx, x, px, dt, this.physics.throwPower);
+-      vel.vy = S.springStep(vel.vy, y, py, dt, this.physics.throwPower);
+-      x += vel.vx * dt;
+-      y += vel.vy * dt;
+-      this.sendBounds(x, y);
+-      // 收敛判定：足够近且足够慢 → 精确落位并提交。拖拽跟手靠指针松手结束，这条得自己判。
+-      if (Math.abs(px - x) < 0.5 && Math.abs(py - y) < 0.5 && Math.abs(vel.vx) < 1 && Math.abs(vel.vy) < 1) {
+-        this.posFollow = null;
+-        this.sendBounds(px, py);
+-        this.customPos = { rx: fx, ry: fy };
+-        return;
+-      }
+-      this.posFollow = requestAnimationFrame(step);
+-    };
+-    this.posFollow = requestAnimationFrame(step);
+-  },
+-
+-  /**
+-   * 抛掷指令：角度（度，0 = 正右，逆时针为正）+ 力度倍率 → 初速度，交给 startThrow；
+-   * 下游的重力/反弹/摩擦/落地 Q 弹/跨窗碰撞全是既有行为。
+-   */
+-  throwWith(angleDeg, power) {
+-    if (this.dragState.active) return; // 用户交互优先
+-    const v = S.throwVelocity(angleDeg, power);
+-    this.startThrow(this.pos.x, this.pos.y, v.vx, v.vy);
+-  },
+-
+-  /** 被撞回调（跨窗碰撞 broker 转发）：停当前动作，从落点以新初速抛出去（全复用现有物理） */
+-  onDeskHit(vx, vy) {
+-    this.stopMove();
+-    this.stopDragFollow();
+-    this.stopThrow();
+-    this.startThrow(this.pos.x, this.pos.y, vx, vy);
+-  },
+-
+-  /** Q 弹挤压：前台视频垂直压扁（贴地锚定再回弹），曲线在 shared。depth = 下压幅度
+-   *  （点击固定 0.55，落地按冲击速度动态取）；reduce-motion 时跳过。 */
+-  startSquash(el, depth = S.SQ_SQUASH) {
+-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+-    const token = ++this.squashToken;
+-    if (this.squashRef !== null) cancelAnimationFrame(this.squashRef);
+-    const origin = el.style.transformOrigin;
+-    el.style.transformOrigin = 'bottom';
+-    const t0 = performance.now();
+-    const step = () => {
+-      if (this.squashToken !== token) return;
+-      const u = Math.min((performance.now() - t0) / S.SQ_DURATION_MS, 1);
+-      const scale = S.squashScale(u, depth);
+-      el.style.transform = (this.facing === 'right' ? 'scaleX(-1) ' : '') + 'scaleY(' + scale + ')';
+-      if (u < 1) {
+-        this.squashRef = requestAnimationFrame(step);
+-      } else {
+-        this.squashRef = null;
+-        el.style.transformOrigin = origin;
+-        // 恢复纯镜像（若期间 switchTo 重置过 transform，也以镜像为准）
+-        el.style.transform = this.facing === 'right' ? 'scaleX(-1)' : '';
+-      }
+-    };
+-    this.squashRef = requestAnimationFrame(step);
+-  },
+-
+-  stopSquash() {
+-    this.squashToken++;
+-    if (this.squashRef !== null) {
+-      cancelAnimationFrame(this.squashRef);
+-      this.squashRef = null;
+-    }
+-  },
+-
+-  // 点击 vs 拖拽（阈值/抓取偏移/释放回循环待机；移动的是窗口）
+-});
++/**
++ * 运动驱动：拖拽跟随、抛掷、位置指令与 Q 弹挤压的帧循环。
++ *
++ * PetSprite 由 sprite.js 定义，本文件只往原型上挂方法，必须在其后加载。
++ * 每条驱动只管自己的帧句柄与世代号；停止由调用方决定，互不 import。
++ * @module dsh-pet/runtime/electron-helper/sprite-motion
++ */
++'use strict';
++
 +/**
 + * 跨池动画的实测数据（ffmpeg 帧差法，5fps，2026-11-11 测 10.04s 素材）。
 + *
@@ -350,7 +3258,7 @@ index 13aa3b5..a4fb68f 100644
 +  原地漂浮踏步: { leadSec: 0.6, tailSec: 0.8 },
 +};
 +
- Object.assign(PetSprite.prototype, {
++Object.assign(PetSprite.prototype, {
 +  /**
 +   * [PATCH 0013] 位移驱动：**按动画元素的时间轴插值**（旧加强版 startMoveDrive 的移植）。
 +   *
@@ -362,13 +3270,11 @@ index 13aa3b5..a4fb68f 100644
 +   * travelSec：竖向踏步没有起势/收势，用"距离/150px·s"单独定迈步时长（0.8~8s），
 +   * 到点直接收掉动画（cutAtEnd）。水平/斜向走动画的完整迈步段，不单独给。
 +   */
-   startMoveDrive(el) {
-     const pm = this.pendingMove;
-     if (!pm || this.moveRef !== null) return;
-     this.pendingMove = null;
-     const { startRatio, startYRatio, targetRatio, leadSec, tailSec } = pm;
--    const duration = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 10.09;
--    const travelWindow = Math.max(0.1, duration - leadSec - tailSec);
++  startMoveDrive(el) {
++    const pm = this.pendingMove;
++    if (!pm || this.moveRef !== null) return;
++    this.pendingMove = null;
++    const { startRatio, startYRatio, targetRatio, leadSec, tailSec } = pm;
 +    const targetYRatio = pm.targetYRatio === undefined ? startYRatio : pm.targetYRatio;
 +    const travelSec = Number(pm.travelSec) > 0 ? Number(pm.travelSec) : null;
 +    // 不加速动画（2026-11-09 定稿：用户明确否决倍速，2 倍速"又快又笨"）
@@ -400,23 +3306,14 @@ index 13aa3b5..a4fb68f 100644
 +    const useClock = travelSec !== null;
 +    const clockStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
 +    const animStart = Number(el.currentTime) || 0;
-     const token = ++this.moveToken;
-     const W = VIEW.w;
-     const H = VIEW.h;
-     const step = () => {
-       if (this.moveToken !== token) return;
--      const t = el.currentTime || 0;
++    const token = ++this.moveToken;
++    const W = VIEW.w;
++    const H = VIEW.h;
++    const step = () => {
++      if (this.moveToken !== token) return;
 +      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
 +      const t = useClock ? (now - clockStart) / 1000 : Math.max(0, (Number(el.currentTime) || 0) - animStart);
-       let ratioX;
--      if (t <= leadSec) ratioX = startRatio;
--      else if (t >= duration - tailSec) ratioX = targetRatio;
--      // 按规划落点插值而不是 dir × 距离：minDist/maxDist 为负时符号必须保留，
--      // 否则规划往左、驱动往右，走完再跳回原本的方向。
--      else ratioX = startRatio + (targetRatio - startRatio) * ((t - leadSec) / travelWindow);
--      // 移动的是窗口（宠物包围盒跟随）；本体在窗口内的偏移由 sendBounds 按钳制情况算
--      this.sendBounds(ratioX * W - this.halfW, startYRatio * H - this.halfH);
--      if (t < duration - tailSec) {
++      let ratioX;
 +      let ratioY;
 +      if (t <= leadSec) {
 +        ratioX = startRatio;
@@ -433,10 +3330,9 @@ index 13aa3b5..a4fb68f 100644
 +      const safe = S.clampPointToRegion(AREAS, ratioX * W, ratioY * H);
 +      this.sendBounds(safe.x - this.halfW, safe.y - this.halfH);
 +      if (t < arriveAt) {
-         this.moveRef = requestAnimationFrame(step);
-       } else {
-         this.moveRef = null;
--        this.customPos = { rx: targetRatio, ry: startYRatio };
++        this.moveRef = requestAnimationFrame(step);
++      } else {
++        this.moveRef = null;
 +        this.customPos = { rx: targetRatio, ry: targetYRatio };
 +        // 收势：到位后**先让动画继续演 tailSec 秒**再切待机（以前是立刻切，收势永远看不到）
 +        const pinAfterTail = () => {
@@ -467,11 +3363,11 @@ index 13aa3b5..a4fb68f 100644
 +            /* 收尾失败不影响位移 */
 +          }
 +        }
-       }
-     };
-     this.moveRef = requestAnimationFrame(step);
-   },
- 
++      }
++    };
++    this.moveRef = requestAnimationFrame(step);
++  },
++
 +  /**
 +   * [PATCH 0013] 边播动画边走到 (rx, ry) —— 旧加强版 moveByAnimation 的移植。
 +   *
@@ -609,33 +3505,169 @@ index 13aa3b5..a4fb68f 100644
 +    this.switchTo(animName, !pm.loop);
 +  },
 +
-   stopMove() {
-     this.pendingMove = null;
-     this.moveToken++;
-     if (this.moveRef !== null) {
-       cancelAnimationFrame(this.moveRef);
-       this.moveRef = null;
-@@ -186,25 +423,36 @@ Object.assign(PetSprite.prototype, {
-   /**
-    * 位置指令：把宠物中心挪到归一化坐标 (rx, ry)，与 customPos 同一套语义。
-    * mode 三选一：instant 一帧到位；spring 走过阻尼弹簧；line 在 duration 毫秒里直线走完
-    * （duration <= 0 等同 instant）。用户正按着宠物时整拍静默丢弃——手指底下的东西不该跑。
-    * 归一化空间是工作区并集的外接矩形，落点会被夹到 AREAS 并集（空洞不可达）。
-    */
--  moveToCenter(rx, ry, mode, duration) {
++  stopMove() {
++    this.pendingMove = null;
++    this.moveToken++;
++    if (this.moveRef !== null) {
++      cancelAnimationFrame(this.moveRef);
++      this.moveRef = null;
++    }
++    // 位置指令的弹簧也是自主移动：停走路时一并停掉，否则两套运动系统会同时改窗口位置。
++    this.stopPosFollow();
++  },
++
++  // 拖拽抛掷物理（弹簧跟手 + 甩抛 + 重力反弹）
++  stopDragFollow() {
++    this.dragFollowToken++;
++    if (this.dragFollow !== null) {
++      cancelAnimationFrame(this.dragFollow);
++      this.dragFollow = null;
++    }
++    this.dragTarget = null;
++    this.dragVel = { vx: 0, vy: 0 };
++  },
++
++  /** rAF 弹簧跟随：窗口朝拖拽目标过阻尼追赶（不再硬贴指针），抹平高频抖动 */
++  startDragFollow() {
++    if (this.dragFollow !== null) return;
++    const token = ++this.dragFollowToken;
++    let last = performance.now();
++    const step = () => {
++      if (this.dragFollowToken !== token) return;
++      const target = this.dragTarget;
++      if (!target) {
++        this.dragFollow = null;
++        return;
++      }
++      const now = performance.now();
++      const dt = Math.min((now - last) / 1000, 1 / 30);
++      last = now;
++      const vel = this.dragVel;
++      let x = this.pos.x;
++      let y = this.pos.y;
++      vel.vx = S.springStep(vel.vx, x, target.x, dt, this.physics.throwPower);
++      vel.vy = S.springStep(vel.vy, y, target.y, dt, this.physics.throwPower);
++      x += vel.vx * dt;
++      y += vel.vy * dt;
++      this.sendBounds(x, y); // 移动的是窗口（this.pos 实时更新）；本体偏移由 sendBounds 统一算
++      this.dragFollow = requestAnimationFrame(step);
++    };
++    this.dragFollow = requestAnimationFrame(step);
++  },
++
++  /** 停止抛掷（空中被抓/点菜单/回家时定格在当前落点）。必须同时清 throwState——否则「抓住后温柔放下」
++   *  会残留最后一次飞行速度，静止的宠物点一下就被误判成飞行中。 */
++  stopThrow() {
++    this.throwToken++;
++    if (this.throwRef !== null) {
++      cancelAnimationFrame(this.throwRef);
++      this.throwRef = null;
++    }
++    this.throwState = null;
++  },
++
++  /** 抛掷驱动：重力 + 边缘反弹 + 落地摩擦，落定后写入 customPos */
++  startThrow(px, py, vx, vy) {
++    this.stopDragFollow();
++    this.stopMove();
++    // 边界 = 工作区并集：空洞是墙，屏缝不是墙（跨屏弹跳照旧）。confineToScreen 开启时改为锁定
++    // 松手这一刻所在的那块屏，飞行途中不重取；relayout 改了屏数时由 throwStepRegion 退回不锁定。
++    const lockScreen = this.confineToScreen ? S.screenOfBox(this.throwSpaceOf(), px, py) : -1;
++    const token = ++this.throwToken;
++    let state = { x: px, y: py, vx, vy };
++    let last = performance.now();
++    let prevGrounded = false; // 落地 Q 弹：只在空中→地面转换帧触发一次
++    const step = () => {
++      if (this.throwToken !== token) return;
++      const now = performance.now();
++      const dt = (now - last) / 1000;
++      last = now;
++      const fallingVy = state.vy; // 本帧积分前的竖直速度（正=下落）：即落地冲击速度
++      // 每帧重取：显示器变化时 relayout() 会让缓存失效，res.screen 必须与这一份对应
++      const sp = this.throwSpaceOf();
++      // 细分积分：弹弓没有速度上限，一帧可能跨过上百 px；不拆会跳过落地/反弹那几帧，
++      // Q 弹、地面摩擦与 atRest 判定都会漏。普通甩抛算出 1 步，与单步积分逐位相同。
++      const substeps = S.throwSubsteps(state.vx, state.vy, dt);
++      let res = S.throwStepRegion(state, dt / substeps, sp, this.physics, lockScreen);
++      for (let i = 1; i < substeps && !res.atRest; i++) {
++        res = S.throwStepRegion(res, dt / substeps, sp, this.physics, lockScreen);
++      }
++      state = { x: res.x, y: res.y, vx: res.vx, vy: res.vy };
++      this.throwState = state;
++      // 宠物间碰撞（仅 petCollision 开启）：飞行中的自己撞到其它宠物 → 动量弹开
++      if (this.physics && this.physics.petCollision) {
++        const myBody = S.bodyPixelBox({ x: state.x, y: state.y, size: this.size, bottomPad: this.bottomPad });
++        for (const pid of Object.keys(this.others)) {
++          const o = this.others[pid];
++          if (!o || !o.size) continue;
++          const otherBody = S.bodyPixelBox({ x: o.x, y: o.y, size: o.size, bottomPad: o.bottomPad });
++          if (!S.rectsOverlap(myBody, otherBody)) continue;
++          const hit = S.collidePet(
++            { x: state.x, y: state.y, vx: state.vx, vy: state.vy, size: this.size },
++            { x: o.x, y: o.y, vx: o.vx, vy: o.vy, size: o.size },
++          );
++          if (hit) {
++            // 飞行方：按动量结果继续弹开；被撞方：主进程转发给目标窗口 → 目标窗 startThrow
++            state.vx = hit.fvx;
++            state.vy = hit.fvy;
++            this.throwState = state;
++            if (window.petBridge && window.petBridge.reportCollide) {
++              // 被撞方初速同为 broker 物理像素协议：×scale
++              window.petBridge.reportCollide(pid, toScreen(hit.hvx), toScreen(hit.hvy));
++            }
++            break; // 一帧只处理一次碰撞（避免连锁触发抖动）
++          }
++        }
++      }
++      this.sendBounds(res.x, res.y);
++      // 落地 Q 弹：只在空中→地面转换帧触发一次，力度随冲击速度；「地面」是当前所在屏的底边。
++      const curBounds = sp.bounds[res.screen] || sp.bounds[0];
++      const grounded = curBounds ? res.y >= curBounds.maxY - 1 : false;
++      if (res.bounced && grounded && !prevGrounded) {
++        const frontEl = this.front === 0 ? this.videoA : this.videoB;
++        this.startSquash(frontEl, S.landingSquash(fallingVy));
++      }
++      prevGrounded = grounded;
++      if (res.atRest) {
++        this.throwRef = null;
++        this.throwState = null;
++        this.customPos = { rx: (this.pos.x + this.halfW) / VIEW.w, ry: (this.pos.y + this.halfH) / VIEW.h };
++        window.__dshPetDebug.lastDragRelease = { x: this.pos.x, y: this.pos.y };
++        return;
++      }
++      this.throwRef = requestAnimationFrame(step);
++    };
++    this.throwRef = requestAnimationFrame(step);
++  },
++
++  // 位置 / 抛掷指令（POST /position、POST /throw）
++  stopPosFollow() {
++    this.posFollowToken++;
++    if (this.posFollow !== null) {
++      cancelAnimationFrame(this.posFollow);
++      this.posFollow = null;
++    }
++  },
++
++  /**
++   * 位置指令：把宠物中心挪到归一化坐标 (rx, ry)，与 customPos 同一套语义。
++   * mode 三选一：instant 一帧到位；spring 走过阻尼弹簧；line 在 duration 毫秒里直线走完
++   * （duration <= 0 等同 instant）。用户正按着宠物时整拍静默丢弃——手指底下的东西不该跑。
++   * 归一化空间是工作区并集的外接矩形，落点会被夹到 AREAS 并集（空洞不可达）。
++   */
 +  moveToCenter(rx, ry, mode, duration, animName) {
-     if (this.dragState.active) return; // 用户交互优先
-     this.stopThrow(); // 先显式接管：停掉飞行与走路（stopMove 顺带停掉上一次的位置跟随）
-     this.stopMove();
-     // 归一化空间是外接矩形，不规则布局里含大片空洞；position() 的 customPos 分支零夹取，
-     // 不夹的话落进空洞的坐标会把宠物放进看不见的地方。鼠标拖拽到不了那里不是因为代码在拦，
-     // 而是光标物理上出不去屏幕——位置接口必须自己补这道守卫：把身体中心夹到 AREAS 并集。
-     const c = S.clampPointToRegion(AREAS, rx * VIEW.w, ry * VIEW.h);
-     // 夹取后的比例才是要写进 customPos 的值：position() 会按它重算窗口位置。
-     const fx = c.x / VIEW.w;
-     const fy = c.y / VIEW.h;
-     const px = c.x - this.halfW;
-     const py = c.y - this.halfH;
++    if (this.dragState.active) return; // 用户交互优先
++    this.stopThrow(); // 先显式接管：停掉飞行与走路（stopMove 顺带停掉上一次的位置跟随）
++    this.stopMove();
++    // 归一化空间是外接矩形，不规则布局里含大片空洞；position() 的 customPos 分支零夹取，
++    // 不夹的话落进空洞的坐标会把宠物放进看不见的地方。鼠标拖拽到不了那里不是因为代码在拦，
++    // 而是光标物理上出不去屏幕——位置接口必须自己补这道守卫：把身体中心夹到 AREAS 并集。
++    const c = S.clampPointToRegion(AREAS, rx * VIEW.w, ry * VIEW.h);
++    // 夹取后的比例才是要写进 customPos 的值：position() 会按它重算窗口位置。
++    const fx = c.x / VIEW.w;
++    const fy = c.y / VIEW.h;
++    const px = c.x - this.halfW;
++    const py = c.y - this.halfH;
 +    // [PATCH 0012] 位移期间同步播一段动画（旧加强版 moveByAnimation 的等价物）。
 +    // 为什么必须在 sprite 层做：桌面窗口根本不跑 React 客户端，它加载的是
 +    // runtime/electron-helper/sprite/*；走路系统（walk/tryMove）又只插值 X，
@@ -647,36 +3679,1014 @@ index 13aa3b5..a4fb68f 100644
 +        /* 名字不存在 / 素材缺失：不影响位移 */
 +      }
 +    }
-     if (mode === 'instant' || (mode === 'line' && duration <= 0)) {
-       this.sendBounds(px, py);
-       this.customPos = { rx: fx, ry: fy };
-       return;
-     }
-     const token = ++this.posFollowToken;
++    if (mode === 'instant' || (mode === 'line' && duration <= 0)) {
++      this.sendBounds(px, py);
++      this.customPos = { rx: fx, ry: fy };
++      return;
++    }
++    const token = ++this.posFollowToken;
++    if (mode === 'line') {
++      // 直线补间：在像素空间插值——按归一化比例插值会把斜线走歪（外接矩形不是正方形）
++      const fromX = this.pos.x;
++      const fromY = this.pos.y;
++      const t0 = performance.now();
++      const step = () => {
++        if (this.posFollowToken !== token) return;
++        const p = Math.min((performance.now() - t0) / duration, 1);
++        if (p >= 1) {
++          // 精确落位：终点不留残余偏差（弹簧那条靠收敛阈值收尾，这条靠 p 到 1）
++          this.posFollow = null;
++          this.sendBounds(px, py);
++          this.customPos = { rx: fx, ry: fy };
++          return;
++        }
++        this.sendBounds(fromX + (px - fromX) * p, fromY + (py - fromY) * p);
++        this.posFollow = requestAnimationFrame(step);
++      };
++      this.posFollow = requestAnimationFrame(step);
++      return;
++    }
++    // spring：过阻尼弹簧跟随——没有行程时间，靠收敛判定自己收尾
++    let last = performance.now();
++    const vel = { vx: 0, vy: 0 };
++    const step = () => {
++      if (this.posFollowToken !== token) return;
++      const now = performance.now();
++      const dt = Math.min((now - last) / 1000, 1 / 30);
++      last = now;
++      let x = this.pos.x;
++      let y = this.pos.y;
++      vel.vx = S.springStep(vel.vx, x, px, dt, this.physics.throwPower);
++      vel.vy = S.springStep(vel.vy, y, py, dt, this.physics.throwPower);
++      x += vel.vx * dt;
++      y += vel.vy * dt;
++      this.sendBounds(x, y);
++      // 收敛判定：足够近且足够慢 → 精确落位并提交。拖拽跟手靠指针松手结束，这条得自己判。
++      if (Math.abs(px - x) < 0.5 && Math.abs(py - y) < 0.5 && Math.abs(vel.vx) < 1 && Math.abs(vel.vy) < 1) {
++        this.posFollow = null;
++        this.sendBounds(px, py);
++        this.customPos = { rx: fx, ry: fy };
++        return;
++      }
++      this.posFollow = requestAnimationFrame(step);
++    };
++    this.posFollow = requestAnimationFrame(step);
++  },
++
++  /**
++   * 抛掷指令：角度（度，0 = 正右，逆时针为正）+ 力度倍率 → 初速度，交给 startThrow；
++   * 下游的重力/反弹/摩擦/落地 Q 弹/跨窗碰撞全是既有行为。
++   */
++  throwWith(angleDeg, power) {
++    if (this.dragState.active) return; // 用户交互优先
++    const v = S.throwVelocity(angleDeg, power);
++    this.startThrow(this.pos.x, this.pos.y, v.vx, v.vy);
++  },
++
++  /** 被撞回调（跨窗碰撞 broker 转发）：停当前动作，从落点以新初速抛出去（全复用现有物理） */
++  onDeskHit(vx, vy) {
++    this.stopMove();
++    this.stopDragFollow();
++    this.stopThrow();
++    this.startThrow(this.pos.x, this.pos.y, vx, vy);
++  },
++
++  /** Q 弹挤压：前台视频垂直压扁（贴地锚定再回弹），曲线在 shared。depth = 下压幅度
++   *  （点击固定 0.55，落地按冲击速度动态取）；reduce-motion 时跳过。 */
++  startSquash(el, depth = S.SQ_SQUASH) {
++    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
++    const token = ++this.squashToken;
++    if (this.squashRef !== null) cancelAnimationFrame(this.squashRef);
++    const origin = el.style.transformOrigin;
++    el.style.transformOrigin = 'bottom';
++    const t0 = performance.now();
++    const step = () => {
++      if (this.squashToken !== token) return;
++      const u = Math.min((performance.now() - t0) / S.SQ_DURATION_MS, 1);
++      const scale = S.squashScale(u, depth);
++      el.style.transform = (this.facing === 'right' ? 'scaleX(-1) ' : '') + 'scaleY(' + scale + ')';
++      if (u < 1) {
++        this.squashRef = requestAnimationFrame(step);
++      } else {
++        this.squashRef = null;
++        el.style.transformOrigin = origin;
++        // 恢复纯镜像（若期间 switchTo 重置过 transform，也以镜像为准）
++        el.style.transform = this.facing === 'right' ? 'scaleX(-1)' : '';
++      }
++    };
++    this.squashRef = requestAnimationFrame(step);
++  },
++
++  stopSquash() {
++    this.squashToken++;
++    if (this.squashRef !== null) {
++      cancelAnimationFrame(this.squashRef);
++      this.squashRef = null;
++    }
++  },
++
++  // 点击 vs 拖拽（阈值/抓取偏移/释放回循环待机；移动的是窗口）
++});
 diff --git a/runtime/electron-helper/sprite/playback.js b/runtime/electron-helper/sprite/playback.js
-index f7bff76..9b8cc0c 100644
+index f7bff76..1e3116c 100644
 --- a/runtime/electron-helper/sprite/playback.js
 +++ b/runtime/electron-helper/sprite/playback.js
-@@ -257,13 +257,18 @@ Object.assign(PetSprite.prototype, {
-     if (this.sleeping) return;
-     this.stopMove();
-     const { animations, animationWeights } = { animations: this.animations, animationWeights: this.weights };
-     const roll = Math.random();
-     // 宠物固定：掷骰时把「转向 / 移动」两档权重按 0 算，随机链不再让宠物自己翻朝向或走开；
-     // 菜单点播与 /anim 不走这里，不受影响。
+@@ -1,445 +1,450 @@
+-/**
+- * 播放状态机：换源、前后台交替、收尾、冻结与占用锁、空闲随机链。
+- *
+- * PetSprite 由 sprite.js 定义，本文件只往原型上挂方法，必须在其后加载。
+- * 只读实例状态与 shared-core 的选池函数，副作用是 DOM 视频源与 this.* 字段。
+- * @module dsh-pet/runtime/electron-helper/sprite-playback
+- */
+-'use strict';
+-
+-Object.assign(PetSprite.prototype, {
+-  switchTo(next, nextOnce, playbackId, url) {
+-    if (!next) return;
+-    // 「当前在播哪一段」只在这里写：ended 分流、回空闲补丁、随机链避重都读它。
+-    // 交给调用方维护时 switchTo(x, false) 会留下过期值，events.js 判「是不是工作动画」就永远不成立。
+-    this.anim = next;
+-    this.once = !nextOnce;
+-    const pending = this.pending;
+-    if (pending && pending.anim === next && pending.once === nextOnce) {
+-      // 防重命中（单动画点击时目标=当前动画，不重播）：仍消费 Q 弹标记，压当前前台视频，
+-      // 保证「点击唯一动画」时挤压反馈不丢（与浏览器同构）。
+-      if (this.pendingSquash) {
+-        this.pendingSquash = false;
+-        this.startSquash(this.front === 0 ? this.videoA : this.videoB);
+-      }
+-      // 这次点播的目标本来就在播（没换源但确实在播）→ 如实回 playing，否则调用方只能干等 timeout
+-      if (playbackId) {
+-        this.playback = playbackId;
+-        this.reportPlayback(playbackId, 'playing');
+-      }
+-      return;
+-    }
+-    const gen = ++this.gen;
+-    this.pending = { anim: next, once: nextOnce, gen };
+-    const target = this.front === 0 ? this.videoB : this.videoA;
+-    const el = target;
+-    if (!el) return;
+-    // 素材地址两条路：url 形态直接用第三方给的完整地址（宿主已把 scheme 卡在 http/https，
+-    // 不经 bridge、也不拼 BASE）；name 形态按「素材根 + 名字」拼。
+-    el.src = url || this.assetBase + encodeURIComponent(next) + (S.ANIMATION_EXT || '.webm');
+-    el.loop = !nextOnce;
+-    el.muted = true;
+-    el.autoplay = true;
+-    el.playsInline = true;
+-    el.onended = nextOnce ? () => this.handleEnded() : () => this.restartLoop(el);
+-    // 加载兜底（同浏览器端 10s 超时）：素材加载失败或卡住时必须释放 pending，否则它永久挂起——
+-    // 相同目标会被防重分支吞掉、不同目标靠 gen 覆盖，表现就是「点了没反应」。
+-    const loadGuard = (why) => {
+-      if (!this.pending || this.pending.gen !== gen) return;
+-      this.pending = null;
+-      console.warn('[dsh-pet] 素材加载失败 pet=' + this.pet.id + ' anim=' + next + '：' + why + '（已释放本次切换）');
+-      // 播放回执：这一段没能播起来 → 如实回 failed（而不是让调用方干等到 timeout）
+-      if (playbackId) {
+-        if (this.playback === playbackId) this.playback = null;
+-        this.reportPlayback(playbackId, 'failed', why === 'video error' ? 'decode-error' : 'asset-load');
+-      }
+-    };
+-    const loadTimer = window.setTimeout(() => loadGuard('10s 超时'), 10000);
+-    el.onerror = () => {
+-      window.clearTimeout(loadTimer);
+-      loadGuard('video error');
+-    };
+-    el.load();
+-    const onReady = () => {
+-      el.removeEventListener('loadeddata', onReady);
+-      window.clearTimeout(loadTimer);
+-      el.onerror = null;
+-      if (this.pending && this.pending.gen !== gen) return;
+-      const old = this.front === 0 ? this.videoA : this.videoB;
+-      el.classList.add('is-front');
+-      if (old && old !== el) {
+-        old.classList.remove('is-front');
+-        old.onended = null;
+-        old.pause();
+-        // 被换下去的那一段若属第三方点播且没播完 → 如实回 cancelled（被新点播顶掉由宿主受理时标记，
+-        // 这里补的是点击/拖拽/碎碎念/余额/工作状态/空闲回收这类非点播打断）。
+-        if (this.playback && this.playback !== playbackId) {
+-          this.reportPlayback(this.playback, 'cancelled', 'superseded');
+-        }
+-      }
+-      this.front = this.front === 0 ? 1 : 0;
+-      this.pending = null;
+-      this.playback = playbackId || null;
+-      el.style.transform = this.facing === 'right' ? 'scaleX(-1)' : '';
+-      el.play()
+-        .then(() => {
+-          // 只有 play() 兑现才代表确实开始出画（loadeddata 只代表可解码）
+-          if (playbackId) this.reportPlayback(playbackId, 'playing');
+-        })
+-        .catch(() => {
+-          // 自动播放被拒 / 元素不可播：如实回 failed，不改播放控制
+-          if (!playbackId) return;
+-          if (this.playback === playbackId) this.playback = null;
+-          this.reportPlayback(playbackId, 'failed', 'play-rejected');
+-        });
+-      // 点击 Q 弹：等新动画就位后才压（压的是新点击动画的首帧，与浏览器一致）
+-      if (this.pendingSquash) {
+-        this.pendingSquash = false;
+-        this.startSquash(el);
+-      }
+-      if (this.pendingMove) this.startMoveDrive(el);
+-    };
+-    el.addEventListener('loadeddata', onReady);
+-    if (el.readyState >= 2) onReady();
+-  },
+-
+-  /**
+-   * 循环段收到 ended：原地回起点续播。
+-   *
+-   * 循环段本不该有 ended；出现说明素材被截断或解码提前结束，画面已停在末帧。
+-   * 不换源：换源会重建整条播放链，代价更大，还可能在同一处再次截断。
+-   */
+-  restartLoop(el) {
+-    el.currentTime = 0;
+-    void el.play().catch(() => {});
+-  },
+-
+-  playOnce(name, playbackId, url) {
+-    this.switchTo(name, true, playbackId, url);
+-  },
+-
+-  // 直接播一个外部地址。单独一个方法、不复用 onMenuAction：那套是菜单语义（文字类强制朝左的镜像
+-  // 修正、移动类走真实位移），裸地址没有这些属性。这里只停掉漫游并换源播一次，播完回到正常动画链；
+-  // 地址本身同时是 pending 的防重键与日志标识。
+-  playUrlOnce(url, playbackId) {
+-    this.stopMove();
+-    this.playOnce(url, playbackId, url);
+-  },
+-
+-  /**
+-   * 占用锁：冻结 / 解冻（与浏览器同一套语义）。
+-   *
+-   * 冻结期间只挡四件事，且都在渲染端：随机链、当前自播动画（暂停定帧）、自动来源的余额与
+-   * 工作状态表现（见 events.js 的 onBalanceTick / onWorkTick / showBalanceNotice）、屏上的任务
+-   * 状态气泡（锁生效就收掉，解冻不补亮）。
+-   * 显式指令（say / anim / position / throw）一概不挡——那正是占用要保护的东西。
+-   */
+-  applyFreeze(next) {
+-    if (this.frozen === next) return;
+-    this.frozen = next;
+-    const el = this.front === 0 ? this.videoA : this.videoB;
+-    const stamp = '[dsh-pet] ' + new Date().toTimeString().slice(0, 8) + ' pet=' + this.pet.id;
+-    if (next) {
+-      // 停住正在播的那一段：宿主停不掉一段视频，完全静止只能由渲染端执行；只堵随机链入口不够，
+-      // 那个入口要等动画播完才被调用。
+-      this.stopMove();
+-      if (el) el.pause();
+-      // 播放回执：冻结打断了正在播的第三方点播 → 如实回 cancelled，而不是让它一直挂着 playing
+-      // （挂 wait=ended 的调用方会白等一个 timeout）。解冻走的是回 idle/恢复档位，不会把它接回来。
+-      // 先清 this.playback 再上报，免得后续换源又当成「被顶掉」再报一次。
+-      const interrupted = this.playback;
+-      if (interrupted) {
+-        this.playback = null;
+-        this.reportPlayback(interrupted, 'cancelled', 'frozen');
+-      }
+-      // 任务状态气泡：锁一生效就收掉，解冻不补亮
+-      if (this.workTimer !== null) window.clearTimeout(this.workTimer);
+-      this.workTimer = null;
+-      this.workOn = false;
+-      this.renderBubble();
+-      console.log(stamp + ' 占用锁生效：冻结（随机链停 + 当前动画暂停 + 任务状态气泡收起）');
+-      return;
+-    }
+-    console.log(stamp + ' 占用锁解除：恢复');
+-    // 解冻：睡姿优先接回（冻结只暂停、没换源，续播即可），其次非终态工作状态回档位循环，
+-    // 否则回 idle 一次，播完由 handleEnded 接回随机链。
+-    if (this.resumeSleepAnim()) return;
+-    if (this.resumeWorkStatusAnim()) return;
+-    if (this.animations.idle.length) this.playOnce(S.pick(this.animations.idle, this.anim));
+-  },
+-
+-  /**
+-   * 锁叶子 → 冻结 / 解冻。
+-   *
+-   * expiresAt 已经过去 = 没有锁：窗口重载后拿到的陈旧叶子必须这么判，不能只看 locked。
+-   * 宿主不会到点推「锁没了」，所以这里自己定时解除，两端的「到点」因此同源。
+-   */
+-  setLock(state) {
+-    if (this.lockTimer !== null) {
+-      window.clearTimeout(this.lockTimer);
+-      this.lockTimer = null;
+-    }
+-    const expiresAt = state && state.locked === true ? state.expiresAt : 0;
+-    this.applyFreeze(expiresAt > Date.now());
+-    if (expiresAt <= Date.now()) return;
+-    this.lockTimer = window.setTimeout(
+-      () => {
+-        this.lockTimer = null;
+-        this.applyFreeze(false);
+-      },
+-      Math.max(0, expiresAt - Date.now()),
+-    );
+-  },
+-
+-  /**
+-   * 睡觉叶子 → 进睡 / 醒来（与 setLock 同风格：只认叶子里的值，不往回写）。
+-   *
+-   * 三段名由宿主挑定，这里照播不重挑——自己挑会让两端播到不同的一套（蹲着入睡、趴着醒来）。
+-   * 醒来不立刻清睡觉态：`end` 还得播一遍，清态与回随机链都在 handleEnded 里收尾。
+-   * @param state - `{ sleeping: true, start, loop, end }` 或 `{ sleeping: false }`。
+-   */
+-  setSleep(state) {
+-    if (!state) return;
+-    const stamp = '[dsh-pet] ' + new Date().toTimeString().slice(0, 8) + ' pet=' + this.pet.id;
+-    if (!state.sleeping) {
+-      // 没在睡：醒来是幂等的空操作（重复叶子、老宿主，或叫醒一个本来醒着的宠物）
+-      if (!this.sleeping || this.sleepPhase === 'end') return;
+-      // 入睡过渡里被叫醒：取消这次入睡，不播「起来」——它不是真的睡着过。
+-      // 这里不换源：点击路径已自己播了点击回应；菜单叫醒时当前「开始」播完会自然回随机链。
+-      if (this.sleepPhase === 'start') {
+-        this.sleeping = false;
+-        this.sleepSet = null;
+-        this.sleepPhase = null;
+-        console.log(stamp + ' 入睡被打断：不播起来');
+-        return;
+-      }
+-      this.sleepPhase = 'end';
+-      this.stopMove();
+-      this.playOnce(this.sleepSet.end);
+-      console.log(stamp + ' 醒来：播 ' + this.sleepSet.end + ' 一遍');
+-      return;
+-    }
+-    // 已在睡（含正在播「起来」的过渡段）：重复叶子不重放，保持原套
+-    if (this.sleeping) return;
+-    this.sleeping = true;
+-    this.sleepSet = { start: state.start, loop: state.loop, end: state.end };
+-    this.sleepPhase = 'start';
+-    this.stopMove();
+-    // 与占用锁同一口径：进睡就把任务状态气泡收掉（醒来不补亮，等下一次状态变化再对齐）
+-    if (this.workTimer !== null) window.clearTimeout(this.workTimer);
+-    this.workTimer = null;
+-    this.workOn = false;
+-    this.renderBubble();
+-    this.playOnce(state.start);
+-    console.log(stamp + ' 进睡：' + state.start + ' → ' + state.loop);
+-  },
+-
+-  /**
+-   * 请求进睡 / 叫醒：只发请求，画面等 sleep 叶子回来才动（三段名由宿主挑定）。
+-   *
+-   * 点击与右键菜单共用这一条路径；失败只记日志，不弹框——菜单动作不该打断用户。
+-   * @param action - `'sleep'` = 睡下，`'wake'` = 叫醒。
+-   */
+-  postSleepAction(action) {
+-    const route = action === 'wake' ? '/wake' : '/sleep';
+-    S.postAction(BASE + route + '?pet=' + encodeURIComponent(this.pet.id)).then((ok) => {
+-      if (!ok) console.error('[dsh-pet] ' + (action === 'wake' ? '叫醒' : '进睡') + '请求未成功 pet=' + this.pet.id);
+-    });
+-  },
+-
+-  // 动画链（纯逻辑在 shared）
+-  playIdle() {
+-    // 占用锁：锁生效时不掷骰。这里是随机链的唯一入口（动画播完才会走到），一句判断就把随机动画、
+-    // 随机转向与自主走位一起停住——宠物停在最后一帧，等持锁者的下一条指令（走 /anim，不经这里）。
+-    if (this.frozen) return;
+-    // 睡觉：随机链整个停住——不掷骰、不自己走、不自己翻朝向。醒来时 setSleep 先播 end，
+-    // 播完由 handleEnded 清掉睡觉态再回到这里（那时 sleeping 已经为 false）。
+-    if (this.sleeping) return;
+-    this.stopMove();
+-    const { animations, animationWeights } = { animations: this.animations, animationWeights: this.weights };
+-    const roll = Math.random();
+-    // 宠物固定：掷骰时把「转向 / 移动」两档权重按 0 算，随机链不再让宠物自己翻朝向或走开；
+-    // 菜单点播与 /anim 不走这里，不受影响。
 -    const k = S.rollKind(roll, animationWeights, { fixed: this.pet.fixedEnabled });
+-    let next;
+-    if (k === 'idle') {
+-      next = S.pick(animations.idle, this.anim);
+-    } else if (k === 'turn') {
+-      next = S.pick(animations.turn, this.anim);
+-    } else if (k === 'move') {
+-      const moved = this.tryMove();
+-      if (moved === false) {
+-        const act = S.pickCategoryAction(animations.categories, animations.idle, this.facing, this.anim);
+-        next = act.name;
+-      } else if (typeof moved === 'string') {
+-        next = moved;
+-      } else {
+-        // 已有一场移动进行中：重播当前动画，不另设（绝不加载不存在的动作）
+-        this.playOnce(this.anim);
+-        return;
+-      }
+-    } else {
+-      const act = S.pickCategoryAction(animations.categories, animations.idle, this.facing, this.anim);
+-      next = act.name;
+-    }
+-    this.playOnce(next);
+-  },
+-
+-  handleEnded() {
+-    // 播放回执：前台视频真的播完了 → 如实回 ended。放在拖拽守卫之前——「播完了」是既成事实，
+-    // 拖拽守卫管的是动画链怎么推进，不该影响回执的准确性。
+-    if (this.playback) {
+-      const done = this.playback;
+-      this.playback = null; // 先清再上报：后续链式换源不该把它当成「被打断」
+-      this.reportPlayback(done, 'ended');
+-    }
+-    // 睡觉：动画链的推进归睡觉状态机（start 播完 → loop；end 播完 → 清态回随机链）。
+-    // 放在拖拽守卫之前：睡着时拖拽不换动画、睡姿照播，start 播完必须照常切 loop，否则松手就停在末帧。
+-    // 这几条分支都提前 return，其余 ended 逻辑（事件轮换、朝向翻转、随机链）在被拦住时一律不执行。
+-    if (this.sleeping) {
+-      const set = this.sleepSet;
+-      if (set && this.sleepPhase === 'start') {
+-        this.sleepPhase = 'loop';
+-        // 循环段：loop=true；万一素材提前 ended，restartLoop 原地续播，不进 handleEnded。
+-        this.switchTo(set.loop, false);
+-        return;
+-      }
+-      if (this.sleepPhase === 'end') {
+-        // 醒来收尾：先清睡觉态再回随机链，否则 playIdle 会被自己的门禁挡住
+-        this.sleeping = false;
+-        this.sleepSet = null;
+-        this.sleepPhase = null;
+-        this.playIdle();
+-        return;
+-      }
+-      // loop 段本不该有 ended；真收到说明前台被别的动画（本地菜单点播）顶掉过，接回睡姿，别停在末帧
+-      if (set && this.anim !== set.loop) {
+-        this.switchTo(set.loop, false);
+-      }
+-      return;
+-    }
+-    if (this.dragState.active) return;
+-    // 占用锁：冻结期间动画链一律不推进，事件动画播完就停在最后一帧。下面几条路都会换源播放，
+-    // 而它们读的是实时 workState、与 workTick 无关，onWorkTick 的门禁拦不住——尤其「事件动画播完
+-    // 恢复档位」：持锁者每投一次带 anim 的气泡，说话动画播完就把工作状态动画点回来。
+-    // 播放回执已在上面上报，不受这一行影响。
+-    if (this.frozen) return;
+-    const { animations } = { animations: this.animations };
+-    // 事件动画播完：回 idle（与 drag/clicks 同分支，不进随机链）；气泡由定时器自动消失，与动画解耦
+-    const isEvent = S.isEventAnim(animations.events, this.anim);
+-    if (isEvent) {
+-      // 工作状态多候选档位：播完一段自动轮换到下一候选，长时间状态不单段重复；仅非终态档位轮换，
+-      // 终态播完即止；单候选档位由 loop 无限循环（正常不触发 ended，走不到这里）。
+-      const nonTerminal = this.workState && this.workState !== 'success' && this.workState !== 'error';
+-      const nextWork = nonTerminal ? S.nextWorkStatusAnim(animations.events?.workStatus ?? [], this.anim) : null;
+-      if (nextWork !== null) {
+-        console.log(
+-          '[dsh-pet] ' +
+-            new Date().toTimeString().slice(0, 8) +
+-            ' pet=' +
+-            this.pet.id +
+-            ' workStatus 档内轮换: ' +
+-            this.anim +
+-            ' -> ' +
+-            nextWork,
+-        );
+-        this.playOnce(nextWork); // 继续播一遍（once=true）→ ended 再轮换
+-        return;
+-      }
+-      // 非 workStatus 事件动画（余额/碎碎念）播完：workStatus 仍非终态 → 立即恢复档位循环动画，
+-      // 不进随机链（长事件期间状态不变，随机链会一直播到状态切换才被拉回）
+-      if (this.resumeWorkStatusAnim()) return;
+-      if (animations.idle.length) this.playOnce(S.pick(animations.idle, this.anim));
+-      return;
+-    }
+-    if (animations.turn.includes(this.anim)) {
+-      const next = this.facing === 'left' ? 'right' : 'left';
+-      this.facing = next; // 立即同步：翻转后的 pickNext 用新朝向过滤 noMirror
+-    }
+-    if (animations.drag.includes(this.anim) || animations.clicks.includes(this.anim)) {
+-      // 互动动画播完：workStatus 非终态时恢复状态循环，否则回 idle（与浏览器同一语义）
+-      if (this.resumeWorkStatusAnim()) return;
+-      if (animations.idle.length) this.playOnce(S.pick(animations.idle, this.anim));
+-      return;
+-    }
+-    this.playIdle();
+-  },
+-
+-  // 互动/事件动画播完后恢复工作状态档位循环：非终态 → 按当前档位重选动画（避开当前段）；
+-  // 终态/空闲 → false 不接管，调用方走原逻辑。
+-  resumeWorkStatusAnim() {
+-    // 占用锁：冻结期间不许由这条路把工作状态动画点回来——它读的是实时 workState，与 workTick 无关，
+-    // 持锁者每投一次带 anim 的气泡，说话动画播完就会走到这里。解冻路径是先置 frozen=false 再调它。
+-    if (this.frozen) return false;
+-    // 睡觉：自动来源不接管动画——睡姿循环整段归睡觉状态机，醒来由 end 播完回随机链。
+-    if (this.sleeping) return false;
+-    const state = this.workState;
+-    if (!state || state === 'success' || state === 'error') return false;
+-    const pool = this.animations.events?.workStatus;
+-    if (!pool || pool.length === 0) return false;
+-    const idx = S.WORK_STATUS_INDEX[state];
+-    const slot = pool[idx];
+-    if (slot === undefined) return false;
+-    const name = S.pickSlot(slot, this.anim); // 避开当前正播动画（避免连续重复）
+-    console.log(
+-      '[dsh-pet] ' + new Date().toTimeString().slice(0, 8) + ' pet=' + this.pet.id + ' 恢复工作状态动画: ' + name,
+-    );
+-    const rotating = Array.isArray(slot) && slot.length > 1;
+-    if (rotating)
+-      this.playOnce(name); // 多候选：播完由 handleEnded 轮换
+-    else this.switchTo(name, false); // 单候选：无限循环
+-    return true;
+-  },
+-
+-  // 睡觉期间被冻结暂停的那段接回播放（冻结只 pause、不换源，原地续播即可，start 播完照样能走 handleEnded）。
+-  // 不在睡返回 false，让调用方继续走它原来的恢复路径。
+-  resumeSleepAnim() {
+-    if (!this.sleeping) return false;
+-    const el = this.front === 0 ? this.videoA : this.videoB;
+-    if (el) el.play().catch(() => {});
+-    return true;
+-  },
+-
+-  // 漫游（rAF 驱动，动画首尾各 leadSec/tailSec 秒原地不动；几何在 shared/planMove）。
+-  // preferredName 传入时固定用该动画（菜单点播移动动画），否则与随机链一致随机选。
+-  tryMove(preferredName, playbackId) {
+-    if (this.moveRef !== null || this.pendingMove || this.throwRef !== null) return true;
+-    const moves = this.animations.moves;
+-    const actions = moves.actions;
+-    if (!actions.length) return false;
+-    const chosen = preferredName
+-      ? actions.find((a) => a.name === preferredName) || null
+-      : actions[Math.floor(Math.random() * actions.length)];
+-    if (!chosen) return false;
+-    const mp = Object.assign({}, moves.default, chosen.params || {});
+-    // 朝向 → 走路方向：只看当前 facing。turn 播完会立即同步朝向，所以这里不能再做 XOR 修正，
+-    // 否则方向会多翻一次（镜像朝右、人往左走）。
+-    const dir = this.facing === 'right' ? 1 : -1;
+-    const W = VIEW.w;
+-    const H = VIEW.h;
+-    const distScale = this.size / S.PET_REF_WIDTH;
+-    const cx = this.currentCenterX();
+-    const cy = this.currentCenterY();
+-    // 落点按显示器判定：默认走并集（能骑缝跨屏，但走不进外接矩形里的空洞）。confineToScreen 开启时
+-    // 只按宠物现在所在那块屏判定，屏缝与空洞一样当墙、越界那一步直接取消。抛掷是逐帧物理边界，
+-    // 漫游是一次性落点规划、没有反弹语义；宠物落在空洞里时 resolveRect 取最近那块屏，仍走得动。
+-    const wanderArea = this.confineToScreen ? S.resolveRect(AREAS, cx, cy) : null;
+-    const plan = S.planMove({
+-      cx,
+-      cy,
+-      W,
+-      H,
+-      dir,
+-      minDist: mp.minDist * distScale,
+-      maxDist: mp.maxDist * distScale,
+-      margin: mp.margin, // 同 position() 的 marginX/marginY：配置值不再乘 scale
+-      halfW: this.halfW,
+-      sideAllow: this.sideAllow,
+-      areas: wanderArea ? [wanderArea] : AREAS,
+-    });
+-    if (!plan) return false;
+-    this.pendingMove = { ...plan, dir, leadSec: mp.leadSec, tailSec: mp.tailSec };
+-    this.switchTo(chosen.name, true, playbackId);
+-    return chosen.name;
+-  },
+-});
++/**
++ * 播放状态机：换源、前后台交替、收尾、冻结与占用锁、空闲随机链。
++ *
++ * PetSprite 由 sprite.js 定义，本文件只往原型上挂方法，必须在其后加载。
++ * 只读实例状态与 shared-core 的选池函数，副作用是 DOM 视频源与 this.* 字段。
++ * @module dsh-pet/runtime/electron-helper/sprite-playback
++ */
++'use strict';
++
++Object.assign(PetSprite.prototype, {
++  switchTo(next, nextOnce, playbackId, url) {
++    if (!next) return;
++    // 「当前在播哪一段」只在这里写：ended 分流、回空闲补丁、随机链避重都读它。
++    // 交给调用方维护时 switchTo(x, false) 会留下过期值，events.js 判「是不是工作动画」就永远不成立。
++    this.anim = next;
++    this.once = !nextOnce;
++    const pending = this.pending;
++    if (pending && pending.anim === next && pending.once === nextOnce) {
++      // 防重命中（单动画点击时目标=当前动画，不重播）：仍消费 Q 弹标记，压当前前台视频，
++      // 保证「点击唯一动画」时挤压反馈不丢（与浏览器同构）。
++      if (this.pendingSquash) {
++        this.pendingSquash = false;
++        this.startSquash(this.front === 0 ? this.videoA : this.videoB);
++      }
++      // 这次点播的目标本来就在播（没换源但确实在播）→ 如实回 playing，否则调用方只能干等 timeout
++      if (playbackId) {
++        this.playback = playbackId;
++        this.reportPlayback(playbackId, 'playing');
++      }
++      return;
++    }
++    const gen = ++this.gen;
++    this.pending = { anim: next, once: nextOnce, gen };
++    const target = this.front === 0 ? this.videoB : this.videoA;
++    const el = target;
++    if (!el) return;
++    // 素材地址两条路：url 形态直接用第三方给的完整地址（宿主已把 scheme 卡在 http/https，
++    // 不经 bridge、也不拼 BASE）；name 形态按「素材根 + 名字」拼。
++    el.src = url || this.assetBase + encodeURIComponent(next) + (S.ANIMATION_EXT || '.webm');
++    el.loop = !nextOnce;
++    el.muted = true;
++    el.autoplay = true;
++    el.playsInline = true;
++    el.onended = nextOnce ? () => this.handleEnded() : () => this.restartLoop(el);
++    // 加载兜底（同浏览器端 10s 超时）：素材加载失败或卡住时必须释放 pending，否则它永久挂起——
++    // 相同目标会被防重分支吞掉、不同目标靠 gen 覆盖，表现就是「点了没反应」。
++    const loadGuard = (why) => {
++      if (!this.pending || this.pending.gen !== gen) return;
++      this.pending = null;
++      console.warn('[dsh-pet] 素材加载失败 pet=' + this.pet.id + ' anim=' + next + '：' + why + '（已释放本次切换）');
++      // 播放回执：这一段没能播起来 → 如实回 failed（而不是让调用方干等到 timeout）
++      if (playbackId) {
++        if (this.playback === playbackId) this.playback = null;
++        this.reportPlayback(playbackId, 'failed', why === 'video error' ? 'decode-error' : 'asset-load');
++      }
++    };
++    const loadTimer = window.setTimeout(() => loadGuard('10s 超时'), 10000);
++    el.onerror = () => {
++      window.clearTimeout(loadTimer);
++      loadGuard('video error');
++    };
++    el.load();
++    const onReady = () => {
++      el.removeEventListener('loadeddata', onReady);
++      window.clearTimeout(loadTimer);
++      el.onerror = null;
++      if (this.pending && this.pending.gen !== gen) return;
++      const old = this.front === 0 ? this.videoA : this.videoB;
++      el.classList.add('is-front');
++      if (old && old !== el) {
++        old.classList.remove('is-front');
++        old.onended = null;
++        old.pause();
++        // 被换下去的那一段若属第三方点播且没播完 → 如实回 cancelled（被新点播顶掉由宿主受理时标记，
++        // 这里补的是点击/拖拽/碎碎念/余额/工作状态/空闲回收这类非点播打断）。
++        if (this.playback && this.playback !== playbackId) {
++          this.reportPlayback(this.playback, 'cancelled', 'superseded');
++        }
++      }
++      this.front = this.front === 0 ? 1 : 0;
++      this.pending = null;
++      this.playback = playbackId || null;
++      el.style.transform = this.facing === 'right' ? 'scaleX(-1)' : '';
++      el.play()
++        .then(() => {
++          // 只有 play() 兑现才代表确实开始出画（loadeddata 只代表可解码）
++          if (playbackId) this.reportPlayback(playbackId, 'playing');
++        })
++        .catch(() => {
++          // 自动播放被拒 / 元素不可播：如实回 failed，不改播放控制
++          if (!playbackId) return;
++          if (this.playback === playbackId) this.playback = null;
++          this.reportPlayback(playbackId, 'failed', 'play-rejected');
++        });
++      // 点击 Q 弹：等新动画就位后才压（压的是新点击动画的首帧，与浏览器一致）
++      if (this.pendingSquash) {
++        this.pendingSquash = false;
++        this.startSquash(el);
++      }
++      if (this.pendingMove) this.startMoveDrive(el);
++    };
++    el.addEventListener('loadeddata', onReady);
++    if (el.readyState >= 2) onReady();
++  },
++
++  /**
++   * 循环段收到 ended：原地回起点续播。
++   *
++   * 循环段本不该有 ended；出现说明素材被截断或解码提前结束，画面已停在末帧。
++   * 不换源：换源会重建整条播放链，代价更大，还可能在同一处再次截断。
++   */
++  restartLoop(el) {
++    el.currentTime = 0;
++    void el.play().catch(() => {});
++  },
++
++  playOnce(name, playbackId, url) {
++    this.switchTo(name, true, playbackId, url);
++  },
++
++  // 直接播一个外部地址。单独一个方法、不复用 onMenuAction：那套是菜单语义（文字类强制朝左的镜像
++  // 修正、移动类走真实位移），裸地址没有这些属性。这里只停掉漫游并换源播一次，播完回到正常动画链；
++  // 地址本身同时是 pending 的防重键与日志标识。
++  playUrlOnce(url, playbackId) {
++    this.stopMove();
++    this.playOnce(url, playbackId, url);
++  },
++
++  /**
++   * 占用锁：冻结 / 解冻（与浏览器同一套语义）。
++   *
++   * 冻结期间只挡四件事，且都在渲染端：随机链、当前自播动画（暂停定帧）、自动来源的余额与
++   * 工作状态表现（见 events.js 的 onBalanceTick / onWorkTick / showBalanceNotice）、屏上的任务
++   * 状态气泡（锁生效就收掉，解冻不补亮）。
++   * 显式指令（say / anim / position / throw）一概不挡——那正是占用要保护的东西。
++   */
++  applyFreeze(next) {
++    if (this.frozen === next) return;
++    this.frozen = next;
++    const el = this.front === 0 ? this.videoA : this.videoB;
++    const stamp = '[dsh-pet] ' + new Date().toTimeString().slice(0, 8) + ' pet=' + this.pet.id;
++    if (next) {
++      // 停住正在播的那一段：宿主停不掉一段视频，完全静止只能由渲染端执行；只堵随机链入口不够，
++      // 那个入口要等动画播完才被调用。
++      this.stopMove();
++      if (el) el.pause();
++      // 播放回执：冻结打断了正在播的第三方点播 → 如实回 cancelled，而不是让它一直挂着 playing
++      // （挂 wait=ended 的调用方会白等一个 timeout）。解冻走的是回 idle/恢复档位，不会把它接回来。
++      // 先清 this.playback 再上报，免得后续换源又当成「被顶掉」再报一次。
++      const interrupted = this.playback;
++      if (interrupted) {
++        this.playback = null;
++        this.reportPlayback(interrupted, 'cancelled', 'frozen');
++      }
++      // 任务状态气泡：锁一生效就收掉，解冻不补亮
++      if (this.workTimer !== null) window.clearTimeout(this.workTimer);
++      this.workTimer = null;
++      this.workOn = false;
++      this.renderBubble();
++      console.log(stamp + ' 占用锁生效：冻结（随机链停 + 当前动画暂停 + 任务状态气泡收起）');
++      return;
++    }
++    console.log(stamp + ' 占用锁解除：恢复');
++    // 解冻：睡姿优先接回（冻结只暂停、没换源，续播即可），其次非终态工作状态回档位循环，
++    // 否则回 idle 一次，播完由 handleEnded 接回随机链。
++    if (this.resumeSleepAnim()) return;
++    if (this.resumeWorkStatusAnim()) return;
++    if (this.animations.idle.length) this.playOnce(S.pick(this.animations.idle, this.anim));
++  },
++
++  /**
++   * 锁叶子 → 冻结 / 解冻。
++   *
++   * expiresAt 已经过去 = 没有锁：窗口重载后拿到的陈旧叶子必须这么判，不能只看 locked。
++   * 宿主不会到点推「锁没了」，所以这里自己定时解除，两端的「到点」因此同源。
++   */
++  setLock(state) {
++    if (this.lockTimer !== null) {
++      window.clearTimeout(this.lockTimer);
++      this.lockTimer = null;
++    }
++    const expiresAt = state && state.locked === true ? state.expiresAt : 0;
++    this.applyFreeze(expiresAt > Date.now());
++    if (expiresAt <= Date.now()) return;
++    this.lockTimer = window.setTimeout(
++      () => {
++        this.lockTimer = null;
++        this.applyFreeze(false);
++      },
++      Math.max(0, expiresAt - Date.now()),
++    );
++  },
++
++  /**
++   * 睡觉叶子 → 进睡 / 醒来（与 setLock 同风格：只认叶子里的值，不往回写）。
++   *
++   * 三段名由宿主挑定，这里照播不重挑——自己挑会让两端播到不同的一套（蹲着入睡、趴着醒来）。
++   * 醒来不立刻清睡觉态：`end` 还得播一遍，清态与回随机链都在 handleEnded 里收尾。
++   * @param state - `{ sleeping: true, start, loop, end }` 或 `{ sleeping: false }`。
++   */
++  setSleep(state) {
++    if (!state) return;
++    const stamp = '[dsh-pet] ' + new Date().toTimeString().slice(0, 8) + ' pet=' + this.pet.id;
++    if (!state.sleeping) {
++      // 没在睡：醒来是幂等的空操作（重复叶子、老宿主，或叫醒一个本来醒着的宠物）
++      if (!this.sleeping || this.sleepPhase === 'end') return;
++      // 入睡过渡里被叫醒：取消这次入睡，不播「起来」——它不是真的睡着过。
++      // 这里不换源：点击路径已自己播了点击回应；菜单叫醒时当前「开始」播完会自然回随机链。
++      if (this.sleepPhase === 'start') {
++        this.sleeping = false;
++        this.sleepSet = null;
++        this.sleepPhase = null;
++        console.log(stamp + ' 入睡被打断：不播起来');
++        return;
++      }
++      this.sleepPhase = 'end';
++      this.stopMove();
++      this.playOnce(this.sleepSet.end);
++      console.log(stamp + ' 醒来：播 ' + this.sleepSet.end + ' 一遍');
++      return;
++    }
++    // 已在睡（含正在播「起来」的过渡段）：重复叶子不重放，保持原套
++    if (this.sleeping) return;
++    this.sleeping = true;
++    this.sleepSet = { start: state.start, loop: state.loop, end: state.end };
++    this.sleepPhase = 'start';
++    this.stopMove();
++    // 与占用锁同一口径：进睡就把任务状态气泡收掉（醒来不补亮，等下一次状态变化再对齐）
++    if (this.workTimer !== null) window.clearTimeout(this.workTimer);
++    this.workTimer = null;
++    this.workOn = false;
++    this.renderBubble();
++    this.playOnce(state.start);
++    console.log(stamp + ' 进睡：' + state.start + ' → ' + state.loop);
++  },
++
++  /**
++   * 请求进睡 / 叫醒：只发请求，画面等 sleep 叶子回来才动（三段名由宿主挑定）。
++   *
++   * 点击与右键菜单共用这一条路径；失败只记日志，不弹框——菜单动作不该打断用户。
++   * @param action - `'sleep'` = 睡下，`'wake'` = 叫醒。
++   */
++  postSleepAction(action) {
++    const route = action === 'wake' ? '/wake' : '/sleep';
++    S.postAction(BASE + route + '?pet=' + encodeURIComponent(this.pet.id)).then((ok) => {
++      if (!ok) console.error('[dsh-pet] ' + (action === 'wake' ? '叫醒' : '进睡') + '请求未成功 pet=' + this.pet.id);
++    });
++  },
++
++  // 动画链（纯逻辑在 shared）
++  playIdle() {
++    // 占用锁：锁生效时不掷骰。这里是随机链的唯一入口（动画播完才会走到），一句判断就把随机动画、
++    // 随机转向与自主走位一起停住——宠物停在最后一帧，等持锁者的下一条指令（走 /anim，不经这里）。
++    if (this.frozen) return;
++    // 睡觉：随机链整个停住——不掷骰、不自己走、不自己翻朝向。醒来时 setSleep 先播 end，
++    // 播完由 handleEnded 清掉睡觉态再回到这里（那时 sleeping 已经为 false）。
++    if (this.sleeping) return;
++    this.stopMove();
++    const { animations, animationWeights } = { animations: this.animations, animationWeights: this.weights };
++    const roll = Math.random();
++    // 宠物固定：掷骰时把「转向 / 移动」两档权重按 0 算，随机链不再让宠物自己翻朝向或走开；
++    // 菜单点播与 /anim 不走这里，不受影响。
 +    let k = S.rollKind(roll, animationWeights, { fixed: this.pet.fixedEnabled });
 +    // [PATCH] 刚被指挥过（默认 15 秒内）：不随机移动、不随机转向，只播待机/表情。
 +    // 指令优先，指令刚到位就被"自主漫步"顶掉会让人以为指令算错了。
 +    if (this.lastCommandAt && Date.now() - this.lastCommandAt < 15000 && (k === 'move' || k === 'turn')) {
 +      k = 'idle';
 +    }
-     let next;
-     if (k === 'idle') {
-       next = S.pick(animations.idle, this.anim);
-     } else if (k === 'turn') {
-       next = S.pick(animations.turn, this.anim);
-     } else if (k === 'move') {
++    let next;
++    if (k === 'idle') {
++      next = S.pick(animations.idle, this.anim);
++    } else if (k === 'turn') {
++      next = S.pick(animations.turn, this.anim);
++    } else if (k === 'move') {
++      const moved = this.tryMove();
++      if (moved === false) {
++        const act = S.pickCategoryAction(animations.categories, animations.idle, this.facing, this.anim);
++        next = act.name;
++      } else if (typeof moved === 'string') {
++        next = moved;
++      } else {
++        // 已有一场移动进行中：重播当前动画，不另设（绝不加载不存在的动作）
++        this.playOnce(this.anim);
++        return;
++      }
++    } else {
++      const act = S.pickCategoryAction(animations.categories, animations.idle, this.facing, this.anim);
++      next = act.name;
++    }
++    this.playOnce(next);
++  },
++
++  handleEnded() {
++    // 播放回执：前台视频真的播完了 → 如实回 ended。放在拖拽守卫之前——「播完了」是既成事实，
++    // 拖拽守卫管的是动画链怎么推进，不该影响回执的准确性。
++    if (this.playback) {
++      const done = this.playback;
++      this.playback = null; // 先清再上报：后续链式换源不该把它当成「被打断」
++      this.reportPlayback(done, 'ended');
++    }
++    // 睡觉：动画链的推进归睡觉状态机（start 播完 → loop；end 播完 → 清态回随机链）。
++    // 放在拖拽守卫之前：睡着时拖拽不换动画、睡姿照播，start 播完必须照常切 loop，否则松手就停在末帧。
++    // 这几条分支都提前 return，其余 ended 逻辑（事件轮换、朝向翻转、随机链）在被拦住时一律不执行。
++    if (this.sleeping) {
++      const set = this.sleepSet;
++      if (set && this.sleepPhase === 'start') {
++        this.sleepPhase = 'loop';
++        // 循环段：loop=true；万一素材提前 ended，restartLoop 原地续播，不进 handleEnded。
++        this.switchTo(set.loop, false);
++        return;
++      }
++      if (this.sleepPhase === 'end') {
++        // 醒来收尾：先清睡觉态再回随机链，否则 playIdle 会被自己的门禁挡住
++        this.sleeping = false;
++        this.sleepSet = null;
++        this.sleepPhase = null;
++        this.playIdle();
++        return;
++      }
++      // loop 段本不该有 ended；真收到说明前台被别的动画（本地菜单点播）顶掉过，接回睡姿，别停在末帧
++      if (set && this.anim !== set.loop) {
++        this.switchTo(set.loop, false);
++      }
++      return;
++    }
++    if (this.dragState.active) return;
++    // 占用锁：冻结期间动画链一律不推进，事件动画播完就停在最后一帧。下面几条路都会换源播放，
++    // 而它们读的是实时 workState、与 workTick 无关，onWorkTick 的门禁拦不住——尤其「事件动画播完
++    // 恢复档位」：持锁者每投一次带 anim 的气泡，说话动画播完就把工作状态动画点回来。
++    // 播放回执已在上面上报，不受这一行影响。
++    if (this.frozen) return;
++    const { animations } = { animations: this.animations };
++    // 事件动画播完：回 idle（与 drag/clicks 同分支，不进随机链）；气泡由定时器自动消失，与动画解耦
++    const isEvent = S.isEventAnim(animations.events, this.anim);
++    if (isEvent) {
++      // 工作状态多候选档位：播完一段自动轮换到下一候选，长时间状态不单段重复；仅非终态档位轮换，
++      // 终态播完即止；单候选档位由 loop 无限循环（正常不触发 ended，走不到这里）。
++      const nonTerminal = this.workState && this.workState !== 'success' && this.workState !== 'error';
++      const nextWork = nonTerminal ? S.nextWorkStatusAnim(animations.events?.workStatus ?? [], this.anim) : null;
++      if (nextWork !== null) {
++        console.log(
++          '[dsh-pet] ' +
++            new Date().toTimeString().slice(0, 8) +
++            ' pet=' +
++            this.pet.id +
++            ' workStatus 档内轮换: ' +
++            this.anim +
++            ' -> ' +
++            nextWork,
++        );
++        this.playOnce(nextWork); // 继续播一遍（once=true）→ ended 再轮换
++        return;
++      }
++      // 非 workStatus 事件动画（余额/碎碎念）播完：workStatus 仍非终态 → 立即恢复档位循环动画，
++      // 不进随机链（长事件期间状态不变，随机链会一直播到状态切换才被拉回）
++      if (this.resumeWorkStatusAnim()) return;
++      if (animations.idle.length) this.playOnce(S.pick(animations.idle, this.anim));
++      return;
++    }
++    if (animations.turn.includes(this.anim)) {
++      const next = this.facing === 'left' ? 'right' : 'left';
++      this.facing = next; // 立即同步：翻转后的 pickNext 用新朝向过滤 noMirror
++    }
++    if (animations.drag.includes(this.anim) || animations.clicks.includes(this.anim)) {
++      // 互动动画播完：workStatus 非终态时恢复状态循环，否则回 idle（与浏览器同一语义）
++      if (this.resumeWorkStatusAnim()) return;
++      if (animations.idle.length) this.playOnce(S.pick(animations.idle, this.anim));
++      return;
++    }
++    this.playIdle();
++  },
++
++  // 互动/事件动画播完后恢复工作状态档位循环：非终态 → 按当前档位重选动画（避开当前段）；
++  // 终态/空闲 → false 不接管，调用方走原逻辑。
++  resumeWorkStatusAnim() {
++    // 占用锁：冻结期间不许由这条路把工作状态动画点回来——它读的是实时 workState，与 workTick 无关，
++    // 持锁者每投一次带 anim 的气泡，说话动画播完就会走到这里。解冻路径是先置 frozen=false 再调它。
++    if (this.frozen) return false;
++    // 睡觉：自动来源不接管动画——睡姿循环整段归睡觉状态机，醒来由 end 播完回随机链。
++    if (this.sleeping) return false;
++    const state = this.workState;
++    if (!state || state === 'success' || state === 'error') return false;
++    const pool = this.animations.events?.workStatus;
++    if (!pool || pool.length === 0) return false;
++    const idx = S.WORK_STATUS_INDEX[state];
++    const slot = pool[idx];
++    if (slot === undefined) return false;
++    const name = S.pickSlot(slot, this.anim); // 避开当前正播动画（避免连续重复）
++    console.log(
++      '[dsh-pet] ' + new Date().toTimeString().slice(0, 8) + ' pet=' + this.pet.id + ' 恢复工作状态动画: ' + name,
++    );
++    const rotating = Array.isArray(slot) && slot.length > 1;
++    if (rotating)
++      this.playOnce(name); // 多候选：播完由 handleEnded 轮换
++    else this.switchTo(name, false); // 单候选：无限循环
++    return true;
++  },
++
++  // 睡觉期间被冻结暂停的那段接回播放（冻结只 pause、不换源，原地续播即可，start 播完照样能走 handleEnded）。
++  // 不在睡返回 false，让调用方继续走它原来的恢复路径。
++  resumeSleepAnim() {
++    if (!this.sleeping) return false;
++    const el = this.front === 0 ? this.videoA : this.videoB;
++    if (el) el.play().catch(() => {});
++    return true;
++  },
++
++  // 漫游（rAF 驱动，动画首尾各 leadSec/tailSec 秒原地不动；几何在 shared/planMove）。
++  // preferredName 传入时固定用该动画（菜单点播移动动画），否则与随机链一致随机选。
++  tryMove(preferredName, playbackId) {
++    if (this.moveRef !== null || this.pendingMove || this.throwRef !== null) return true;
++    const moves = this.animations.moves;
++    const actions = moves.actions;
++    if (!actions.length) return false;
++    const chosen = preferredName
++      ? actions.find((a) => a.name === preferredName) || null
++      : actions[Math.floor(Math.random() * actions.length)];
++    if (!chosen) return false;
++    const mp = Object.assign({}, moves.default, chosen.params || {});
++    // 朝向 → 走路方向：只看当前 facing。turn 播完会立即同步朝向，所以这里不能再做 XOR 修正，
++    // 否则方向会多翻一次（镜像朝右、人往左走）。
++    const dir = this.facing === 'right' ? 1 : -1;
++    const W = VIEW.w;
++    const H = VIEW.h;
++    const distScale = this.size / S.PET_REF_WIDTH;
++    const cx = this.currentCenterX();
++    const cy = this.currentCenterY();
++    // 落点按显示器判定：默认走并集（能骑缝跨屏，但走不进外接矩形里的空洞）。confineToScreen 开启时
++    // 只按宠物现在所在那块屏判定，屏缝与空洞一样当墙、越界那一步直接取消。抛掷是逐帧物理边界，
++    // 漫游是一次性落点规划、没有反弹语义；宠物落在空洞里时 resolveRect 取最近那块屏，仍走得动。
++    const wanderArea = this.confineToScreen ? S.resolveRect(AREAS, cx, cy) : null;
++    const plan = S.planMove({
++      cx,
++      cy,
++      W,
++      H,
++      dir,
++      minDist: mp.minDist * distScale,
++      maxDist: mp.maxDist * distScale,
++      margin: mp.margin, // 同 position() 的 marginX/marginY：配置值不再乘 scale
++      halfW: this.halfW,
++      sideAllow: this.sideAllow,
++      areas: wanderArea ? [wanderArea] : AREAS,
++    });
++    if (!plan) return false;
++    this.pendingMove = { ...plan, dir, leadSec: mp.leadSec, tailSec: mp.tailSec };
++    this.switchTo(chosen.name, true, playbackId);
++    return chosen.name;
++  },
++});
 diff --git a/src/client/chat/actions.ts b/src/client/chat/actions.ts
 index 117f12d..d7bf121 100644
 --- a/src/client/chat/actions.ts
@@ -1052,7 +5062,7 @@ index a937aa6..3fe1d0d 100644
        if (noSurface) return noSurface;
        const blocked = lockBlocked(d.petId, url.searchParams);
 diff --git a/src/shared/chat/dialog.ts b/src/shared/chat/dialog.ts
-index e2b693b..5167bc3 100644
+index e2b693b..714e41f 100644
 --- a/src/shared/chat/dialog.ts
 +++ b/src/shared/chat/dialog.ts
 @@ -44,12 +44,14 @@ interface SendBinding {
@@ -1111,8 +5121,137 @@ index e2b693b..5167bc3 100644
    // 回车要让开输入法：组合中的回车是上屏键，长按重复的回车只该被吞掉、不该插换行
    const ime = createCompositionWatch();
    binding.input.addEventListener('compositionstart', ime.start);
-@@ -192,12 +202,13 @@ export function mountChatDialog(opts: ChatDialogOptions): ChatDialogMount {
-       close();
+@@ -130,12 +140,19 @@ export interface ChatDialogOptions {
+   y: number;
+   /** 发送成功后调用（弹窗此时已关闭）：回复本身不从这里回传，数据只有 /state 一个出口。 */
+   onSent?: () => void;
+   onClose?: () => void;
+   /** 弹窗允许占用的矩形（视口局部坐标）；缺省 = 整个视口。 */
+   clamp?: { x: number; y: number; w: number; h: number };
++  /**
++   * 常驻模式（桌面「常驻对话框」用）：点外面 / Esc 都不关，只有右上角小 X 关；
++   * 发送成功后也不关闭。缺省 false = 原来的临时弹窗行为，一字不变。
++   */
++  persistent?: boolean;
++  /** 拖动落点回调（常驻模式记忆位置用）。x/y 是视口坐标。 */
++  onMove?: (x: number, y: number) => void;
+   /** 打开时就带着的图片（拖拽落到宠物身上走的这条）；缺省 = 空弹窗。 */
+   initialImage?: File;
+   /** 打开时就带着的已编码图片（截图快捷键走的这条：截屏没有 File，只有 base64）。 */
+   initialEncoded?: EncodedImage;
+   /** 截屏实现：浏览器传 getDisplayMedia 抓帧，桌面传 preload 的 IPC 调用；缺省 = 不支持。 */
+   capture?: () => Promise<EncodedImage>;
+@@ -161,17 +178,83 @@ export function mountChatDialog(opts: ChatDialogOptions): ChatDialogMount {
+       ? clamp
+       : { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight };
+ 
+   const dom = createChatDom({ capture: opts.capture, hearUrl: opts.hearUrl ?? hearUrlOf(baseUrl) });
+   const { root, input, err } = dom;
+ 
+-  /** 以 (x,y) 落点，超出 clamp 矩形夹回。 */
++  /** 落点（常驻模式可被拖动改写），始终夹在 clamp 矩形内。 */
++  let posX = x;
++  let posY = y;
+   const place = (): void => {
+     const r = root.getBoundingClientRect();
+-    root.style.left = Math.max(c.x + 4, Math.min(x, c.x + c.w - r.width - 4)) + 'px';
+-    root.style.top = Math.max(c.y + 4, Math.min(y, c.y + c.h - r.height - 4)) + 'px';
++    posX = Math.max(c.x + 4, Math.min(posX, c.x + c.w - r.width - 4));
++    posY = Math.max(c.y + 4, Math.min(posY, c.y + c.h - r.height - 4));
++    root.style.left = posX + 'px';
++    root.style.top = posY + 'px';
++  };
++
++  /** 拖动：按住面板空白处（不含输入框/按钮）移动；松手回调 onMove 记住位置。 */
++  const bindDrag = (): void => {
++    root.style.cursor = 'move';
++    let dragging = false;
++    let offX = 0;
++    let offY = 0;
++    root.addEventListener('pointerdown', (e) => {
++      const target = e.target as HTMLElement | null;
++      // 输入框、按钮、链接、图片预览不参与拖动，否则点输入框会变成拖窗
++      if (target && target.closest('textarea,input,button,a,img')) return;
++      dragging = true;
++      const r = root.getBoundingClientRect();
++      offX = e.clientX - r.left;
++      offY = e.clientY - r.top;
++      root.setPointerCapture(e.pointerId);
++    });
++    root.addEventListener('pointermove', (e) => {
++      if (!dragging) return;
++      posX = e.clientX - offX;
++      posY = e.clientY - offY;
++      place();
++    });
++    const end = (e: PointerEvent): void => {
++      if (!dragging) return;
++      dragging = false;
++      try {
++        root.releasePointerCapture(e.pointerId);
++      } catch {
++        /* 指针已释放 */
++      }
++      if (opts.onMove) opts.onMove(Math.round(posX), Math.round(posY));
++    };
++    root.addEventListener('pointerup', end);
++    root.addEventListener('pointercancel', end);
++  };
++
++  /** 右上角小 X：常驻模式下唯一的关闭入口。 */
++  const bindCloseButton = (): void => {
++    const btn = document.createElement('button');
++    btn.type = 'button';
++    btn.textContent = '\u00d7';
++    btn.title = '关闭常驻对话框（可在设置里重新打开）';
++    btn.setAttribute('aria-label', '关闭常驻对话框');
++    btn.style.cssText =
++      'position:absolute;top:4px;right:4px;width:22px;height:22px;line-height:18px;' +
++      'padding:0;border:0;border-radius:50%;background:transparent;color:#999;' +
++      'font:16px/1 system-ui;cursor:pointer;z-index:2';
++    btn.addEventListener('mouseenter', () => {
++      btn.style.background = 'rgba(0,0,0,.06)';
++      btn.style.color = '#333';
++    });
++    btn.addEventListener('mouseleave', () => {
++      btn.style.background = 'transparent';
++      btn.style.color = '#999';
++    });
++    btn.addEventListener('click', (e) => {
++      e.stopPropagation();
++      close();
++    });
++    root.appendChild(btn);
+   };
+ 
+   let closed = false;
+   let unbindDismiss = (): void => {};
+   const close = (): void => {
+     if (closed) return;
+@@ -179,25 +262,33 @@ export function mountChatDialog(opts: ChatDialogOptions): ChatDialogMount {
+     unbindDismiss();
+     dom.dispose();
+     dom.clearAttach();
+     root.remove();
+     if (onClose) onClose();
+   };
+-  unbindDismiss = bindDismiss(root, () => closed, close);
++  // 常驻模式：点外面和 Esc 都不关（只有小 X 关），另外允许拖动。
++  if (opts.persistent === true) {
++    bindDrag();
++    bindCloseButton();
++  } else {
++    unbindDismiss = bindDismiss(root, () => closed, close);
++  }
+   bindSend({
+     input,
+     err,
+     url: withPet,
+     isClosed: () => closed,
+     onOk: () => {
+-      close();
++      // 常驻模式发送后留在原地继续用；临时弹窗保持原行为（发完就关）
++      if (opts.persistent !== true) close();
        if (onSent) onSent();
      },
      attachment: () => dom.getAttachment(),

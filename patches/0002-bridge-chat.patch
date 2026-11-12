@@ -31,10 +31,10 @@
 
 diff --git a/src/host/bridge-client.ts b/src/host/bridge-client.ts
 new file mode 100644
-index 0000000..5161506
+index 0000000..3f050bb
 --- /dev/null
 +++ b/src/host/bridge-client.ts
-@@ -0,0 +1,164 @@
+@@ -0,0 +1,206 @@
 +/**
 + * [PATCH 0002] 桥客户端：把桌宠的对话转给「养鱼人绑定的那个会话」。
 + *
@@ -116,6 +116,48 @@ index 0000000..5161506
 + * @param timeoutMs - 上限；DSH 一轮可能几十秒，默认 180 秒
 + * @returns 与 generateChat 同形；任何异常都归一成 `{ ok:false, reason:'generate-error' }`
 + */
++/**
++ * 把一段音频交给**桥所在那台 DSH** 识别（[PATCH] 2026-11-13）。
++ *
++ * 为什么需要：桌宠连着远程桥时，文字对话走的是那台机器（模型、记忆、人设都在那边），
++ * 语音识别却原来只走本机 speech provider —— 结果是"文字进的是小鱼、语音在本机识别"，
++ * 两个后端两套模型，还对不上设置页里那个选项。
++ * 桥本来就有 /pet-bridge/hear（它调自己那台 DSH 的 speechToText），这里直接用它。
++ *
++ * 没配对（cfg 为空）时由调用方回落本机，不在本函数里猜。
++ */
++export async function hearViaBridge(
++  cfg: BridgeConfig,
++  audioBase64: string,
++  language = 'zh',
++  timeoutMs = 120_000,
++): Promise<{ ok: true; text: string } | { ok: false; reason: string; message: string }> {
++  const base = String(cfg.url || '').replace(/\/+$/, '')
++  if (base === '') return { ok: false, reason: 'unsupported', message: '桥地址为空' }
++  const headers: Record<string, string> = { 'content-type': 'application/json' }
++  if (cfg.pairingCode !== '') headers.authorization = `Bearer ${cfg.pairingCode}`
++  try {
++    const res = await fetch(base + '/hear', {
++      method: 'POST',
++      headers,
++      body: JSON.stringify({ audio: audioBase64, language }),
++      signal: AbortSignal.timeout(timeoutMs),
++    })
++    const json = (await res.json().catch(() => null)) as Record<string, unknown> | null
++    if (!json || typeof json !== 'object') {
++      return { ok: false, reason: 'network', message: `桥返回的不是 JSON（HTTP ${res.status}）` }
++    }
++    if (json.ok === true && typeof json.text === 'string') return { ok: true, text: json.text }
++    return {
++      ok: false,
++      reason: typeof json.reason === 'string' ? json.reason : 'generate-error',
++      message: typeof json.message === 'string' ? json.message : '桥拒绝了这段音频',
++    }
++  } catch (e) {
++    return { ok: false, reason: 'network', message: e instanceof Error ? e.message : String(e) }
++  }
++}
++
 +export async function chatViaBridge(
 +  cfg: BridgeConfig,
 +  text: string,

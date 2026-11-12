@@ -110,10 +110,10 @@ index 8edbd2a..8de222a 100644
        // 既不是 null 也不是省略，漏掉它会让打包应用的字体一律 403。
 diff --git a/src/standalone/server/bridge-handler.ts b/src/standalone/server/bridge-handler.ts
 new file mode 100644
-index 0000000..5a9fab4
+index 0000000..ead593f
 --- /dev/null
 +++ b/src/standalone/server/bridge-handler.ts
-@@ -0,0 +1,296 @@
+@@ -0,0 +1,398 @@
 +/**
 + * 「连接 DSH」的服务端处理器：把设置页填的地址 + 6 位配对码变成一条可用的桥连接。
 + *
@@ -194,6 +194,28 @@ index 0000000..5a9fab4
 +}
 +
 +/**
++ * 连接卡片的偏好（`<DSH_HOME>/dsh-pet/bridge-prefs.json`）。
++ *
++ * 存什么：选的是「这台电脑」还是「另一台」、本机地址用自动还是手动获取、
++ * 端口/地址、以及「每次自动连接」是否勾选。
++ * 为什么单独一个文件：bridge.json 是"当前生效的连接"（含密钥），
++ * 偏好只是界面状态与下次启动的行为，两者生命周期不同，混在一起容易互相覆盖。
++ */
++function bridgePrefsFile(): string {
++  return join(petHome(), 'bridge-prefs.json')
++}
++
++/** 读偏好；没有或坏了就返回空对象（界面按默认值渲染）。 */
++async function readPrefs(): Promise<Record<string, unknown>> {
++  try {
++    const json: unknown = JSON.parse(await readFile(bridgePrefsFile(), 'utf8'))
++    return json !== null && typeof json === 'object' && !Array.isArray(json) ? (json as Record<string, unknown>) : {}
++  } catch {
++    return {}
++  }
++}
++
++/**
 + * 把用户填的地址规范化成 `<...>/pet-bridge`。
 + *
 + * 用户可能填 `192.168.1.9`、`http://192.168.1.9:3080`、`.../pet-bridge`
@@ -214,6 +236,8 @@ index 0000000..5a9fab4
 +
 +/** 是不是本机/内网地址（这类地址允许桌宠自己去找桥要配对码）。 */
 +function isPrivateBase(base: string): boolean {
++  // 本机与内网都算"可自动取码"：同机/同内网可信，桌宠直接问桥要 6 位码。
++  // 公网/域名不自动取 —— 那等于把凭据公开，必须人抄一次。
 +  let host = ''
 +  try {
 +    host = new URL(base).hostname.toLowerCase()
@@ -248,6 +272,45 @@ index 0000000..5a9fab4
 +  }
 +}
 +
++/**
++ * 本进程的运行时令牌 —— **只从内存取**。
++ *
++ * 为什么不读 standalone-runtime.json（2026-11-13 主人指出）：
++ *   别人的桌宠装在哪、DSH_HOME 指到哪，我们根本不知道。
++ *   任何"猜一个本地路径去读凭据"的做法，换个环境就失效，
++ *   而且顺手把凭据的位置也暴露出去。令牌本来就在本进程内存里，直接传进来即可。
++ */
++function ownToken(security?: { readonly token: string }): string {
++  const t = security?.token
++  return typeof t === 'string' ? t : ''
++}
++
++/**
++ * 把本机令牌上报给桥（**配对即授权**，2026-11-13 主人定）。
++ *
++ * 为什么需要：令牌每次启动随机生成，桥在另一台机器上读不到本机文件 ——
++ * 跨机时桥手里的令牌永远过期，表现为「已连接 / 工具通道不通」，她的 pet_say 全失败。
++ *
++ * 时机：① 配对成功那一刻（两个通道同时通）② 已配对状态下每次读状态时补报一次
++ * （覆盖"桌宠重启换了令牌"）。**没配对就什么都不发。**
++ * 鉴权用长期配对密钥，所以只有真正配对过的桌宠能改桥那边的令牌。
++ * 失败静默：上报是辅助动作，不能因为它让连接本身失败。
++ */
++async function registerToken(base: string, secret: string, security?: { readonly token: string }): Promise<void> {
++  const token = ownToken(security)
++  if (token === '' || base === '' || secret === '') return
++  try {
++    await fetch(base.replace(/\/+$/, '') + '/register', {
++      method: 'POST',
++      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + secret },
++      body: JSON.stringify({ token }),
++      signal: AbortSignal.timeout(6000),
++    })
++  } catch {
++    /* 桥那边没这个接口或暂时不通：不影响连接本身 */
++  }
++}
++
 +async function probeToolChannel(bridgeUrl: string): Promise<'ok' | 'token-rejected' | 'unreachable'> {
 +  if (bridgeUrl === '') return 'unreachable'
 +  try {
@@ -267,7 +330,9 @@ index 0000000..5a9fab4
 +  }
 +}
 +
-+export function bridgeHandler(): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
++export function bridgeHandler(
++  security?: { readonly token: string },
++): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
 +  return async (req, res) => {
 +    if (req.method === 'GET') {
 +      // 不能只读配置文件：DSH 重启后端口变了，配置里那个地址其实已经没人，
@@ -286,7 +351,20 @@ index 0000000..5a9fab4
 +      // [PATCH] toolChannel：桥 → 桌宠写接口的令牌自检。连接绿只说明"桥探得通"，
 +      // 不代表"她调 pet_say 能成" —— 那是另一套凭据（runtime token），必须单独显示。
 +      const toolChannel = r.reachable ? await probeToolChannel(r.url) : 'unreachable'
-+      sendJson(res, 200, { connected: r.reachable, url: r.url, repaired: r.repaired, mode, toolChannel })
++      // 已配对 → 顺手补报令牌（桌宠重启换令牌后，桥能自己跟上，不用人抄）
++      if (r.reachable && r.url !== '') {
++        const saved = await readFile(bridgeFile(), 'utf8').catch(() => '')
++        try {
++          const bc = JSON.parse(saved) as { pairingCode?: unknown }
++          if (typeof bc.pairingCode === 'string' && bc.pairingCode !== '') {
++            void registerToken(r.url, bc.pairingCode, security)
++          }
++        } catch {
++          /* 没配对文件就什么都不发 */
++        }
++      }
++      const prefs = await readPrefs()
++    sendJson(res, 200, { connected: r.reachable, url: r.url, repaired: r.repaired, mode, toolChannel, prefs })
 +      return
 +    }
 +
@@ -315,6 +393,27 @@ index 0000000..5a9fab4
 +      body = await readJsonBody(req)
 +    } catch {
 +      sendJson(res, 400, { ok: false, message: '请求格式无效' })
++      return
++    }
++
++    // 只保存"连接卡片"的偏好（不建立连接、不改 bridge.json）
++    if (body.action === 'prefs') {
++      const prefs = {
++        mode: body.mode === 'remote' ? 'remote' : 'local',
++        localSource: body.localSource === 'manual' ? 'manual' : 'auto',
++        host: typeof body.host === 'string' ? body.host : '',
++        port: typeof body.port === 'string' ? body.port : '',
++        autoConnect: body.autoConnect === true,
++        savedAt: new Date().toISOString(),
++      }
++      try {
++        await mkdir(petHome(), { recursive: true })
++        await writeFile(bridgePrefsFile(), JSON.stringify(prefs, null, 2), 'utf8')
++      } catch {
++        sendJson(res, 200, { ok: false, message: '写不进配置，检查磁盘权限' })
++        return
++      }
++      sendJson(res, 200, { ok: true })
 +      return
 +    }
 +
@@ -406,6 +505,9 @@ index 0000000..5a9fab4
 +      sendJson(res, 200, { ok: false, message: '密钥拿到了但写不进配置，检查磁盘权限' })
 +      return
 +    }
++
++    // 配对即授权：把本机令牌一起交上去，两个通道同时通（失败不影响连接成功）
++    await registerToken(base, secret, security)
 +
 +    sendJson(res, 200, { ok: true, url: base })
 +  }
@@ -684,10 +786,10 @@ index 0000000..9d397b0
 +  )
 +}
 diff --git a/src/standalone/server/listener.ts b/src/standalone/server/listener.ts
-index 51e5cbf..9816af6 100644
+index 51e5cbf..6d0dd0b 100644
 --- a/src/standalone/server/listener.ts
 +++ b/src/standalone/server/listener.ts
-@@ -12,24 +12,31 @@ import { settingsPage, settingsScript, settingsStyle } from '../settings-page.ts
+@@ -12,24 +12,34 @@ import { settingsPage, settingsScript, settingsStyle } from '../settings-page.ts
  import { readChatPanelScript } from '../chat-panel-asset.ts';
  import { readSettingsIcon } from '../icon.ts';
  import { MAX_REQUEST_BYTES, MAX_SETTINGS_BYTES, boundedRequest } from '../request-body.ts';
@@ -711,7 +813,10 @@ index 51e5cbf..9816af6 100644
    const tester = testHandler(options.ai);
    const models = modelsHandler(options.ai);
    const balance = balanceHandler(options.ai);
-+  const bridge = bridgeHandler();
++  // 令牌直接从内存传给桥处理器 —— 不读任何文件、不猜任何路径。
++  // 理由（2026-11-13 主人指出）：别人的桌宠装在哪、DSH_HOME 是什么，我们无从知道；
++  // 靠"猜本地路径"读凭据，换个环境就错，而且把凭据位置也暴露了。
++  const bridge = bridgeHandler(options.security ?? shutdownSecurity);
 +  const voiceSettings = voiceSettingsHandler();
 +  const speechSettings = speechSettingsHandler();
    return (req, res, pathname) => {
@@ -720,7 +825,7 @@ index 51e5cbf..9816af6 100644
        res.writeHead(204);
        res.end();
        return;
-@@ -112,12 +119,32 @@ function dispatch(
+@@ -112,12 +122,32 @@ function dispatch(
        return;
      }
      if (pathname === '/standalone-ai/models') {
@@ -753,7 +858,7 @@ index 51e5cbf..9816af6 100644
      }
      const route = options.routes.find((candidate) => matches(candidate, pathname));
      if (!route) {
-@@ -170,12 +197,27 @@ export function createRequestListener(
+@@ -170,12 +200,27 @@ export function createRequestListener(
          })
          .catch((error: unknown) => fail(res, error, options.logger));
      } else route(req, res, pathname);
@@ -781,7 +886,7 @@ index 51e5cbf..9816af6 100644
      try {
        await new Promise<void>((accept, reject) => {
          const onError = (error: Error): void => {
-@@ -185,18 +227,22 @@ async function bindFirstFree(server: HttpServer, preferred: number, logger: Stan
+@@ -185,18 +230,22 @@ async function bindFirstFree(server: HttpServer, preferred: number, logger: Stan
          const onListening = (): void => {
            server.off('error', onError);
            accept();
@@ -835,10 +940,24 @@ index 1c37acd..42462f1 100644
    else sendJson(res, 500, { error: '本机服务暂时无法处理请求' });
  }
 diff --git a/src/standalone/settings-page.ts b/src/standalone/settings-page.ts
-index f18b1b1..08ca04c 100644
+index f18b1b1..35bc01b 100644
 --- a/src/standalone/settings-page.ts
 +++ b/src/standalone/settings-page.ts
-@@ -14,12 +14,14 @@ import { ROUTE_SEGMENT } from '../shared/constants.ts';
+@@ -3,23 +3,28 @@
+  *
+  * 只在本机回环上由 ./server 提供；不包含构建步骤，也不依赖外部 CDN。
+  * 必须始终成立：脚本从地址片段读一次令牌后立刻清掉片段；页面不内联脚本与样式，
+  * 以便 CSP 保持 default-src 'none'。
+  * @module dsh-pet/src/standalone/settings-page
+  */
++import { readFileSync } from 'node:fs';
++import { join } from 'node:path';
++import { dshHomeDir } from '../host/helper-process.ts';
+ import { CORNER_SET } from '../host/config/constants.ts';
+ import { VOICES } from '../host/voice/voices.ts';
+ import { LOGO_URL } from '../shared/avatar.ts';
+ import { PET_DISPLAYS } from '../shared/config.ts';
+ import { ROUTE_SEGMENT } from '../shared/constants.ts';
  import { DEFAULT_FONT, FONT_PRESETS } from '../shared/fonts.ts';
  import { DEFAULT_PHYSICS } from '../shared/physics.ts';
  import { DEFAULT_WEIGHTS } from '../shared/weights.ts';
@@ -853,7 +972,47 @@ index f18b1b1..08ca04c 100644
  import { overlayScript } from './settings-page/script/overlay.ts';
  import { petCardScript } from './settings-page/script/pet-card.ts';
  import { petsScript } from './settings-page/script/pets.ts';
-@@ -46,13 +48,14 @@ export const settingsScript = [
+@@ -29,12 +34,39 @@ import { settingsStyle } from './settings-page/style.ts';
+ 
+ export { settingsPage, settingsStyle };
+ 
+ /** 头像长边上限：与 client/settings/avatar-upload.ts 的 AVATAR_MAX_SIDE 对齐；页面脚本 import 不到，由测试钉住。 */
+ export const AVATAR_MAX_SIDE_PX = 512;
+ 
++/**
++ * 「用所连 DSH 已经开好的识别」补上具体是哪台（2026-11-13 主人要求）。
++ *
++ * 桌宠可以连远程桥（NAS / VPS…），只写「所连 DSH」用户不知道到底哪台机器在识别。
++ * 地址在**渲染脚本时**就拼好（读 bridge.json），前端不用再动态改 DOM。
++ * 没配对就不加括号 —— 不显示假地址。
++ */
++/** dsh-pet 的用户数据目录（与 bridge-handler 同口径） */
++function petHomeDir(): string {
++  return join(dshHomeDir(), 'dsh-pet');
++}
++
++function sttProvidersWithConnectedDsh(): ReadonlyArray<(typeof STT_PROVIDERS)[number]> {
++  let host = '';
++  try {
++    const file = join(petHomeDir(), 'bridge.json');
++    const cfg = JSON.parse(readFileSync(file, 'utf8')) as { url?: unknown };
++    if (typeof cfg.url === 'string' && cfg.url !== '') host = new URL(cfg.url).host;
++  } catch {
++    host = '';
++  }
++  if (host === '') return STT_PROVIDERS;
++  return STT_PROVIDERS.map((p) =>
++    p.id === 'dsh_local' ? { ...p, name: `用所连 DSH 已经开好的识别（当前：${host}）` } : p,
++  );
++}
++
+ /** 整页脚本：公共层 + 控件 + 头像 + 宠物/全局/AI 三个面板 + 模型选择 + 启动。 */
+ export const settingsScript = [
+   '(function () {',
+   coreScript(ROUTE_SEGMENT, {
+     voices: VOICES.map((voice) => ({ id: voice.id, name: voice.name, tag: voice.tag })),
+     fonts: FONT_PRESETS.map((preset) => preset.id),
+@@ -46,13 +78,14 @@ export const settingsScript = [
    }),
    widgetsScript(),
    overlayScript(),
@@ -861,7 +1020,7 @@ index f18b1b1..08ca04c 100644
    petCardScript(),
    petsScript(),
 -  globalsScript(),
-+  globalsScript(TTS_PROVIDERS, STT_PROVIDERS),
++  globalsScript(TTS_PROVIDERS, sttProvidersWithConnectedDsh()),
    modelPickerScript(),
    aiScript(),
 +  bridgeScript(),
@@ -870,10 +1029,10 @@ index f18b1b1..08ca04c 100644
    '})();',
  ].join('\n');
 diff --git a/src/standalone/settings-page/chrome.ts b/src/standalone/settings-page/chrome.ts
-index 8e00556..5c1b83d 100644
+index 8e00556..5ed37b1 100644
 --- a/src/standalone/settings-page/chrome.ts
 +++ b/src/standalone/settings-page/chrome.ts
-@@ -1,55 +1,67 @@
+@@ -1,55 +1,65 @@
 -/**
 - * 设置页 HTML 外壳：左侧固定分区导航 + 右侧内容区，配置页把桌宠与 AI 两块合并在一处。
 - *
@@ -945,7 +1104,17 @@ index 8e00556..5c1b83d 100644
 -<div class="field"><label for="apiKey">API 密钥 <span class="hintInline" id="key-state">尚未读取</span></label><input id="apiKey" name="apiKey" type="password" autocomplete="new-password" maxlength="8192" placeholder="留空保留已保存的密钥" aria-describedby="key-note"><div class="keyActions" id="key-actions" hidden><button id="key-delete" class="btn ghost" type="button">删除已保存的密钥</button></div><p id="key-note" class="fieldHint">密钥只写入本机配置，不会回显。留空会保留旧密钥，要彻底删除请点上面的按钮。</p></div>
 -<div class="field"><span class="fieldLabel" id="balance-provider-label">余额查询服务商</span><div id="balance-provider-host"></div><p class="fieldHint" id="balance-provider-note">可选：选定后可用上面保存的密钥查询余额，不选则不查询。余额接口只有 DeepSeek 官方、opencode Go 与 commandcode 提供，且密钥必须属于所选服务商。</p><div class="testRow"><button id="balance-btn" class="btn ghost" type="button" disabled>查询余额</button><span id="balance-result" class="status" role="status" aria-live="polite"></span></div></div>
 -<div class="testRow"><button id="test-btn" class="btn" type="button">测试连接</button><span id="test-result" class="status" role="status" aria-live="polite"></span></div>
--</div>
++<div class="footer"><p class="status" id="pet-status" role="status" aria-live="polite"></p><button class="btn primary" id="pet-save" type="button" disabled>保存</button></div>
++<div class="card" id="bridge-card"><div class="cardHead"><h2 class="cardTitle">连接 DSH 桥插件</h2></div>
++<p class="cardHint">如需使用：先去 GitHub（地址：__________）下载桥插件，装到目标 DSH 里，再回这里连上。<br>目的是让桌宠接上你养的那条鱼 —— 你说的话进到 DSH / QQ 那个对话，回复也从那边回来，同一份记忆。</p>
++<div class="statusRow"><span class="statusDot isWarn" id="bridge-dot" aria-hidden="true"></span><p class="status" id="bridge-state" role="status" aria-live="polite">正在检查连接…</p></div><div class="statusRow"><span class="statusDot" id="bridge-tool-dot"></span><p class="status" id="bridge-tool-state" role="status" aria-live="polite">工具通道：检查中…</p></div>
++<div class="field"><span class="fieldLabel" id="bridge-where-label">DSH 在哪台机器</span><div id="bridge-where-host"></div></div>
++<div class="field" id="bridge-remote-host" hidden><label for="bridge-host">地址</label><input id="bridge-host" type="text" maxlength="200" spellcheck="false" placeholder="192.168.1.9 或 your-domain.com" aria-describedby="bridge-host-note"><p class="fieldHint" id="bridge-host-note">局域网填内网 IP；用域名就填域名（域名会自动走 https）。</p></div>
++<div class="field"><label for="bridge-port">端口</label><input id="bridge-port" type="number" min="1" max="65535" inputmode="numeric" placeholder="自动查找" aria-describedby="bridge-port-note"><p class="fieldHint" id="bridge-port-note">一般不用管：选「这台电脑」时桌宠会自己查端口。查不到再手填（DSH 网页地址栏里那个数字）。</p></div>
++<div class="field" id="bridge-code-field" hidden><label for="bridge-code">配对码</label><input id="bridge-code" type="text" inputmode="numeric" maxlength="6" autocomplete="off" placeholder="6 位数字" aria-describedby="bridge-code-note"><p class="fieldHint" id="bridge-code-link" hidden>打开这个页面就能看到：<a id="bridge-pair-url" href="#" target="_blank" rel="noreferrer"></a></p><p class="fieldHint" id="bridge-code-note"><strong>这个码由 DSH 那边生成</strong>：在 DSH 里打开桌宠桥的配对页，会看到一个 6 位数字，5 分钟内有效、用一次就作废。</p></div>
++<div id="bridge-code-toggle-host"></div>
++<div class="testRow"><button id="bridge-connect" class="btn" type="button">连接</button><button id="bridge-disconnect" class="btn ghost" type="button" hidden>断开</button><button id="bridge-save-pref" class="btn ghost" type="button">保存配置</button><span id="bridge-result" class="status" role="status" aria-live="polite"></span></div>
+ </div>
 -<p id="privacy" class="fineprint">所有配置与密钥仅保存在当前机器。</p>
 -<div class="footer"><p class="status" id="status" role="status" aria-live="polite">正在读取本机设置…</p><button id="save" class="btn primary" type="submit" disabled>保存</button></div>
 -</form>
@@ -959,19 +1128,6 @@ index 8e00556..5c1b83d 100644
 -</main>
 -<noscript>需要启用 JavaScript 才能保存设置。请从桌宠右键菜单打开本页。</noscript>
 -</body></html>`;
-+<div class="footer"><p class="status" id="pet-status" role="status" aria-live="polite"></p><button class="btn primary" id="pet-save" type="button" disabled>保存</button></div>
-+<div class="card" id="bridge-card"><div class="cardHead"><h2 class="cardTitle">连接 DSH 桥插件</h2></div>
-+<p class="cardHint">如需使用：先去 GitHub（地址：__________）下载桥插件，装到目标 DSH 里，再回这里连上。<br>目的是让桌宠接上你养的那条鱼 —— 你说的话进到 DSH / QQ 那个对话，回复也从那边回来，同一份记忆。</p>
-+<div class="statusRow"><span class="statusDot isWarn" id="bridge-dot" aria-hidden="true"></span><p class="status" id="bridge-state" role="status" aria-live="polite">正在检查连接…</p></div><div class="statusRow"><span class="statusDot" id="bridge-tool-dot" aria-hidden="true"></span><p class="status" id="bridge-tool-state" role="status" aria-live="polite">工具通道：检查中…</p></div>
-+<div class="field"><span class="fieldLabel" id="bridge-where-label">DSH 在哪台机器</span><div id="bridge-where-host"></div></div>
-+<div class="field" id="bridge-remote-host" hidden><label for="bridge-host">地址</label><input id="bridge-host" type="text" maxlength="200" spellcheck="false" placeholder="192.168.1.9 或 your-domain.com" aria-describedby="bridge-host-note"><p class="fieldHint" id="bridge-host-note">局域网填内网 IP；用域名就填域名（域名会自动走 https）。</p></div>
-+<div class="field"><label for="bridge-port">端口</label><input id="bridge-port" type="number" min="1" max="65535" inputmode="numeric" placeholder="自动查找" aria-describedby="bridge-port-note"><p class="fieldHint" id="bridge-port-note">一般不用管：选「这台电脑」时桌宠会自己查端口。查不到再手填（DSH 网页地址栏里那个数字）。</p></div>
-+<div class="field" id="bridge-code-field" hidden><label for="bridge-code">配对码</label><input id="bridge-code" type="text" inputmode="numeric" maxlength="6" autocomplete="off" placeholder="6 位数字" aria-describedby="bridge-code-note"><p class="fieldHint" id="bridge-code-link" hidden>打开这个页面就能看到：<a id="bridge-pair-url" href="#" target="_blank" rel="noreferrer"></a></p>
-+<p class="fieldHint" id="bridge-code-note"><strong>这个码由 DSH 那边生成</strong>：在 DSH 里打开桌宠桥的配对页，会看到一个 6 位数字，5 分钟内有效、用一次就作废。</p></div>
-+<div id="bridge-code-toggle-host"></div>
-+<div class="testRow"><button id="bridge-connect" class="btn" type="button">连接</button><button id="bridge-disconnect" class="btn ghost" type="button" hidden>断开</button><span id="bridge-result" class="status" role="status" aria-live="polite"></span></div>
-+</div>
-+
 +<form id="settings" aria-describedby="privacy">
 +<div class="card"><div class="cardHead"><h2 class="cardTitle">模型连接</h2></div>
 +<p class="cardHint">独立模式自己连服务商，不经过 DSH；所有配置只保存在当前机器。</p>
@@ -1032,10 +1188,10 @@ index a7c8915..88e26c1 100644
    wireModelPicker();
 diff --git a/src/standalone/settings-page/script/bridge.ts b/src/standalone/settings-page/script/bridge.ts
 new file mode 100644
-index 0000000..541a7be
+index 0000000..dd490be
 --- /dev/null
 +++ b/src/standalone/settings-page/script/bridge.ts
-@@ -0,0 +1,436 @@
+@@ -0,0 +1,460 @@
 +/**
 + * 设置页「连接 DSH」卡片的前端脚本。
 + *
@@ -1073,6 +1229,7 @@ index 0000000..541a7be
 +    var pairUrlEl = document.getElementById('bridge-pair-url');
 +    var connectBtn = document.getElementById('bridge-connect');
 +    var disconnectBtn = document.getElementById('bridge-disconnect');
++    var savePrefBtn = document.getElementById('bridge-save-pref');
 +    var resultEl = document.getElementById('bridge-result');
 +    if (!stateEl || !whereHost || !hostField || !hostEl || !portEl || !codeEl || !connectBtn || !resultEl) return;
 +
@@ -1424,6 +1581,10 @@ index 0000000..541a7be
 +      // 内网（127./192.168./10./172.）留空即可 —— 宿主会调桥的 /pair?json=1 自动取码，
 +      // 用户一个数字都不用抄（这正是"内网简易配对"的设计）。
 +      // 内网也允许手动填码：自动取码失败时那是唯一的退路。
++      // 本机/内网免码（桌宠自己去桥要），公网/域名必须人抄 6 位码。
++      // 2026-11-13 主人定：不要做「密钥跟地址解绑」那种跨场景推断 ——
++      // 新用户是不是 VPS、怎么反代，我们不知道也不该猜；
++      // 只要假设对方 DSH 自己能反代、能连就行。内网留空 = 自动取码，那条保留。
 +      var needCodeNow = where === 'remote' && !/^\\d{6}$/.test(code) && !isPrivateHost(hostEl.value);
 +      if (needCodeNow) {
 +        say('公网/域名连接要填 6 位配对码：在 DSH 上打开 <桥地址>/pair 页面能看到（5 分钟内有效）', 'err');
@@ -1469,6 +1630,25 @@ index 0000000..541a7be
 +    if (disconnectBtn) {
 +      disconnectBtn.addEventListener('click', function () { doDisconnect(); });
 +    }
++
++    /**
++     * 「保存配置」：只把连接卡片填的参数（这台/另一台、地址、端口）存下来。
++     * 不建立连接（连接由「连接」按钮负责），也不写密钥 —— 密钥在 bridge.json 里，
++     * 由连接/断开维护。用途：常用地址不用每次重填。
++     */
++    if (savePrefBtn) {
++      savePrefBtn.addEventListener('click', function () {
++        savePrefBtn.disabled = true;
++        api('POST', { action: 'prefs', mode: where, host: String(hostEl.value || '').trim(), port: String(portEl.value || '').trim() })
++          .then(function (data) {
++            if (data && data.ok) say('配置已保存', 'ok');
++            else say((data && data.message) || '保存失败', 'err');
++          })
++          .catch(function (e) { say('保存失败：' + (e && e.message ? e.message : ''), 'err'); })
++          .then(function () { savePrefBtn.disabled = false; });
++      });
++    }
++
 +  })();
 +`
 +}

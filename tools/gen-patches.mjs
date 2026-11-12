@@ -476,6 +476,67 @@ const PATCHES = [
 #   （设置界面那一行在 0008 的 globals.ts 里，见 g-shot-scope）
 `,
   },
+  {
+    id: '0016',
+    file: '0016-persistent-chat-box.patch',
+    files: [
+      // —— 独立常驻对话框本体（上游没有这两个文件）——
+      'runtime/electron-helper/chat-box.html',
+      'runtime/electron-helper/chat-box.js',
+      // —— 主进程：建这个窗口 / 配置轮询 / 麦克风权限 ——
+      'runtime/electron-helper/main.js',
+      'runtime/electron-helper/main/windows.js',
+      'runtime/electron-helper/preload.js',
+      // —— 语音识别跟着桥走（这几个文件原本没有归属）——
+      'src/host/voice/hear.ts',
+      // —— DSH 插件设置页那个开关（原有文件里没有归属的部分）——
+      'src/client/settings/config/http.ts',
+      'src/client/settings/config/read.ts',
+      'src/client/settings/global-card.ts',
+      'src/client/settings/locales/de.ts',
+      'src/client/settings/locales/es.ts',
+      'src/client/settings/locales/fr.ts',
+      'src/client/settings/locales/ja.ts',
+      'src/client/settings/locales/pt.ts',
+      'src/client/settings/locales/ru.ts',
+    ],
+    header: `# Patch 0016 —— 桌面常驻对话框（独立窗口）+ 语音识别跟着桥走
+#
+# 上游版本：dsh-pet 0.4.7
+# 需求（主人 2026-11-13）：
+#   1. 桌面上常驻一个对话输入框：可拖动、可关闭、外观与右键「对话」那个弹窗一致。
+#      它是**独立窗口**（不是挂在宠物窗口里的 DOM）—— 挂宠物身上会跟着宠物跑。
+#   2. 关闭入口是浮在卡片右上角外的小 X；点它同时把配置改成 false（设置页开关同步）。
+#   3. 发图 / 截图 / 粘贴 / 拖拽 / 按住说话 五项能力逐项对齐原本的对话弹窗。
+#   4. 设定页加「桌面常驻对话框」开关；改了不用重启（主进程每 5 秒对一次配置）。
+#
+# 关键技术点（都是踩过的坑，别再改回去）：
+#   · 独立窗口是 file:// 页面，自己 fetch 会带 Origin: null，被宿主跨站校验 403
+#     → 所有宿主请求走 IPC（preload 的 petBridge.petChat），令牌只留主进程
+#   · 图片编码对齐 src/shared/chat/encode.ts：预算 640KiB / 长边 2048 / 质量阶梯 / 小图原样发
+#   · 录音必须 AudioContext({sampleRate:16000}) + await ctx.resume()，否则一个样本都不来
+#   · 按住说话要 setPointerCapture，否则鼠标移出按钮就收不到 pointerup（"松开不停止"）
+#   · 判断"要不要再建一个对话框"只能看模块级句柄，不能靠 windows 表（它不在那张表里，
+#     否则每 5 秒轮询都会新建一个，桌面堆出一排框）
+#
+# 语音识别也跟着桥走（主人指出过"文字进的是小鱼、语音却在本机识别"）：
+#   host/voice/hear.ts 加 viaBridge；host/index.ts 读 bridge.json 决定转发；
+#   bridge-client.ts 加 hearViaBridge 调桥的 /pet-bridge/hear。
+#   设置页那个「用所连 DSH 已经开好的识别」现在会显示当前桥地址，并每 5 秒跟随。
+#
+# 注意：本补丁只带「上游原本没有的代码」与「原本无归属的文件」。
+# 下面这些改动落在它们各自的文件里，会随原补丁一起生效（不是遗漏）：
+#   0013  runtime/electron-helper/main/ipc.js   常驻对话框的 IPC 转发 + 能力探测
+#   0013  src/shared/chat/dialog.ts             弹窗常驻模式 + 拖动 + 右上角小 X
+#   0002  src/host/bridge-client.ts             hearViaBridge（识别也走桥）
+#   0009  src/host/index.ts                     接线：读 bridge.json 决定识别转发
+#   0015  src/host/config/{constants,merge,save,validate}.ts   alwaysShowChatBox 配置项
+#   0015  src/standalone/settings-page/script/pets.ts          读写 alwaysShowChatBox
+#   0008  src/standalone/settings-page/script/globals.ts       「桌面常驻对话框」开关 + 地址跟随
+#   0008  src/standalone/settings-page/script/provider-tables.ts  「所连 DSH」文案
+#   0003  src/standalone/settings-page.ts       渲染时拼当前桥地址
+`,
+  },
 ]
 
 const onlyIdx = process.argv.indexOf('--only')
@@ -568,6 +629,10 @@ for (const p of PATCHES) {
       'runtime/electron-helper/sprite/input.js',
       'runtime/electron-helper/sprite/menu.js',
       'runtime/electron-helper/events.js',
+      // [0016] 常驻对话框用到：主进程建窗口 / 配置轮询 / 麦克风权限 / preload 的 petChat
+      'runtime/electron-helper/main.js',
+      'runtime/electron-helper/main/windows.js',
+      'runtime/electron-helper/preload.js',
     ]
     for (const rtRel of RUNTIME_PATCHED_FILES) {
       if (fs.existsSync(path.join(PRISTINE, rtRel))) {

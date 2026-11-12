@@ -1,0 +1,1220 @@
+# Patch 0016 —— 桌面常驻对话框（独立窗口）+ 语音识别跟着桥走
+#
+# 上游版本：dsh-pet 0.4.7
+# 需求（主人 2026-11-13）：
+#   1. 桌面上常驻一个对话输入框：可拖动、可关闭、外观与右键「对话」那个弹窗一致。
+#      它是**独立窗口**（不是挂在宠物窗口里的 DOM）—— 挂宠物身上会跟着宠物跑。
+#   2. 关闭入口是浮在卡片右上角外的小 X；点它同时把配置改成 false（设置页开关同步）。
+#   3. 发图 / 截图 / 粘贴 / 拖拽 / 按住说话 五项能力逐项对齐原本的对话弹窗。
+#   4. 设定页加「桌面常驻对话框」开关；改了不用重启（主进程每 5 秒对一次配置）。
+#
+# 关键技术点（都是踩过的坑，别再改回去）：
+#   · 独立窗口是 file:// 页面，自己 fetch 会带 Origin: null，被宿主跨站校验 403
+#     → 所有宿主请求走 IPC（preload 的 petBridge.petChat），令牌只留主进程
+#   · 图片编码对齐 src/shared/chat/encode.ts：预算 640KiB / 长边 2048 / 质量阶梯 / 小图原样发
+#   · 录音必须 AudioContext({sampleRate:16000}) + await ctx.resume()，否则一个样本都不来
+#   · 按住说话要 setPointerCapture，否则鼠标移出按钮就收不到 pointerup（"松开不停止"）
+#   · 判断"要不要再建一个对话框"只能看模块级句柄，不能靠 windows 表（它不在那张表里，
+#     否则每 5 秒轮询都会新建一个，桌面堆出一排框）
+#
+# 语音识别也跟着桥走（主人指出过"文字进的是小鱼、语音却在本机识别"）：
+#   host/voice/hear.ts 加 viaBridge；host/index.ts 读 bridge.json 决定转发；
+#   bridge-client.ts 加 hearViaBridge 调桥的 /pet-bridge/hear。
+#   设置页那个「用所连 DSH 已经开好的识别」现在会显示当前桥地址，并每 5 秒跟随。
+#
+# 注意：本补丁只带「上游原本没有的代码」与「原本无归属的文件」。
+# 下面这些改动落在它们各自的文件里，会随原补丁一起生效（不是遗漏）：
+#   0013  runtime/electron-helper/main/ipc.js   常驻对话框的 IPC 转发 + 能力探测
+#   0013  src/shared/chat/dialog.ts             弹窗常驻模式 + 拖动 + 右上角小 X
+#   0002  src/host/bridge-client.ts             hearViaBridge（识别也走桥）
+#   0009  src/host/index.ts                     接线：读 bridge.json 决定识别转发
+#   0015  src/host/config/{constants,merge,save,validate}.ts   alwaysShowChatBox 配置项
+#   0015  src/standalone/settings-page/script/pets.ts          读写 alwaysShowChatBox
+#   0008  src/standalone/settings-page/script/globals.ts       「桌面常驻对话框」开关 + 地址跟随
+#   0008  src/standalone/settings-page/script/provider-tables.ts  「所连 DSH」文案
+#   0003  src/standalone/settings-page.ts       渲染时拼当前桥地址
+
+diff --git a/runtime/electron-helper/chat-box.html b/runtime/electron-helper/chat-box.html
+new file mode 100644
+index 0000000..995ac31
+--- /dev/null
++++ b/runtime/electron-helper/chat-box.html
+@@ -0,0 +1,169 @@
++<!doctype html>
++<html lang="zh-CN">
++<head>
++<meta charset="utf-8">
++<title>桌宠对话框</title>
++<style>
++  /* 一行式扁对话框：输入框与三个图标横向排在同一行，高度只有一行字那么高。 */
++  html, body {
++    margin: 0;
++    height: 100%;
++    background: transparent;
++    overflow: hidden;
++    user-select: none;
++    font: 13px/1 "Microsoft YaHei", system-ui, sans-serif;
++  }
++  #box {
++    position: absolute;
++    /* 四周留 10px：小 X（半径 9）放在 1px 处，正好一半压在卡片边线上 */
++    left: 10px;
++    right: 10px;
++    top: 10px;
++    bottom: 10px;
++    box-sizing: border-box;
++    padding: 0 6px 0 5px;
++    border-radius: 10px;
++    background: #fff;
++    box-shadow: 0 4px 16px rgba(0, 0, 0, .16), 0 0 0 1px rgba(0, 0, 0, .05);
++    display: flex;
++    align-items: center;
++    gap: 8px;
++    /* 空白处可拖动整个窗口；输入框与按钮单独关掉 */
++    -webkit-app-region: drag;
++  }
++
++  /* 左侧拖拽把手：六点阵，明确告诉用户「这里可以拖窗口」。
++     整块都是 -webkit-app-region: drag，抓着它拖最省事（不用找空白处）。 */
++  #grip {
++    flex: 0 0 auto;
++    width: 9px;
++    height: 18px;
++    margin-right: 4px;
++    border-radius: 3px;
++    cursor: grab;
++    color: #c2c2c2;
++    display: grid;
++    place-items: center;
++    -webkit-app-region: drag;
++  }
++  #grip:hover { color: #8a8a8a; background: rgba(0, 0, 0, .04); }
++  #grip:active { cursor: grabbing; }
++  #grip svg { width: 7px; height: 15px; }
++
++  #input {
++    flex: 1;
++    min-width: 0;
++    height: 22px;
++    box-sizing: border-box;
++    border: 0;
++    outline: 0;
++    resize: none;
++    overflow: hidden;
++    background: transparent;
++    color: #2b2b2b;
++    font: inherit;
++    line-height: 22px;
++    padding: 0 14px 0 2px;
++    -webkit-app-region: no-drag;
++  }
++  #input::placeholder { color: rgba(43, 43, 43, .45); }
++
++  #tools {
++    display: flex;
++    gap: 8px;
++    align-items: center;
++    flex: 0 0 auto;
++    -webkit-app-region: no-drag;
++  }
++  /* 图标保持原大小（17px） */
++  #tools button {
++    width: 20px;
++    height: 20px;
++    padding: 0;
++    border: 0;
++    background: transparent;
++    color: #8a8a8a;
++    cursor: pointer;
++    display: grid;
++    place-items: center;
++  }
++  #tools button:hover { color: #444; }
++  #tools svg { width: 17px; height: 17px; }
++  #mic.is-rec { color: #ff5f57; }
++
++  /* 小 X：圆形徽章**浮在卡片右上角外面**（压在框边线上），
++     浅底 + 细描边 + 投影，hover 变红 —— 不像贴在输入行里那样突兀。 */
++  #close {
++    position: absolute;
++    top: 1px;
++    right: 1px;
++    width: 18px;
++    height: 18px;
++    padding: 0;
++    border: 1px solid rgba(0, 0, 0, .10);
++    border-radius: 50%;
++    background: #f7f7f7;
++    color: #6b6b6b;
++    font: 600 12px/16px system-ui, "Segoe UI", sans-serif;
++    cursor: pointer;
++    box-shadow: 0 1px 3px rgba(0, 0, 0, .14);
++    transition: background .12s ease, color .12s ease, border-color .12s ease;
++    -webkit-app-region: no-drag;
++  }
++  #close:hover {
++    background: #ff5f57;
++    border-color: #ff5f57;
++    color: #fff;
++  }
++
++  /* 待发送图片的缩略图槽：默认不占位，有图时出现在输入框左侧 */
++  #thumb {
++    flex: 0 0 auto;
++    width: 22px;
++    height: 22px;
++    border-radius: 4px;
++    object-fit: cover;
++    -webkit-app-region: no-drag;
++  }
++  #thumb[hidden] { display: none; }
++
++  /* 提示文字浮在下方：不撑高布局 */
++  #hint {
++    position: absolute;
++    left: 10px;
++    bottom: 1px;
++    font-size: 10px;
++    color: #9a9a9a;
++    pointer-events: none;
++  }
++</style>
++</head>
++<body>
++  <input id="file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
++  <div id="box">
++    <span id="grip" title="按住拖动" aria-label="拖动">
++      <svg viewBox="0 0 8 18" fill="currentColor" aria-hidden="true">
++        <circle cx="2" cy="3" r="1.15"/><circle cx="6" cy="3" r="1.15"/>
++        <circle cx="2" cy="9" r="1.15"/><circle cx="6" cy="9" r="1.15"/>
++        <circle cx="2" cy="15" r="1.15"/><circle cx="6" cy="15" r="1.15"/>
++      </svg>
++    </span>
++    <img id="thumb" alt="" hidden>
++    <textarea id="input" rows="1" placeholder="说点什么…" spellcheck="false"></textarea>
++    <div id="tools">
++      <button id="pick" type="button" title="发图">
++        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 16l-5-5-6 6"/></svg>
++      </button>
++      <button id="shot" type="button" title="截图">
++        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 8h3l1.5-2h9L18 8h3v11H3z"/><circle cx="12" cy="13" r="3.2"/></svg>
++      </button>
++      <button id="mic" type="button" title="按住说话">
++        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
++      </button>
++    </div>
++  </div>
++  <button id="close" type="button" title="关闭常驻对话框（可在设置里重新打开）" aria-label="关闭">&times;</button>
++  <span id="hint"></span>
++<script src="./chat-box.js"></script>
++</body>
++</html>
+diff --git a/runtime/electron-helper/chat-box.js b/runtime/electron-helper/chat-box.js
+new file mode 100644
+index 0000000..2407647
+--- /dev/null
++++ b/runtime/electron-helper/chat-box.js
+@@ -0,0 +1,527 @@
++'use strict';
++// 独立常驻对话框的交互层。
++//
++// 所有宿主请求都走 IPC（preload 的 petBridge.petChat）：这个页面是 file://，
++// 自己 fetch 会带 Origin: null 被宿主的跨站校验拒绝；令牌也只留在主进程里。
++// 业务口径逐项对齐桌宠原本那个对话弹窗（src/shared/chat/*）：
++//   图片预算 640KiB / 长边 2048 / 质量阶梯 0.85→0.55 / 小图原样发
++//   录音 16kHz 单声道、误触 300ms 静默丢弃、静音不白送识别、上限 24s 自动收尾
++
++const input = document.getElementById('input');
++const hint = document.getElementById('hint');
++const thumb = document.getElementById('thumb');
++const fileInput = document.getElementById('file');
++const box = document.getElementById('box');
++const micBtn = document.getElementById('mic');
++
++// ───────────────────────── 提示行 ─────────────────────────
++let hintTimer = 0;
++function flash(text, ms) {
++  hint.textContent = text || '';
++  if (text && /失败|异常|打不开|没听|没录|不支持|预算|出错/.test(text)) document.title = text;
++  else if (!text) document.title = '桌宠对话框';
++  window.clearTimeout(hintTimer);
++  if (ms) hintTimer = window.setTimeout(function () { if (hint.textContent === text) hint.textContent = ''; }, ms);
++}
++function hintShow(text) { window.clearTimeout(hintTimer); hint.textContent = text; }
++
++// ───────────────────────── 图片：类型判定（对齐 image-pick.ts）─────────────────────────
++const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
++const IMAGE_EXT = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif' };
++
++/** 声明类型在白名单内就用它，否则按扩展名兜底（拖拽/粘贴时 file.type 可能为空）。 */
++function imageMediaTypeOf(file) {
++  const declared = String(file.type || '').toLowerCase();
++  if (IMAGE_TYPES.indexOf(declared) >= 0) return declared;
++  const name = String(file.name || '');
++  const dot = name.lastIndexOf('.');
++  if (dot < 0) return undefined;
++  return IMAGE_EXT[name.slice(dot + 1).toLowerCase()];
++}
++function isImageFile(file) { return imageMediaTypeOf(file) !== undefined; }
++
++/** 剪贴板里第一张可发送的图片：先 files 再 items（个别来源只填 items）。 */
++function firstImageFromClipboard(data) {
++  if (!data) return undefined;
++  if (data.files) {
++    for (let i = 0; i < data.files.length; i += 1) {
++      const f = data.files[i];
++      if (isImageFile(f)) return f;
++    }
++  }
++  if (data.items) {
++    for (let i = 0; i < data.items.length; i += 1) {
++      const it = data.items[i];
++      if (it.kind !== 'file') continue;
++      const f = it.getAsFile();
++      if (f && isImageFile(f)) return f;
++    }
++  }
++  return undefined;
++}
++
++// ───────────────────────── 图片：编码（对齐 encode.ts）─────────────────────────
++const IMAGE_MAX_BYTES = 640 * 1024;
++const IMAGE_MAX_SIDE = 2048;
++const IMAGE_QUALITIES = [0.85, 0.75, 0.65, 0.55];
++
++function attachmentBytes(base64) {
++  const pad = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0;
++  return Math.floor((base64.length * 3) / 4) - pad;
++}
++function targetSize(width, height, maxSide) {
++  const scale = Math.min(1, maxSide / Math.max(width, height));
++  return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
++}
++function bytesToBase64(bytes) {
++  let bin = '';
++  const CHUNK = 0x8000;
++  for (let i = 0; i < bytes.length; i += CHUNK) {
++    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
++  }
++  return btoa(bin);
++}
++function drawToCanvas(source, size) {
++  const canvas = document.createElement('canvas');
++  canvas.width = size.width;
++  canvas.height = size.height;
++  canvas.getContext('2d').drawImage(source, 0, 0, size.width, size.height);
++  return canvas;
++}
++function previewOf(source, width, height) {
++  return drawToCanvas(source, targetSize(width, height, 96)).toDataURL('image/jpeg', 0.72);
++}
++function encodeCanvasBudget(canvas) {
++  const width = canvas.width;
++  const height = canvas.height;
++  const previewUrl = previewOf(canvas, width, height);
++  const floor = IMAGE_QUALITIES[IMAGE_QUALITIES.length - 1];
++  for (let i = 0; i < IMAGE_QUALITIES.length; i += 1) {
++    const quality = IMAGE_QUALITIES[i];
++    const dataUrl = canvas.toDataURL('image/jpeg', quality);
++    const base64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
++    if (attachmentBytes(base64) <= IMAGE_MAX_BYTES || quality === floor) {
++      return { mediaType: 'image/jpeg', data: base64, previewUrl };
++    }
++  }
++  throw new Error('无法压到预算内');
++}
++function loadImageFile(file) {
++  return new Promise(function (resolve, reject) {
++    const reader = new FileReader();
++    reader.onerror = function () { reject(new Error('这个文件读不出来')); };
++    reader.onload = function () {
++      const url = typeof reader.result === 'string' ? reader.result : '';
++      if (!url) { reject(new Error('这个文件读不出来')); return; }
++      const img = new Image();
++      img.onload = function () { resolve(img); };
++      img.onerror = function () { reject(new Error('这个文件解不出图片')); };
++      img.src = url;
++    };
++    reader.readAsDataURL(file);
++  });
++}
++function loadImageSrc(src) {
++  return new Promise(function (resolve, reject) {
++    const img = new Image();
++    img.onload = function () { resolve(img); };
++    img.onerror = reject;
++    img.src = src;
++  });
++}
++
++/** 文件 → 可发送附件：够小原样发（不重编码，保画质与动图），超限才压到预算内。 */
++async function encodeFileToAttachment(file) {
++  const mediaType = imageMediaTypeOf(file);
++  if (!mediaType) throw new Error('不是可发送的图片');
++  const img = await loadImageFile(file);
++  const width = img.naturalWidth || img.width;
++  const height = img.naturalHeight || img.height;
++  const raw = new Uint8Array(await file.arrayBuffer());
++  if (raw.length <= IMAGE_MAX_BYTES && Math.max(width, height) <= IMAGE_MAX_SIDE) {
++    return { mediaType: mediaType, data: bytesToBase64(raw), previewUrl: previewOf(img, width, height) };
++  }
++  return encodeCanvasBudget(drawToCanvas(img, targetSize(width, height, IMAGE_MAX_SIDE)));
++}
++
++// ───────────────────────── 待发送附件 ─────────────────────────
++let attachment = null;
++let busyImage = false;
++
++function setAttachment(next) {
++  attachment = next || null;
++  if (next) { thumb.src = next.previewUrl; thumb.hidden = false; }
++  else { thumb.removeAttribute('src'); thumb.hidden = true; }
++}
++thumb.addEventListener('click', function () {
++  if (attachment) { setAttachment(null); flash('已取消图片', 1500); }
++});
++
++async function useImageFile(file) {
++  if (busyImage) return;
++  if (!isImageFile(file)) { flash('只支持 PNG / JPEG / WebP / GIF', 3000); return; }
++  busyImage = true;
++  try {
++    setAttachment(await encodeFileToAttachment(file));
++  } catch (e) {
++    flash('读图失败：' + (e && e.message ? e.message : String(e)), 4000);
++  } finally {
++    busyImage = false;
++  }
++}
++
++// 选文件
++document.getElementById('pick').addEventListener('click', function () { fileInput.click(); });
++fileInput.addEventListener('change', function () {
++  const file = fileInput.files && fileInput.files[0];
++  fileInput.value = '';
++  if (file) void useImageFile(file);
++});
++
++// 粘贴图片（Ctrl+V）：截图工具通常先把图放剪贴板
++box.addEventListener('paste', function (e) {
++  const file = firstImageFromClipboard(e.clipboardData);
++  if (!file) return; // 纯文本粘贴不拦截
++  e.preventDefault();
++  void useImageFile(file);
++});
++
++// 拖拽图片进框
++box.addEventListener('dragover', function (e) {
++  const types = e.dataTransfer && e.dataTransfer.types;
++  if (!types || Array.prototype.indexOf.call(types, 'Files') < 0) return;
++  e.preventDefault();
++  box.style.outline = '2px solid rgba(0,0,0,.12)';
++});
++box.addEventListener('dragleave', function () { box.style.outline = ''; });
++box.addEventListener('drop', function (e) {
++  box.style.outline = '';
++  const files = e.dataTransfer && e.dataTransfer.files;
++  if (!files) return;
++  for (let i = 0; i < files.length; i += 1) {
++    if (isImageFile(files[i])) {
++      e.preventDefault();
++      void useImageFile(files[i]);
++      return;
++    }
++  }
++});
++
++// 截图：主进程抓当前屏；多屏按坐标拼一张（上限 3840 宽），再走预算编码
++document.getElementById('shot').addEventListener('click', async function () {
++  if (busyImage) { flash('图片还在处理，稍等一下', 2500); return; }
++  if (!window.petBridge || typeof window.petBridge.captureScreen !== 'function') {
++    flash('当前环境不支持截屏', 3000);
++    return;
++  }
++  busyImage = true;
++  hintShow('截图中…');
++  try {
++    const shot = await window.petBridge.captureScreen({ scope: 'current' });
++    if (!shot) throw new Error('没有取到画面');
++    if (Array.isArray(shot.tiles) && shot.tiles.length > 0 && shot.virtual) {
++      const v = shot.virtual;
++      const k = Math.min(1, 3840 / Math.max(1, v.width));
++      const canvas = document.createElement('canvas');
++      canvas.width = Math.max(1, Math.round(v.width * k));
++      canvas.height = Math.max(1, Math.round(v.height * k));
++      const ctx = canvas.getContext('2d');
++      ctx.fillStyle = '#000';
++      ctx.fillRect(0, 0, canvas.width, canvas.height);
++      for (let i = 0; i < shot.tiles.length; i += 1) {
++        const t = shot.tiles[i];
++        const img = await loadImageSrc('data:image/jpeg;base64,' + t.data);
++        const bx = (t.x - v.x) * k;
++        const by = (t.y - v.y) * k;
++        const bw = t.w * k;
++        const bh = t.h * k;
++        const iw = img.naturalWidth || bw;
++        const ih = img.naturalHeight || bh;
++        const kk = Math.min(bw / iw, bh / ih);
++        ctx.drawImage(img, bx + (bw - iw * kk) / 2, by + (bh - ih * kk) / 2, iw * kk, ih * kk);
++      }
++      setAttachment(encodeCanvasBudget(canvas));
++    } else {
++      const src = shot.data ? 'data:image/jpeg;base64,' + shot.data : String(shot.dataUrl || '');
++      if (src === '') throw new Error('没有取到画面');
++      const img = await loadImageSrc(src);
++      const iw = img.naturalWidth || img.width;
++      const ih = img.naturalHeight || img.height;
++      setAttachment(encodeCanvasBudget(drawToCanvas(img, targetSize(iw, ih, IMAGE_MAX_SIDE))));
++    }
++    flash('截图已附上', 2000);
++  } catch (e) {
++    flash('截屏失败：' + (e && e.message ? e.message : String(e)), 4000);
++  } finally {
++    busyImage = false;
++  }
++});
++
++// ───────────────────────── 语音（对齐 hear.ts / hear-control.ts）─────────────────────────
++const HEAR_SAMPLE_RATE = 16000;
++const BLOCK_SAMPLES = 1024;
++const MIN_RECORD_MS = 300;
++const MAX_RECORD_MS = 24000;
++const SILENCE_PEAK = 0.002;
++
++let rec = null;
++let hearTimer = 0;
++let releasedEarly = false;
++/** 'idle' | 'starting' | 'recording' —— 与 hear-control 同一套状态 */
++let hearState = 'idle';
++
++function encodeWavBase64(pcmInt16) {
++  const bytes = pcmInt16.length * 2;
++  const buffer = new ArrayBuffer(44 + bytes);
++  const view = new DataView(buffer);
++  const writeStr = function (off, str) {
++    for (let i = 0; i < str.length; i += 1) view.setUint8(off + i, str.charCodeAt(i));
++  };
++  writeStr(0, 'RIFF');
++  view.setUint32(4, 36 + bytes, true);
++  writeStr(8, 'WAVE');
++  writeStr(12, 'fmt ');
++  view.setUint32(16, 16, true);
++  view.setUint16(20, 1, true);
++  view.setUint16(22, 1, true);
++  view.setUint32(24, HEAR_SAMPLE_RATE, true);
++  view.setUint32(28, HEAR_SAMPLE_RATE * 2, true);
++  view.setUint16(32, 2, true);
++  view.setUint16(34, 16, true);
++  writeStr(36, 'data');
++  view.setUint32(40, bytes, true);
++  let off = 44;
++  for (let i = 0; i < pcmInt16.length; i += 1) view.setInt16(off + i * 2, pcmInt16[i], true);
++  return bytesToBase64(new Uint8Array(buffer));
++}
++
++async function startRecording() {
++  const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } });
++  const ctx = new AudioContext({ sampleRate: HEAR_SAMPLE_RATE });
++  const source = ctx.createMediaStreamSource(stream);
++  const processor = ctx.createScriptProcessor(BLOCK_SAMPLES, 1, 1);
++  const chunks = [];
++  const maxSamples = Math.floor((MAX_RECORD_MS / 1000) * HEAR_SAMPLE_RATE);
++  let frames = 0;
++  let closed = false;
++  processor.onaudioprocess = function (event) {
++    if (frames >= maxSamples) return;
++    const samples = event.inputBuffer.getChannelData(0);
++    const room = maxSamples - frames;
++    const take = samples.length > room ? samples.subarray(0, room) : samples;
++    chunks.push(new Float32Array(take));
++    frames += take.length;
++  };
++  source.connect(processor);
++  processor.connect(ctx.destination);
++  // 关键：Electron 里 AudioContext 初始是 suspended，不 resume 一个样本都不来
++  await ctx.resume();
++  const teardown = function () {
++    if (closed) return;
++    closed = true;
++    processor.onaudioprocess = null;
++    try { source.disconnect(); processor.disconnect(); } catch (_) {}
++    const tracks = stream.getTracks();
++    for (let i = 0; i < tracks.length; i += 1) tracks[i].stop();
++    ctx.close();
++  };
++  return {
++    elapsedMs: function () { return (frames / HEAR_SAMPLE_RATE) * 1000; },
++    cancel: teardown,
++    stop: async function () {
++      teardown();
++      if (frames === 0) return null;
++      const all = new Float32Array(frames);
++      let o = 0;
++      for (let i = 0; i < chunks.length; i += 1) { all.set(chunks[i], o); o += chunks[i].length; }
++      let peak = 0;
++      const pcm = new Int16Array(all.length);
++      for (let i = 0; i < all.length; i += 1) {
++        const v = Math.max(-1, Math.min(1, all[i]));
++        const s = v < 0 ? v * 0x8000 : v * 0x7fff;
++        pcm[i] = s;
++        const a = Math.abs(v);
++        if (a > peak) peak = a;
++      }
++      return { pcm: pcm, peak: peak };
++    },
++  };
++}
++
++/** 光标处插入（不是简单追加），与原本的 insertText 一致。 */
++function insertText(text) {
++  const from = input.selectionStart == null ? input.value.length : input.selectionStart;
++  const to = input.selectionEnd == null ? from : input.selectionEnd;
++  input.value = input.value.slice(0, from) + text + input.value.slice(to);
++  const caret = from + text.length;
++  input.setSelectionRange(caret, caret);
++  input.focus();
++
++// 启动探测一次：当前连的宿主（可能是远程桥后面的 DSH）有没有语音识别。
++// 没有就把麦克风按钮藏掉 —— 留着只会让人按下去收到「没开语音识别」。
++void (async function probeHearCapability() {
++  try {
++    if (!window.petBridge || !window.petBridge.petChat || !window.petBridge.petChat.probeHear) return;
++    const r = await window.petBridge.petChat.probeHear();
++    if (r && r.supported === false) {
++      micBtn.hidden = true;
++      micBtn.dataset.unsupported = '1';
++    }
++  } catch (_) {
++    /* 探测失败就按有能力处理（真按住时会给出具体失败原因） */
++  }
++})();
++}
++
++async function stopRecording() {
++  const current = rec;
++  if (!current) return;
++  rec = null;
++  window.clearInterval(hearTimer);
++  hearState = 'idle';
++  micBtn.classList.remove('is-rec');
++  // 误触（按一下就松）：静默丢弃，不报错 —— 几十毫秒跟麦克风好坏无关
++  if (current.elapsedMs() < MIN_RECORD_MS) {
++    current.cancel();
++    hint.textContent = '';
++    return;
++  }
++  hintShow('识别中…');
++  try {
++    const clip = await current.stop();
++    if (clip === null) { flash('没录到声音', 3000); return; }
++    if (clip.peak < SILENCE_PEAK) { flash('没听到声音，检查一下麦克风', 4000); return; }
++    const audio = encodeWavBase64(clip.pcm);
++    const json = await window.petBridge.petChat.hear(audio);
++    if (!json || json.ok !== true) {
++      const why = json && json.reason === 'unsupported' ? '这个宿主没开语音识别'
++        : (json && (json.message || json.reason)) || '未知原因';
++      flash('识别失败：' + why, 5000);
++      return;
++    }
++    const text = String(json.text || '').trim();
++    if (text === '') { flash('没听清，再说一次', 3000); return; }
++    hint.textContent = '';
++    insertText(text);
++  } catch (e) {
++    flash('录音出错：' + (e && e.message ? e.message : String(e)), 4000);
++  }
++}
++
++async function startHear() {
++  if (hearState !== 'idle') return;
++  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
++    flash('当前地址不支持录音：用 https 或 localhost 打开才有麦克风', 4000);
++    return;
++  }
++  hearState = 'starting';
++  releasedEarly = false;
++  micBtn.classList.add('is-rec');
++  // 焦点交还出去：按住说话不看焦点，输入框吃着键盘时落进来的 v 会变成字符
++  if (document.activeElement === input) input.blur();
++  hintShow('正在打开麦克风…');
++  try {
++    rec = await startRecording();
++  } catch (e) {
++    hearState = 'idle';
++    micBtn.classList.remove('is-rec');
++    flash('打不开麦克风：' + (e && e.message ? e.message : String(e)), 4000);
++    return;
++  }
++  if (releasedEarly) { void stopRecording(); return; }
++  hearState = 'recording';
++  hearTimer = window.setInterval(function () {
++    const r = rec;
++    if (!r) return;
++    if (r.elapsedMs() >= MAX_RECORD_MS) { void stopRecording(); return; }
++    const total = Math.floor(r.elapsedMs() / 1000);
++    hintShow('录音中 ' + Math.floor(total / 60) + ':' + String(total % 60).padStart(2, '0') + ' · 松开结束');
++  }, 200);
++}
++
++micBtn.addEventListener('pointerdown', function (e) {
++  if (e.button !== 0) return;
++  e.preventDefault(); // 别把焦点从输入框抢走，也别触发选区
++  try {
++    // 捕获指针：松手时鼠标可能已经移出按钮甚至移出窗口，靠它才收得到 pointerup
++    micBtn.setPointerCapture(e.pointerId);
++  } catch (_) {
++    /* 指针已不在（窗口失焦/合成事件）：收不到松手就等 24s 上限兜底 */
++  }
++  void startHear();
++});
++
++/**
++ * 松手或指针被系统抢走（切窗口）都算说完。
++ * 还在等麦克风（starting）时先记下，等它回来立刻收尾 —— 这就是「一松手就停」的关键。
++ */
++function onRelease() {
++  if (hearState === 'starting') {
++    releasedEarly = true;
++    return;
++  }
++  if (hearState === 'recording') void stopRecording();
++}
++micBtn.addEventListener('pointerup', onRelease);
++micBtn.addEventListener('pointercancel', onRelease);
++
++// ───────────────────────── 发送 ─────────────────────────
++let sending = false;
++
++async function send() {
++  const text = input.value.trim();
++  if (sending) return;
++  if (busyImage) { flash('图片还在处理，稍等一下', 2500); return; }
++  if (text === '' && attachment === null) return;
++  // 先把这轮要发的东西取出来，再清界面（顺序反了会把图丢掉）
++  const pending = attachment;
++  sending = true;
++  input.value = '';
++  setAttachment(null);
++  hint.textContent = '';
++  try {
++    if (!window.petBridge || !window.petBridge.petChat) {
++      flash('发送失败：preload 没加载', 8000);
++      input.value = text;
++      return;
++    }
++    const body = pending
++      ? { text: text, attachment: { mediaType: pending.mediaType, data: pending.data } }
++      : { text: text };
++    const json = await window.petBridge.petChat.send(body);
++    if (!json || json.ok !== true) {
++      const why = (json && (json.message || json.reason)) || ('无响应体 type=' + typeof json);
++      const kb = pending ? Math.round(attachmentBytes(pending.data) / 1024) : 0;
++      flash('发送失败：' + why + (kb ? '（图 ' + kb + 'KB）' : ''), 8000);
++      if (input.value === '') input.value = text;
++      if (pending && attachment === null) setAttachment(pending);
++    }
++  } catch (e) {
++    flash('发送异常：' + (e && e.message ? e.message : String(e)), 8000);
++    if (input.value === '') input.value = text;
++    if (pending && attachment === null) setAttachment(pending);
++  } finally {
++    sending = false;
++    input.focus();
++  }
++}
++
++input.addEventListener('keydown', function (e) {
++  if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
++  e.preventDefault();
++  void send();
++});
++input.addEventListener('focus', function () {
++  try { window.petBridge && window.petBridge.petChat && window.petBridge.petChat.requestKeyboardFocus(); } catch (_) {}
++});
++
++// ───────────────────────── 关闭 ─────────────────────────
++document.getElementById('close').addEventListener('click', function () {
++  void window.__closeChatBox();
++});
++window.__closeChatBox = async function () {
++  try { await window.petBridge.petChat.disable(); } catch (_) {}
++  try { window.petBridge.petChat.close(); } catch (_) {}
++};
++
++input.focus();
+diff --git a/runtime/electron-helper/main.js b/runtime/electron-helper/main.js
+index d8c1470..2795c44 100644
+--- a/runtime/electron-helper/main.js
++++ b/runtime/electron-helper/main.js
+@@ -288,12 +288,27 @@ app.whenReady().then(() => {
+   if (TRAY_PLATFORM.hideDock && app.dock) app.dock.hide();
+ 
+   // 托盘：不 await（建窗与建托盘互不依赖），内部自己等 bridge 回调服务就绪
+   void tray.start();
+ 
+   linuxPointer?.start();
++
++  // 麦克风权限：常驻对话框的「按住说话」要 getUserMedia。
++  // 只放行 media（音视频采集），其它权限一律拒绝 —— 这窗口不需要别的系统能力。
++  // 不配这个时 Electron 默认行为不保证，实测独立窗口里录音拿不到数据。
++  try {
++    session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
++      callback(permission === 'media' || permission === 'audioCapture');
++    });
++    session.defaultSession.setPermissionCheckHandler((_wc, permission) => {
++      return permission === 'media' || permission === 'audioCapture';
++    });
++  } catch (e) {
++    console.error('[dsh-pet-desktop-helper] permission handler failed:', String((e && e.message) || e));
++  }
++
+   petWindows.create();
+ 
+   // 合盖/唤醒是任务栏按钮重建最集中的时刻：resume / unlock-screen 后把每只宠物重新摘一次。
+   // powerMonitor 只能在 ready 之后使用，所以挂在这里而不是模块顶层。
+   const reassertTaskbar = () => {
+     for (const win of petWindows.state.windows.values()) petWindows.keepOffTaskbar(win);
+diff --git a/runtime/electron-helper/main/windows.js b/runtime/electron-helper/main/windows.js
+index be1dc60..c1da2a2 100644
+--- a/runtime/electron-helper/main/windows.js
++++ b/runtime/electron-helper/main/windows.js
+@@ -4,12 +4,19 @@
+  *
+  * 窗口表与按窗口索引的几张表都由本模块独占（`state` 只给同进程的装配根与 ipc 用，不是对外接口）。
+  * 两条泵的生命周期跟着窗口：建窗起跑，`closed` 时停止并清句柄——泵自己不清，因为同一窗口上还有别的清理。
+  * @module dsh-pet/runtime/electron-helper/main/windows
+  */
+ const path = require('node:path');
++const fs = require('node:fs');
++const os = require('node:os');
++
++/** 常驻对话框的配置轮询句柄（模块级：只建一次，进程退出自然结束） */
++let chatBoxTimer = null;
++/** 唯一那个独立对话框窗口（模块级：绝不能只靠 windows 表判断，它不在那张表里） */
++let chatBoxWindow = null;
+ const { pointerZone, decideWindowIgnore } = require('../pointer-target.js');
+ const { TOPMOST_WATCHDOG_ENABLED, TOPMOST_WATCHDOG_TICK_MS } = require('../topmost-watchdog.js');
+ const { TASKBAR_WATCHDOG_TICK_MS, shouldRunTaskbarWatchdog } = require('../taskbar-watchdog.js');
+ 
+ /** 兜底通道的光标轮询间隔（ms）。 */
+ const POINTER_POLL_MS = 60;
+@@ -227,12 +234,122 @@ function createWindows({
+         paintWhenInitiallyHidden: false,
+         spellcheck: false,
+       },
+     };
+   }
+ 
++  /**
++   * 独立的「桌面常驻对话框」窗口（2026-11-13 主人要求）。
++   *
++   * 为什么必须是独立窗口：挂在宠物窗口里的 DOM 会跟着宠物走、还会跟它重叠 ——
++   * 那不是「桌面上一直有一个框」，只是宠物身上多长了一块。这里开一个自己的
++   * BrowserWindow：无边框透明、置顶、不进任务栏，位置与宠物完全无关。
++   * 外观（圆角白卡 + 输入框 + 三个图标 + 右上角小 X）与右键「对话」那个弹窗一致。
++   */
++  function createChatBoxWindow(geo) {
++    const width = 268;
++    const height = 56;
++    const area = geo.workAreas[geo.primaryIndex] || geo.hull;
++    // 初始落点：主屏右下角留出边距（用户拖哪算哪，本版不记忆位置）
++    const win = new BrowserWindow({
++      width,
++      height,
++      x: area.x + area.width - width - 60,
++      y: area.y + area.height - height - 120,
++      show: false,
++      useContentSize: true,
++      transparent: true,
++      frame: false,
++      alwaysOnTop: true,
++      skipTaskbar: true,
++      resizable: false,
++      hasShadow: false,
++      focusable: true,
++      webPreferences: {
++        preload: path.join(helperDir, 'preload.js'),
++        contextIsolation: true,
++        nodeIntegration: false,
++        sandbox: false,
++        spellcheck: false,
++      },
++    });
++    win.setAlwaysOnTop(true, topmostLevel(process.platform));
++    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
++    win.webContents.setBackgroundThrottling(false);
++    win.webContents.on('context-menu', (event) => event.preventDefault());
++    win.on('show', () => keepOffTaskbar(win));
++    win.once('ready-to-show', () => {
++      keepOffTaskbar(win);
++      win.showInactive();
++    });
++    // 页面不再需要地址/令牌：全部走 IPC（preload 的 petBridge.petChat）
++    win.loadFile(path.join(helperDir, 'chat-box.html'), {
++      query: { pet: 'main' },
++    }).catch((error) => {
++      console.error('[dsh-pet-desktop-helper] chat box load failed:', error);
++      win.destroy();
++    });
++    return win;
++  }
++
++  /**
++   * 取本进程的启动令牌，供独立对话框调用宿主写接口（发消息 / 识别）用。
++   *
++   * 两个来源，按可靠性排序：
++   *   ① DSH 桌面宿主注入的已鉴权站点 URL（\`.../#token=...\`）
++   *   ② standalone 模式没有那个变量 → 读**本进程自己**写下的运行状态文件
++   *      （<DSH_HOME>/dsh-pet/standalone-runtime.json；路径来自自己的环境变量，
++   *       不是猜别人的目录）
++   */
++  function petTokenFromEnv() {
++    const site = process.env.DSH_PET_SITE_URL || '';
++    const at = site.indexOf('#token=');
++    if (at >= 0) return site.slice(at + 7);
++    try {
++      const home = (process.env.DSH_HOME || '').trim() || path.join(os.homedir(), '.dsh');
++      const file = path.join(home, 'dsh-pet', 'standalone-runtime.json');
++      const json = JSON.parse(fs.readFileSync(file, 'utf8'));
++      return typeof json.token === 'string' ? json.token : '';
++    } catch {
++      return '';
++    }
++  }
++
++  /** 读宿主配置，决定要不要这个独立对话框窗口。 */
++  async function syncChatBoxWindow(geo) {
++    const base = process.env.DSH_PET_CONFIG_URL || '';
++    if (base === '') return;
++    let want = false;
++    try {
++      const res = await fetch(base + '?pet=main', {
++        headers: petTokenFromEnv() ? { 'x-dsh-pet-token': petTokenFromEnv() } : {},
++        signal: AbortSignal.timeout(5000),
++      });
++      const cfg = await res.json();
++      want = Boolean(cfg && cfg.main && cfg.main.alwaysShowChatBox === true);
++    } catch {
++      want = false;
++    }
++    // 判重只看这一份句柄：之前按 windows 表找 __isChatBox，而对话框压根不进那张表
++    // → 每 5 秒轮询都会再建一个，桌面上堆出一排框（2026-11-13 实测踩到）。
++    const alive = chatBoxWindow !== null && !chatBoxWindow.isDestroyed();
++    if (want && !alive) {
++      chatBoxWindow = createChatBoxWindow(geo);
++      const win = chatBoxWindow;
++      win.on('closed', () => {
++        if (chatBoxWindow === win) chatBoxWindow = null;
++      });
++      return win;
++    }
++    if (!want && alive) {
++      chatBoxWindow.close();
++      chatBoxWindow = null;
++    }
++    return null;
++  }
++
+   /** 一只宠物一个窗口；返回窗口，泵与清理都在这里装好。 */
+   function createPetWindow(pet, geo, scale) {
+     const win = new BrowserWindow(windowOptions(petWindowSize(pet.size * scale), geo.hull));
+     win.setAlwaysOnTop(true, topmostLevel(process.platform));
+     win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+     // 被遮挡的窗口默认暂停渲染，表现成「消失」；关掉后台节流让它持续渲染
+@@ -300,12 +417,21 @@ function createWindows({
+ 
+   /** 按 DSH_PET_PETS 建齐所有窗口。 */
+   function createPetWindows() {
+     const geo = deskGeometry();
+     const scale = dpi.petScale();
+     for (const pet of petsFromEnv()) windows.set(pet.id, createPetWindow(pet, geo, scale));
++  // 独立常驻对话框：按配置决定建不建（异步，不阻塞宠物窗口）
++  void syncChatBoxWindow(geo);
++  // 之后每 5 秒对一次：用户在设置页改开关不用重启桌宠，窗口自己出现/消失
++  if (chatBoxTimer === null) {
++    chatBoxTimer = setInterval(() => {
++      void syncChatBoxWindow(deskGeometry());
++    }, 5000);
++    chatBoxTimer.unref?.();
++  }
+     startTaskbarWatchdog();
+   }
+ 
+   /**
+    * 关掉当前全部宠物窗口。
+    *
+diff --git a/runtime/electron-helper/preload.js b/runtime/electron-helper/preload.js
+index 1136a1a..6e3299c 100644
+--- a/runtime/electron-helper/preload.js
++++ b/runtime/electron-helper/preload.js
+@@ -38,12 +38,25 @@ contextBridge.exposeInMainWorld('petBridge', {
+   // 拖拽跟手与漫游/抛掷，而渲染端知道；busy 期间兜底通道绝不翻回穿透，否则输入链会断。
+   // 只在状态翻转时发一次，不逐帧。
+   setInputBusy(busy) {
+     ipcRenderer.send('pet:input-busy', !!busy);
+   },
+   // 控件矩形：菜单/聊天框只让自己那块接收点击，其余透明区域继续穿透。
++  // 独立对话框窗口专用：关闭自己 / 补一次键盘焦点
++  petChat: {
++    close: () => ipcRenderer.send('pet:chatbox-close'),
++    requestKeyboardFocus: () => ipcRenderer.send('pet:chatbox-focus'),
++    /** 发一句话（主进程代发，页面不碰令牌、也没有 file:// Origin 问题） */
++    send: (body) => ipcRenderer.invoke('pet:chatbox-chat', body),
++    /** 语音识别：音频 base64 交给主进程转发 */
++    hear: (audio) => ipcRenderer.invoke('pet:chatbox-hear', { audio }),
++    /** 探测宿主有没有语音识别（没有就把麦克风藏起来） */
++    probeHear: () => ipcRenderer.invoke('pet:chatbox-probe-hear'),
++    /** 点小 X 时把配置写回 false（同样由主进程代写） */
++    disable: () => ipcRenderer.invoke('pet:chatbox-disable'),
++  },
+   setInputRegions(input) {
+     ipcRenderer.send('pet:input-regions', input);
+   },
+   // 文本输入拿到 DOM 焦点时向主进程要一次系统键盘焦点：X11 上 DOM 焦点不等于 X 键盘焦点，
+   // 窗口又是 showInactive 显示的，不要就一直打不了字（处理在 main/ipc.js）。
+   requestKeyboardFocus() {
+diff --git a/src/client/settings/config/http.ts b/src/client/settings/config/http.ts
+index 9be14a5..fb446a5 100644
+--- a/src/client/settings/config/http.ts
++++ b/src/client/settings/config/http.ts
+@@ -34,12 +34,14 @@ export interface SaveFields {
+   whisperImageEnabled: boolean;
+   chatImageEnabled: boolean;
+   /** 对话动作联动开关。 */
+   chatAnimationEnabled: boolean;
+   confineToScreen: boolean;
+   trayEnabled: boolean;
++  /** 桌面常驻对话框开关。 */
++  alwaysShowChatBox: boolean;
+   /** 手动播报开关：手动触发的碎碎念与对话回复。 */
+   voiceEnabled: boolean;
+   /** 语音音色 id（白名单内的四个之一）。 */
+   voiceName: string;
+   /** 播放音量系数：0–1 的小数，1 = 最大音量，0 = 静音。 */
+   voiceVolume: number;
+diff --git a/src/client/settings/config/read.ts b/src/client/settings/config/read.ts
+index 697872e..f195fd3 100644
+--- a/src/client/settings/config/read.ts
++++ b/src/client/settings/config/read.ts
+@@ -16,12 +16,13 @@ export type MergedConfig = Record<string, Record<string, unknown>>;
+ export interface MainConfigPatch {
+   /** main 条目的宠物列表（已深拷贝位置，可直接进编辑列表）。 */
+   pets?: Pet[];
+   /** 条目级人设正文，作为实例人设「留空时跟随什么」的预览。 */
+   entryPrompt?: string;
+   notificationsEnabled?: boolean;
++  alwaysShowChatBox?: boolean;
+   clickSoundEnabled?: boolean;
+   whisperImageEnabled?: boolean;
+   chatImageEnabled?: boolean;
+   /** 对话动作联动开关；缺省表示这次响应里没有可信值。 */
+   chatAnimationEnabled?: boolean;
+   confineToScreen?: boolean;
+@@ -76,12 +77,13 @@ export function readMainConfig(merged: MergedConfig): MainConfigPatch | null {
+   const patch: MainConfigPatch = {
+     // 位置深拷贝：编辑列表与容器手里的成品列表必须是两份数据。
+     pets: pets.map((pet) => ({ ...pet, position: { ...pet.position } })),
+   };
+   if (typeof main.whisperPrompt === 'string') patch.entryPrompt = main.whisperPrompt;
+   if (typeof main.notificationsEnabled === 'boolean') patch.notificationsEnabled = main.notificationsEnabled;
++  if (typeof main.alwaysShowChatBox === 'boolean') patch.alwaysShowChatBox = main.alwaysShowChatBox;
+   if (typeof main.clickSoundEnabled === 'boolean') patch.clickSoundEnabled = main.clickSoundEnabled;
+   if (typeof main.whisperImageEnabled === 'boolean') patch.whisperImageEnabled = main.whisperImageEnabled;
+   if (typeof main.chatImageEnabled === 'boolean') patch.chatImageEnabled = main.chatImageEnabled;
+   if (typeof main.chatAnimationEnabled === 'boolean') patch.chatAnimationEnabled = main.chatAnimationEnabled;
+   if (typeof main.confineToScreen === 'boolean') patch.confineToScreen = main.confineToScreen;
+   if (typeof main.trayEnabled === 'boolean') patch.trayEnabled = main.trayEnabled;
+diff --git a/src/client/settings/global-card.ts b/src/client/settings/global-card.ts
+index d694a65..2da5be8 100644
+--- a/src/client/settings/global-card.ts
++++ b/src/client/settings/global-card.ts
+@@ -6,13 +6,18 @@
+  */
+ import type { FunctionComponent } from 'react';
+ import type { SettingsRuntime } from './runtime.ts';
+ import { makeUiKit } from './ui.ts';
+ 
+ /** 四个全局开关的键名，与成品配置的字段名一致。 */
+-export type GlobalFlagKey = 'notificationsEnabled' | 'clickSoundEnabled' | 'confineToScreen' | 'trayEnabled';
++export type GlobalFlagKey =
++  | 'notificationsEnabled'
++  | 'clickSoundEnabled'
++  | 'confineToScreen'
++  | 'trayEnabled'
++  | 'alwaysShowChatBox';
+ 
+ /** 四个全局开关的当前值。 */
+ export type GlobalFlags = Record<GlobalFlagKey, boolean>;
+ 
+ /** 全局开关卡的输入。 */
+ export interface GlobalCardProps {
+@@ -27,12 +32,13 @@ export interface GlobalCardProps {
+ /** 开关的展示顺序与文案键。 */
+ const TOGGLES: Array<{ key: GlobalFlagKey; label: string }> = [
+   { key: 'notificationsEnabled', label: 'notifyToggle' },
+   { key: 'clickSoundEnabled', label: 'clickSoundToggle' },
+   { key: 'confineToScreen', label: 'confineToggle' },
+   { key: 'trayEnabled', label: 'trayToggle' },
++  { key: 'alwaysShowChatBox', label: 'chatBoxToggle' },
+ ];
+ 
+ /**
+  * 造全局开关卡。
+  *
+  * @param rt - 注入的 react 能力与翻译函数。
+diff --git a/src/client/settings/locales/de.ts b/src/client/settings/locales/de.ts
+index 0bd3b92..896aed5 100644
+--- a/src/client/settings/locales/de.ts
++++ b/src/client/settings/locales/de.ts
+@@ -150,12 +150,13 @@ export const de: Record<Key, string> = {
+   chatAnimationToggleHint:
+     'Wenn an, enthält die Chat-Anfrage die Liste der spielbaren Animationen (alle Aktionen unter animations.categories): Hält das Modell die Zeile für eine tatsächliche Aufführung, spielt das Pet sie sofort; sonst antwortet es nur mit Text. Token: Jede Nachricht führt die ganze Liste mit; aus = es wird nichts angehängt. Globaler Standard für alle Pets (ein Pet-Pack kann ihn in seiner eigenen Konfigurationsdatei überschreiben).',
+   confineToggle: 'Auf aktuellen Bildschirm begrenzen',
+   confineToggleHint:
+     'Mehrere Monitore: Wenn an, bleibt das Pet auf dem Bildschirm, auf dem es sich gerade befindet – ein geworfenes Pet prallt nur innerhalb des Bildschirms ab, auf dem es losgelassen wurde (Bildschirmfugen wirken als Wände, es fliegt nicht zum Nachbarmonitor), und autonomes Umherlaufen bleibt auf dem aktuellen Bildschirm (ein Schritt über die Fuge wird einfach verworfen). Aus = Überqueren der Bildschirme wie gewohnt. Nur Desktop-Modus – das Browser-Overlay bleibt ohnehin im Viewport.',
+   trayToggle: 'System-Tray',
++  chatBoxToggle: 'Immer sichtbares Chat-Feld',
+   trayToggleHint:
+     'Zeigt im Desktop-Modus ein Tray-Symbol (Windows: Infobereich, macOS: Menüleiste). Es listet alle Pets der Konfiguration und schaltet die Anzeige um – auch für Pets, die gerade nicht auf dem Desktop sind und kein Fenster zum Rechtsklicken haben. Ohne Tray lässt sich ein Pet nur über den Browser (Einstellungsseite oder Rechtsklick auf das Web-Pet) zurück auf den Desktop holen. Windows blendet das Symbol ohnehin in die „ausgeblendeten Symbole" aus. Nur Desktop-Modus.',
+   voiceTitle: 'Sprachausgabe',
+   voiceHint:
+     'Vier Schalter und eine Stimme: Jede Art von Sprachausgabe hat ihren eigenen Schalter, keiner hängt von einem anderen ab. Standardmäßig alle aus; wird beim „Speichern" in die Benutzerkonfiguration geschrieben (kein sofortiges Schreiben).',
+   voiceEnabled: 'Manuelles Flüstern sprechen',
+diff --git a/src/client/settings/locales/es.ts b/src/client/settings/locales/es.ts
+index 6c628af..12325e7 100644
+--- a/src/client/settings/locales/es.ts
++++ b/src/client/settings/locales/es.ts
+@@ -153,12 +153,13 @@ export const es: Record<Key, string> = {
+   chatAnimationToggleHint:
+     'Cuando está activado, la petición de chat lleva la lista de animaciones que se pueden representar (todas las acciones de animations.categories): si el modelo considera que la frase realmente representa una, la mascota la ejecuta en el acto; si no, responde solo con texto. Tokens: cada mensaje lleva la lista completa; desactivado no se adjunta nada. Valor predeterminado global para todas las mascotas (un pet pack puede sobrescribirlo en su propio archivo de configuración).',
+   confineToggle: 'Limitar a la pantalla actual',
+   confineToggleHint:
+     'Varios monitores: cuando está activado, la mascota solo se mueve dentro de la pantalla en la que está: una mascota lanzada rebota únicamente dentro de la pantalla donde se soltó (las uniones entre pantallas actúan como muros, así que nunca vuela al monitor vecino), y el vagabundeo autónomo solo camina dentro de la pantalla actual (el paso que cruzaría la unión se cancela). Desactívalo para permitir vuelos y caminatas entre pantallas. Solo afecta al modo escritorio: el overlay del navegador ya se queda dentro del viewport.',
+   trayToggle: 'Bandeja del sistema',
++  chatBoxToggle: 'Caja de chat siempre visible',
+   trayToggleHint:
+     'Muestra un icono en la bandeja (área de notificaciones en Windows, barra de menús en macOS) cuando el modo escritorio está activo. Lista todas las mascotas de la configuración y alterna cada una entre escritorio y web/ninguno, incluidas las que ahora no están en el escritorio y no tienen ventana donde hacer clic derecho. Con esto desactivado, para devolver una mascota al escritorio hay que abrir el navegador (la página de configuración o el clic derecho sobre la mascota web). Windows ya oculta los iconos de terceros en «iconos ocultos». Solo afecta al modo escritorio.',
+   voiceTitle: 'Voz',
+   voiceHint:
+     'Cuatro interruptores y una voz: cada tipo de locución tiene su propio interruptor y ninguno depende de otro. Todo desactivado por defecto; se escribe en la configuración del usuario al "Guardar" (nunca al instante).',
+   voiceEnabled: 'Locutar susurros manuales',
+diff --git a/src/client/settings/locales/fr.ts b/src/client/settings/locales/fr.ts
+index 5ab11a0..c55a0b7 100644
+--- a/src/client/settings/locales/fr.ts
++++ b/src/client/settings/locales/fr.ts
+@@ -151,12 +151,13 @@ export const fr: Record<Key, string> = {
+   chatAnimationToggleHint:
+     "Une fois activé, la requête de discussion transporte la liste des animations jouables (toutes les actions de animations.categories) : si le modèle estime que la réplique joue réellement l'une d'elles, le compagnon la joue immédiatement ; sinon il répond seulement en texte. Tokens : chaque message transporte toute la liste ; désactivé, rien n'est ajouté. Valeur par défaut globale pour tous les compagnons (un pet pack peut la surcharger dans son propre fichier de configuration).",
+   confineToggle: "Limiter à l'écran actuel",
+   confineToggleHint:
+     "Multi-écrans : une fois activé, le compagnon reste sur l'écran où il se trouve — un compagnon lancé ne rebondit que sur l'écran du relâchement (les jointures d'écrans font office de murs, il ne passe pas sur l'écran voisin) et l'errance autonome ne se fait que sur l'écran actuel (tout pas qui franchirait la jointure est annulé). Désactivé, il traverse les écrans comme d'habitude. Mode bureau uniquement — l'overlay du navigateur reste de toute façon dans la zone visible.",
+   trayToggle: 'Zone de notification',
++  chatBoxToggle: 'Champ de chat permanent',
+   trayToggleHint:
+     "Affiche une icône dans la zone de notification (barre de menus sur macOS) dès que le mode bureau démarre. Elle liste tous les compagnons de la configuration et permet de basculer chacun entre bureau et web / aucun — y compris ceux qui ne sont pas sur le bureau et n'ont donc aucune fenêtre à cliquer droit. Une fois désactivée, ramener un compagnon sur le bureau exige d'ouvrir le navigateur (la page de configuration, ou un clic droit sur le compagnon web). Windows range déjà ces icônes dans le panneau « icônes masquées ». Mode bureau uniquement.",
+   voiceTitle: 'Synthèse vocale',
+   voiceHint:
+     "Quatre interrupteurs et une voix : chaque type de parole a son propre interrupteur, aucun ne dépend d'un autre. Tout est désactivé par défaut et écrit dans la configuration utilisateur lors de l'enregistrement (jamais immédiatement).",
+   voiceEnabled: 'Lire les murmures manuels',
+diff --git a/src/client/settings/locales/ja.ts b/src/client/settings/locales/ja.ts
+index 8c1277d..bc25bec 100644
+--- a/src/client/settings/locales/ja.ts
++++ b/src/client/settings/locales/ja.ts
+@@ -148,12 +148,13 @@ export const ja: Record<Key, string> = {
+   chatAnimationToggleHint:
+     'オンにすると、チャット時に演じられるアニメーション一覧（animations.categories の全アクション）をモデルに渡します。この一言が実際にその動作を演じているとモデルが判断したときだけ、ペットがその場で演じます。合うものがなければ文字だけの返答になります。トークン：メッセージごとに一覧全体を添付します。オフなら 1 つも添付しません。グローバル既定で全ペット共通（pet pack は自分の設定ファイルで上書き可）。',
+   confineToggle: '現在の画面に固定',
+   confineToggleHint:
+     'マルチディスプレイの場合：オンにすると、ペットは現在いる画面の中だけで動きます。投げたペットは離したときの画面内でだけ跳ね（画面の境目は壁として扱われ、隣の画面へは飛びません）、自動での徘徊も現在いる画面内だけを歩きます（境目を越える一歩はその場でキャンセル）。オフにすると従来どおり画面をまたいで飛んだり歩いたりします。デスクトップモードのみに影響します。ブラウザのオーバーレイは元々ビューポート内だけで動きます。',
+   trayToggle: 'システムトレイ',
++  chatBoxToggle: '常駐チャット欄',
+   trayToggleHint:
+     'デスクトップモード起動後、通知領域（macOS ではメニューバー）にアイコンを常駐させ、設定に含まれるすべてのペットを一覧表示します。チェックを入れると、そのペットの表示位置を切り替えられます——現在デスクトップに表示されておらず、右クリックできるウィンドウがないペットも含みます。オフにすると、ペットをデスクトップに戻すにはブラウザで設定ページを開くか、Web 側のペットを右クリックするしかありません。Windows では元々「隠れたアイコン」に折りたたまれます。デスクトップモードのみに影響します。',
+   voiceTitle: '音声読み上げ',
+   voiceHint:
+     'ペットが音を出すための4つのスイッチと声質：音声の種類ごとに独立したスイッチがあり、どれも他のスイッチには従いません。デフォルトはすべてオフで、「保存」時にユーザー設定へ書き込まれます（即時書き込みはしません）。',
+   voiceEnabled: '手動ひとりごとの読み上げ',
+diff --git a/src/client/settings/locales/pt.ts b/src/client/settings/locales/pt.ts
+index 0d5ff3e..e0b4155 100644
+--- a/src/client/settings/locales/pt.ts
++++ b/src/client/settings/locales/pt.ts
+@@ -150,12 +150,13 @@ export const pt: Record<Key, string> = {
+   chatAnimationToggleHint:
+     'Quando ligado, o pedido de conversa leva a lista de animações que podem ser encenadas (todas as ações de animations.categories): se o modelo considerar que a frase realmente encena uma delas, o pet a executa na hora; caso contrário responde só com texto. Tokens: cada mensagem leva a lista inteira; desligado não acrescenta nada. Valor padrão global para todos os pets (um pet pack pode substituí-lo no próprio arquivo de configuração).',
+   confineToggle: 'Fixar na tela atual',
+   confineToggleHint:
+     'Vários monitores: quando ligado, o pet fica dentro da tela em que está — um pet arremessado quica só na tela onde foi solto (as emendas entre telas viram paredes, ele não voa para a tela vizinha), e o passeio autônomo só anda dentro da tela atual (o passo que cruzaria a emenda é cancelado). Desligado, ele cruza telas normalmente. Só afeta o modo desktop — o overlay do navegador já fica dentro da viewport.',
+   trayToggle: 'Bandeja do sistema',
++  chatBoxToggle: 'Caixa de chat sempre visível',
+   trayToggleHint:
+     'Mostra um ícone na área de notificação (barra de menus no macOS) quando o modo desktop inicia. Ele lista todos os pets da configuração e alterna a exibição de cada um — inclusive os que estão fora do desktop agora e não têm janela para clicar com o botão direito. Sem ele, para trazer um pet de volta ao desktop é preciso abrir o navegador (a página de configuração, ou clicar com o botão direito no pet na web). O Windows já esconde ícones de terceiros na gaveta "ícones ocultos". Só afeta o modo desktop.',
+   voiceTitle: 'Voz',
+   voiceHint:
+     'Quatro interruptores e uma voz: cada tipo de fala tem o próprio interruptor e nenhum depende de outro. Tudo desligado por padrão; gravado na configuração do usuário ao "Salvar" (nunca na hora).',
+   voiceEnabled: 'Falar sussurros manuais',
+diff --git a/src/client/settings/locales/ru.ts b/src/client/settings/locales/ru.ts
+index 424a157..a7863c2 100644
+--- a/src/client/settings/locales/ru.ts
++++ b/src/client/settings/locales/ru.ts
+@@ -151,12 +151,13 @@ export const ru: Record<Key, string> = {
+   chatAnimationToggleHint:
+     'Если включено, запрос чата несёт список анимаций, которые можно сыграть (все действия из animations.categories): если модель считает, что реплика действительно изображает одно из них, питомец сразу его играет; иначе отвечает только текстом. Токены: каждое сообщение несёт весь список; при выключении не добавляется ничего. Глобальное значение по умолчанию для всех питомцев (pet pack может переопределить его в своём файле конфигурации).',
+   confineToggle: 'Не выходить за текущий экран',
+   confineToggleHint:
+     'Несколько мониторов: если включено, питомец остаётся в пределах экрана, на котором находится — брошенный питомец отскакивает только внутри экрана, где его отпустили (стыки экранов работают как стены, он не улетает на соседний монитор), а самостоятельные прогулки тоже идут только в пределах текущего экрана (шаг, пересекающий стык, просто отменяется). Если выключено, он свободно летает и ходит между экранами. Только настольный режим — браузерный оверлей и так остаётся в пределах окна.',
+   trayToggle: 'Системный трей',
++  chatBoxToggle: 'Постоянное поле чата',
+   trayToggleHint:
+     'В настольном режиме в области уведомлений (на macOS — в строке меню) постоянно показывается значок со всеми питомцами из конфига: галочка переключает место отображения, включая питомцев, которых сейчас нет на рабочем столе и у которых нет окна для правого клика. Если выключить, вернуть питомца на рабочий стол можно только через браузер (страница настроек или правый клик по питомцу на веб-странице). Windows и так сворачивает такие значки в «скрытые». Только настольный режим.',
+   voiceTitle: 'Голосовое озвучивание',
+   voiceHint:
+     'Четыре переключателя и голос: у каждого типа озвучивания свой переключатель, ни один не зависит от другого. По умолчанию всё выключено; записывается в пользовательский конфиг по «Сохранить» (без немедленной записи).',
+   voiceEnabled: 'Озвучивать ручной шёпот',
+diff --git a/src/host/voice/hear.ts b/src/host/voice/hear.ts
+index a5bd0f1..3f085c0 100644
+--- a/src/host/voice/hear.ts
++++ b/src/host/voice/hear.ts
+@@ -115,19 +115,42 @@ async function withDeadline<T>(
+  * 造识别服务。
+  *
+  * @param options.speechToText - 惰性取宿主服务；没启用语音输入插件时它返回 undefined。
+  * @param options.timeoutMs - 单次识别超时；缺省 {@link TRANSCRIBE_TIMEOUT_MS}，测试用小值。
+  * @returns 只暴露 `hear` 的服务。
+  */
+-export function createHearService(options: { speechToText: () => unknown; timeoutMs?: number }): HearService {
++export function createHearService(options: {
++  speechToText: () => unknown
++  timeoutMs?: number
++  /**
++   * [PATCH 2026-11-13] 桥优先：桌宠连着远程桥时，识别也交给那台 DSH ——
++   * 否则会出现「文字进的是小鱼、语音在本机识别」，两个后端对不上。
++   * 返回 null 表示没配对，回落本机 speechToText。
++   */
++  viaBridge?: (audioBase64: string, language: string) => Promise<
++    { ok: true; text: string } | { ok: false; reason: string; message: string }
++  > | null
++}): HearService {
+   const timeoutMs = options.timeoutMs ?? TRANSCRIBE_TIMEOUT_MS;
+   return {
+     async hear(raw, signal) {
+       const parsed = parseHearInput(raw);
+       if (!parsed.ok) return { ok: false, reason: 'bad-request', message: parsed.message };
+ 
++      // 桥优先：配了桥就用桥那台 DSH 的识别（与对话同一个后端）
++      if (options.viaBridge !== undefined) {
++        const run = await options.viaBridge(
++          Buffer.from(parsed.value.audio).toString('base64'),
++          parsed.value.language ?? 'zh',
++        );
++        if (run !== null) {
++          if (run.ok) return { ok: true, text: run.text };
++          return { ok: false, reason: (run.reason as 'unsupported' | 'bad-request' | 'generate-error' | 'network') ?? 'generate-error', message: run.message };
++        }
++      }
++
+       // 第三方优先：注册了就只走它，不再看宿主（与合成的「不回落」同一语义）。
+       const provider = activeSpeechProvider();
+       if (provider !== null) {
+         const run = await withDeadline(signal, timeoutMs, (inner) => provider.transcribe(parsed.value, inner));
+         if (!run.ok) return { ok: false, reason: 'generate-error', message: run.message };
+         // 第三方返回值不可信：不是字符串就当失败，避免把对象塞进 text 字段发出去。

@@ -55,10 +55,10 @@ index 1c73c88..352d2bc 100644
  `;
  }
 diff --git a/src/standalone/settings-page/script/globals.ts b/src/standalone/settings-page/script/globals.ts
-index 0010bab..1c4bc1a 100644
+index 0010bab..11d0e19 100644
 --- a/src/standalone/settings-page/script/globals.ts
 +++ b/src/standalone/settings-page/script/globals.ts
-@@ -3,45 +3,273 @@
+@@ -3,45 +3,331 @@
   *
   * 全部读写 state.globals（main 条目的全局字段），由 ./pets 的保存一并提交。
   * 卡片按 builder 数组返回，渲染时机由 ./pets 决定——这里不自己找容器。
@@ -214,6 +214,61 @@ index 0010bab..1c4bc1a 100644
 +  renderProviderFields('g-tts-fields', TTS_TABLE, state.ttsProvider || '', state.ttsFields || {});
 +  renderProviderFields('g-stt-fields', STT_TABLE, state.sttProvider || 'dsh_local', state.sttFields || {});
 +  syncVoiceNameRow();
++  startDshLabelFollow();
++}
++
++/**
++ * 让「用所连 DSH 已经开好的识别（当前：<地址>）」跟着实际连接实时变。
++ *
++ * 为什么（2026-11-13 主人要求）：桌宠换桥（比如从 NAS 换到别的 DSH）后，
++ * 这个下拉如果还写着旧地址，用户会以为语音还在旧那台识别。
++ * 实际识别路径本来就是每次现读 bridge.json（实时），只有显示滞后 —— 这里补齐显示。
++ * 5 秒一次、只读探测接口（?repair=0，不触发端口扫描），代价可忽略。
++ */
++let dshLabelTimer = 0;
++let dshLabelHost = '';
++
++function dshLabelOf(host) {
++  return host === ''
++    ? '用所连 DSH 已经开好的识别（推荐，不用 Key）'
++    : '用所连 DSH 已经开好的识别（当前：' + host + '）';
++}
++
++function paintDshLabel(host) {
++  if (host === dshLabelHost) return; // 没变就不动 DOM
++  dshLabelHost = host;
++  const text = dshLabelOf(host);
++  for (let i = 0; i < STT_TABLE.length; i += 1) {
++    if (STT_TABLE[i].id === 'dsh_local') STT_TABLE[i].name = text;
++  }
++  // 当前选中的就是它时，把触发器上的可见文字一并换掉（不重建下拉，选中态不丢）
++  if ((state.sttProvider || 'dsh_local') === 'dsh_local') {
++    const box = document.getElementById('stt-provider-host');
++    const shown = box ? box.querySelector('.selectValue') : null;
++    if (shown) shown.textContent = text;
++    if (sttSelect && typeof sttSelect.setValue === 'function') {
++      // 有 setValue 就交给它（内部会重新 paint）
++      try { sttSelect.setValue('dsh_local'); } catch (e) { /* 忽略 */ }
++    }
++  }
++}
++
++function startDshLabelFollow() {
++  if (dshLabelTimer !== 0) return;
++  const tick = function () {
++    fetch('/standalone-ai/bridge?repair=0')
++      .then(function (res) { return res.json(); })
++      .then(function (data) {
++        var host = '';
++        if (data && data.connected && typeof data.url === 'string') {
++          try { host = new URL(data.url).host; } catch (e) { host = ''; }
++        }
++        paintDshLabel(host);
++      })
++      .catch(function () { /* 读不到就保持现状 */ });
++  };
++  tick();
++  dshLabelTimer = window.setInterval(tick, 5000);
 +}
 +
 +/** 把 state.dialogMode 同步到两个单选的勾选状态。 */
@@ -261,6 +316,9 @@ index 0010bab..1c4bc1a 100644
      toggleRow('g-chat-anim', '对话动作联动', '对话时让模型挑一个动作当场表演。', g.chatAnimationEnabled, (value) => setGlobal('chatAnimationEnabled', value)),
      toggleRow('g-confine', '锁定在当前屏幕', '抛掷与自主漫游只在当前所在的这块屏幕里活动。', g.confineToScreen, (value) => setGlobal('confineToScreen', value)),
      toggleRow('g-tray', '系统托盘图标', '桌面模式常驻托盘；关掉后只能从任务栏找回。', g.trayEnabled, (value) => setGlobal('trayEnabled', value)),
++    // 桌面常驻对话框（2026-11-13 主人要求）：桌面一直显示一个可拖动的输入框；
++    // 点它右上角的小 X 会把这个开关自动关掉（状态同步，不是两份）。
++    toggleRow('g-chatbox', '桌面常驻对话框', '在桌面上一直显示一个可拖动的对话输入框；点它右上角的 × 关闭。', g.alwaysShowChatBox, (value) => setGlobal('alwaysShowChatBox', value)),
 +    // [PATCH] 截图范围：聊天弹窗「截取屏幕」截多大（全局偏好，跟默认对话对象同一张卡）
 +    (function () {
 +      const f = selectField('g-shot-scope', '截图范围', g.screenshotScope || 'all', [
@@ -336,7 +394,7 @@ index 0010bab..1c4bc1a 100644
  function fontCard() {
    const g = state.globals;
    return card('外观与字体', '气泡、悬浮提示与对话窗共用的字体。', [
-@@ -127,12 +355,14 @@ function pathRows() {
+@@ -127,12 +413,14 @@ function pathRows() {
  }
  
  function advancedCard() {
@@ -353,7 +411,7 @@ index 0010bab..1c4bc1a 100644
      title: '用内置默认覆盖用户配置',
 diff --git a/src/standalone/settings-page/script/provider-tables.ts b/src/standalone/settings-page/script/provider-tables.ts
 new file mode 100644
-index 0000000..2f4b059
+index 0000000..d8872b7
 --- /dev/null
 +++ b/src/standalone/settings-page/script/provider-tables.ts
 @@ -0,0 +1,74 @@
@@ -419,7 +477,7 @@ index 0000000..2f4b059
 +
 +/** STT 服务商（id 必须与 http-stt-impl.ts 对齐；dsh_local 走桥、用 DSH 自带的识别） */
 +export const STT_PROVIDERS: ReadonlyArray<ProviderDef> = [
-+  { id: 'dsh_local', name: '用本机 DSH 已经开好的识别（推荐，不用 Key）', fields: [] },
++  { id: 'dsh_local', name: '用所连 DSH 已经开好的识别（推荐，不用 Key）', fields: [] },
 +  { id: '', name: '不用语音识别', fields: [] },
 +  { id: 'whisper', name: 'OpenAI Whisper', fields: [
 +    ['apiBase', '接口地址', 'https://api.openai.com/v1'], ['apiKey', 'API Key', '', 1],

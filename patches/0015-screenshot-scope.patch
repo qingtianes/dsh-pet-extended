@@ -13,10 +13,10 @@
 #   （设置界面那一行在 0008 的 globals.ts 里，见 g-shot-scope）
 
 diff --git a/src/host/config/constants.ts b/src/host/config/constants.ts
-index 140b291..81353e2 100644
+index 140b291..a737886 100644
 --- a/src/host/config/constants.ts
 +++ b/src/host/config/constants.ts
-@@ -64,12 +64,14 @@ export const GLOBAL_DEFAULT_KEYS = [
+@@ -64,12 +64,15 @@ export const GLOBAL_DEFAULT_KEYS = [
    'chatAnimationEnabled',
    'chatImageLimit',
    'chatMemoryRounds',
@@ -25,6 +25,7 @@ index 140b291..81353e2 100644
    'eventsRefreshSec',
 +  // 全局：聊天弹窗「截取屏幕」的范围（current / all）
 +  'screenshotScope',
++  'alwaysShowChatBox',
  ] as const;
  
  /** 已告警过的 文件:字段（进程内去重：同一问题只告警一次，避免每请求刷屏；重启重置） */
@@ -32,7 +33,7 @@ index 140b291..81353e2 100644
  
  export function warnOnce(key: string, message: string): void {
 diff --git a/src/host/config/merge.ts b/src/host/config/merge.ts
-index fb3c7f0..509996c 100644
+index fb3c7f0..4b62d49 100644
 --- a/src/host/config/merge.ts
 +++ b/src/host/config/merge.ts
 @@ -6,12 +6,15 @@
@@ -43,7 +44,7 @@ index fb3c7f0..509996c 100644
  import { topFieldValid } from './validate.ts';
  
 +/** 内置默认配置里还没有、但属于全局白名单的字段（显式透传；不在 base 里所以主循环覆盖不到） */
-+const EXTRA_GLOBAL_KEYS = ['screenshotScope'] as const;
++const EXTRA_GLOBAL_KEYS = ['screenshotScope', 'alwaysShowChatBox'] as const;
 +
  /**
   * 文件宠物条目的合并基座：内置默认 + 白名单字段改用用户层的值。这些字段是用户级成本/偏好/
@@ -72,10 +73,10 @@ index fb3c7f0..509996c 100644
  function mergePets(
    basePets: Record<string, unknown>[],
 diff --git a/src/host/config/save.ts b/src/host/config/save.ts
-index d8d9122..5845ae3 100644
+index d8d9122..59192a9 100644
 --- a/src/host/config/save.ts
 +++ b/src/host/config/save.ts
-@@ -85,12 +85,15 @@ export function saveUserConfig(
+@@ -85,12 +85,17 @@ export function saveUserConfig(
        position: { corner, marginX, marginY },
      };
      if (persona) pet.whisperPrompt = persona;
@@ -85,13 +86,15 @@ index d8d9122..5845ae3 100644
 +  // 截图范围（全局偏好，current / all）：与其它全局字段同语义——传了必须合法，没传走透传保留
 +  const ssc = o.screenshotScope;
 +  if (ssc !== undefined && !topFieldValid('screenshotScope', ssc)) return null;
++  const ascb = o.alwaysShowChatBox;
++  if (ascb !== undefined && typeof ascb !== 'boolean') return null;
    const ne = o.notificationsEnabled;
    if (ne !== undefined && typeof ne !== 'boolean') return null;
    // 点击音效开关（全局布尔，与 notificationsEnabled 同语义）：传了必须是布尔，没传走透传保留
    const cse = o.clickSoundEnabled;
    if (cse !== undefined && typeof cse !== 'boolean') return null;
    const wie = o.whisperImageEnabled;
-@@ -162,12 +165,13 @@ export function saveUserConfig(
+@@ -162,12 +167,14 @@ export function saveUserConfig(
      turn: Number(v.turn),
      move: Number(v.move),
    });
@@ -99,13 +102,14 @@ index d8d9122..5845ae3 100644
    // 对话历史条数）同样只在请求体真的传了时才写（未传则走下面的透传保留，不凭空造值）
    const outConfig: { pets: unknown[]; [key: string]: unknown } = { pets: out };
 +  if (ssc !== undefined) outConfig.screenshotScope = ssc;
++  if (ascb !== undefined) outConfig.alwaysShowChatBox = ascb;
    if (ne !== undefined) outConfig.notificationsEnabled = ne;
    if (cse !== undefined) outConfig.clickSoundEnabled = cse;
    if (wie !== undefined) outConfig.whisperImageEnabled = wie;
    if (cie !== undefined) outConfig.chatImageEnabled = cie;
    if (cae !== undefined) outConfig.chatAnimationEnabled = cae;
    if (cts !== undefined) outConfig.confineToScreen = cts;
-@@ -188,12 +192,13 @@ export function saveUserConfig(
+@@ -188,12 +195,14 @@ export function saveUserConfig(
    if (cil !== undefined) outConfig.chatImageLimit = Number(cil);
    // 透传保留：请求体未携带的顶层字段，从 existing（磁盘现有用户文件）原样带回——
    // 设置页只提交 pets(+全局开关+physics+模型+对话历史条数)，手改的 whisperPrompt/memes/... 借此保住。
@@ -113,6 +117,7 @@ index d8d9122..5845ae3 100644
    // 否则整包调用的调用方漏传一个字段，就会把用户既有设置悄悄抹成默认。
    const bodyOwned = new Set(['pets']);
 +  if (ssc !== undefined) bodyOwned.add('screenshotScope');
++  if (ascb !== undefined) bodyOwned.add('alwaysShowChatBox');
    if (ne !== undefined) bodyOwned.add('notificationsEnabled');
    if (cse !== undefined) bodyOwned.add('clickSoundEnabled');
    if (wie !== undefined) bodyOwned.add('whisperImageEnabled');
@@ -120,10 +125,10 @@ index d8d9122..5845ae3 100644
    if (cae !== undefined) bodyOwned.add('chatAnimationEnabled');
    if (cts !== undefined) bodyOwned.add('confineToScreen');
 diff --git a/src/host/config/validate.ts b/src/host/config/validate.ts
-index a733304..2f41568 100644
+index a733304..93ef824 100644
 --- a/src/host/config/validate.ts
 +++ b/src/host/config/validate.ts
-@@ -171,12 +171,15 @@ export function topFieldValid(key: string, value: unknown): boolean {
+@@ -171,12 +171,18 @@ export function topFieldValid(key: string, value: unknown): boolean {
      }
      case 'chatImageLimit': {
        // 对话配图张数上限：非负数字（0 = 不限制）；小数按消费者 Math.floor 取整
@@ -133,6 +138,9 @@ index a733304..2f41568 100644
 +    case 'screenshotScope':
 +      // 聊天弹窗截图范围：只认 current / all（全局偏好）
 +      return value === 'current' || value === 'all';
++    case 'alwaysShowChatBox':
++      // 桌面常驻对话框：全局布尔偏好
++      return typeof value === 'boolean';
      case 'notificationsEnabled':
        return typeof value === 'boolean';
      case 'clickSoundEnabled':
@@ -159,10 +167,25 @@ index ca09a7f..902dee0 100644
    animations?: Animations;
    animationWeights?: Weights;
 diff --git a/src/standalone/settings-page/script/pets.ts b/src/standalone/settings-page/script/pets.ts
-index 067c9aa..456a475 100644
+index 067c9aa..b396ad1 100644
 --- a/src/standalone/settings-page/script/pets.ts
 +++ b/src/standalone/settings-page/script/pets.ts
-@@ -49,12 +49,13 @@ function pickGlobals(main) {
+@@ -36,12 +36,14 @@ function pickGlobals(main) {
+     clickSoundEnabled: source.clickSoundEnabled !== false,
+     whisperImageEnabled: source.whisperImageEnabled === true,
+     chatImageEnabled: source.chatImageEnabled === true,
+     chatAnimationEnabled: source.chatAnimationEnabled === true,
+     confineToScreen: source.confineToScreen === true,
+     trayEnabled: source.trayEnabled !== false,
++    // 桌面常驻对话框（2026-11-13）：关掉时桌面上不显示那个常驻输入框
++    alwaysShowChatBox: source.alwaysShowChatBox === true,
+     voiceEnabled: source.voiceEnabled === true,
+     voiceName: typeof source.voiceName === 'string' && source.voiceName ? source.voiceName : (VOICES[1] ? VOICES[1].id : ''),
+     voiceVolume: typeof source.voiceVolume === 'number' ? source.voiceVolume : 1,
+     voiceWhisperEnabled: source.voiceWhisperEnabled !== false,
+     voiceTodoEnabled: source.voiceTodoEnabled !== false,
+     // 与 voiceTodo/voiceWhisper 的 !== false 写法不同：本项默认关，字段缺失时不能显示成已勾选，
+@@ -49,12 +51,13 @@ function pickGlobals(main) {
      voiceNotifyEnabled: source.voiceNotifyEnabled === true,
      physics: Object.assign({}, FALLBACK_PHYSICS, source.physics || {}),
      font: Object.assign({}, FALLBACK_FONT, source.font || {}),
@@ -176,7 +199,19 @@ index 067c9aa..456a475 100644
  function initDrafts(config) {
    state.config = config;
    state.globals = pickGlobals(config.main);
-@@ -133,12 +134,13 @@ function petsBody() {
+@@ -122,23 +125,25 @@ function petsBody() {
+     clickSoundEnabled: state.globals.clickSoundEnabled,
+     whisperImageEnabled: state.globals.whisperImageEnabled,
+     chatImageEnabled: state.globals.chatImageEnabled,
+     chatAnimationEnabled: state.globals.chatAnimationEnabled,
+     confineToScreen: state.globals.confineToScreen,
+     trayEnabled: state.globals.trayEnabled,
++    alwaysShowChatBox: state.globals.alwaysShowChatBox,
+     voiceEnabled: state.globals.voiceEnabled,
+     voiceName: state.globals.voiceName,
+     voiceVolume: state.globals.voiceVolume,
+     voiceWhisperEnabled: state.globals.voiceWhisperEnabled,
+     voiceTodoEnabled: state.globals.voiceTodoEnabled,
      voiceNotifyEnabled: state.globals.voiceNotifyEnabled,
      physics: physicsBody(),
      font: state.globals.font,

@@ -112,10 +112,10 @@ index 0000000..f0281bd
 +  }
 +}
 diff --git a/src/host/index.ts b/src/host/index.ts
-index 2c94cbc..4c9fde7 100644
+index 2c94cbc..a3ccec2 100644
 --- a/src/host/index.ts
 +++ b/src/host/index.ts
-@@ -17,13 +17,14 @@ import { createBalancePoll } from './plugin/balance-poll.ts';
+@@ -17,13 +17,16 @@ import { createBalancePoll } from './plugin/balance-poll.ts';
  import { createChatMemory } from './plugin/chat-memory.ts';
  import { createSessionNotify } from './plugin/session-notify.ts';
  import { createPetLookup } from './plugin/pet-lookup.ts';
@@ -125,13 +125,15 @@ index 2c94cbc..4c9fde7 100644
 -import { createVoiceService } from './voice/speak.ts';
 +import { createVoiceService } from './voice/speak.ts'
 +import { notifyBridgeReady, ensureBridgeConnected } from './bridge-ready.ts';
++// [PATCH 2026-11-13] 识别也走桥：连远程桥时语音交给那台 DSH
++import { readBridgeConfig, hearViaBridge } from './bridge-client.ts';
  import { createHearService } from './voice/hear.ts';
  import { TODO_FILE_NAME, TodoStore } from './todo/store.ts';
  import { join } from 'node:path';
  import type { PetRouteDeps } from './routes/types.ts';
  
  /** 插件行 id（与 cordis.patch.yml 一致） */
-@@ -103,16 +104,28 @@ export function apply(ctx: any): void {
+@@ -103,16 +106,37 @@ export function apply(ctx: any): void {
      ...balancePoll,
      ...desktopHelper,
      ...sessionNotify,
@@ -145,8 +147,19 @@ index 2c94cbc..4c9fde7 100644
 +      void notifyBridgeReady(userRoot).catch(() => {})
 +    },
      voice: createVoiceService({ userRoot, log }),
-     // 语音识别：能力来自宿主（DSH 的 speechToText），没启用时服务自己在调用时回 unsupported
-     speech: createHearService({ speechToText: () => setup.optionalService('speechToText') }),
+-    // 语音识别：能力来自宿主（DSH 的 speechToText），没启用时服务自己在调用时回 unsupported
+-    speech: createHearService({ speechToText: () => setup.optionalService('speechToText') }),
++    // 语音识别：**连着桥就用桥那台 DSH 的识别**（与对话同一个后端），
++    // 没配对才回落宿主自己的 speechToText（[PATCH 2026-11-13]）。
++    speech: createHearService({
++      speechToText: () => setup.optionalService('speechToText'),
++      viaBridge: (audioBase64, language) => {
++        // 每次调用现读 bridge.json：用户在设置页连/断桥后立刻生效，不用重启
++        return readBridgeConfig(userRoot)
++          .then((cfg) => (cfg === null ? null : hearViaBridge(cfg, audioBase64, language)))
++          .catch(() => null)
++      },
++    }),
    };
 +  // [PATCH 0009] 启动自愈 + 就绪上报链：先确保连上桥（修端口），
 +  // 等渲染端第一次轮询时再由 onSurfaceAlive 正式报到。
