@@ -29,12 +29,91 @@
 #   node probe-modes2.mjs          # 本机/内网/域名 三种模式 UI 各自正确
 #
 
+diff --git a/src/standalone/request-security.ts b/src/standalone/request-security.ts
+index 8edbd2a..8de222a 100644
+--- a/src/standalone/request-security.ts
++++ b/src/standalone/request-security.ts
+@@ -4,12 +4,13 @@
+  * 负责判定请求能否进入路由，并清掉上游写出的宽 CORS 头；不处理业务语义。
+  * 必须始终成立：只接受当前回环地址；令牌只出现在启动清单、请求头与 HttpOnly cookie，
+  * 绝不进日志或响应体。设置页首次带令牌访问后换一枚会话 cookie，刷新时地址栏里已没有令牌。
+  * @module dsh-pet/src/standalone/request-security
+  */
+ import { randomBytes, timingSafeEqual } from 'node:crypto';
++import { networkInterfaces } from 'node:os';
+ import type { IncomingMessage, ServerResponse } from 'node:http';
+ 
+ /** 请求安全门面。 */
+ export interface RequestSecurity {
+   /** 进程能力令牌，只写入本机启动清单，绝不进 HTTP 响应或日志。 */
+   readonly token: string;
+@@ -63,12 +64,37 @@ function readTokenCookie(req: IncomingMessage): string {
+     return part.slice(separator + 1).trim();
+   }
+   return '';
+ }
+ 
+ /** 创建请求安全门面。 */
++/**
++ * 本机可用的 Host 名集合（不含端口）。
++ *
++ * 默认只有回环（127.0.0.1 / localhost）—— 这是上游语义，也是桌宠"本机服务"的默认姿态。
++ * 第二阶段（另一台机器上的桥来推气泡）需要绑全网卡 + 允许局域网 IP 作为 Host：
++ *   · 绑 0.0.0.0 后，NAS 访问 http://192.168.1.21:18755，Host 头就是 192.168.1.21:18755
++ *   · 只放行**本机网卡上真实存在的 IPv4**，不放开任意 Host ——
++ *     这样仍然挡住 DNS rebinding（evil.com 解析到本机时 Host 是 evil.com，照样 403）。
++ * `DSH_PET_HOST=0.0.0.0` 才启用额外地址；默认行为一字不变。
++ */
++function localHostNames(): Set<string> {
++  const names = new Set(['127.0.0.1', 'localhost']);
++  if (String(process.env.DSH_PET_HOST ?? '').trim() !== '0.0.0.0') return names;
++  try {
++    for (const list of Object.values(networkInterfaces())) {
++      for (const item of list ?? []) {
++        if (item.family === 'IPv4' && !item.internal) names.add(item.address);
++      }
++    }
++  } catch {
++    /* 取不到网卡就用回环，客户端会看到 403 而不是静默放行 */
++  }
++  return names;
++}
++
+ export function createRequestSecurity(): RequestSecurity {
+   const token = randomBytes(32).toString('base64url');
+   return {
+     token,
+     authenticatedUrl(baseUrl) {
+       const base = new URL(baseUrl);
+@@ -82,13 +108,21 @@ export function createRequestSecurity(): RequestSecurity {
+       }
+       return `${base.origin}/standalone-ai/#token=${token}`;
+     },
+     authorize(req, res, allowFileOrigin = false) {
+       const host = req.headers.host;
+       const port = req.socket.localPort;
+-      if (!port || (host !== `127.0.0.1:${port}` && host !== `localhost:${port}`)) {
++      // [PATCH] 除回环外，`DSH_PET_HOST=0.0.0.0` 时也接受本机局域网 IP 作为 Host
++      // （NAS 上的桥要访问 http://192.168.1.21:18755）。其它主机名照旧 403。
++      // 按最后一个冒号切端口，不用正则：转义在多层字符串里容易丢，
++      // 一旦变成 /:d+$/ 就会静默失配（2026-11-12 踩过：连 127.0.0.1 都被 403）。
++      const rawHost = String(host ?? '');
++      const colonAt = rawHost.lastIndexOf(':');
++      const hostName = colonAt > 0 ? rawHost.slice(0, colonAt) : rawHost;
++      const allowHost = port !== undefined && localHostNames().has(hostName);
++      if (!port || !allowHost) {
+         return rejectRequest(res, 403, '仅允许当前本机地址');
+       }
+       // 文件页渲染器也要带令牌：沙箱网页同样会发来 null 来源。
+       // 同一渲染器加载媒体时可能完全不带 Origin，只有这种情况才放行。
+       // 字体这类强制 CORS 的子资源，Chromium 从 file:// 页面发出的是 `file://` 本身——
+       // 既不是 null 也不是省略，漏掉它会让打包应用的字体一律 403。
 diff --git a/src/standalone/server/bridge-handler.ts b/src/standalone/server/bridge-handler.ts
 new file mode 100644
-index 0000000..5d193c6
+index 0000000..5a9fab4
 --- /dev/null
 +++ b/src/standalone/server/bridge-handler.ts
-@@ -0,0 +1,193 @@
+@@ -0,0 +1,296 @@
 +/**
 + * 「连接 DSH」的服务端处理器：把设置页填的地址 + 6 位配对码变成一条可用的桥连接。
 + *
@@ -58,6 +137,8 @@ index 0000000..5d193c6
 +// [PATCH 0006] 连接自愈：DSH 端口每次重启都变，保存的地址会悄悄失效
 +import { repairBridge, checkBridge } from './bridge-repair.ts'
 +import { dialogModePath, type DialogMode } from '../../host/dialog-mode.ts'
++// [PATCH] dshHomeDir：`<DSH_HOME>/dsh-pet` 的唯一来源（与 cli.ts / app/main.ts 同口径）
++import { dshHomeDir } from '../../host/helper-process.ts'
 +
 +/**
 + * [PATCH] 工具通道自检：**桥 → 桌宠的写接口**需要 x-dsh-pet-token。
@@ -70,6 +151,103 @@ index 0000000..5d193c6
 + *   403                        → 令牌被拒
 + *   200 / 400(bad-request)     → 令牌有效（text 为空必然被拒，不会有副作用）
 + */
++/**
++ * 读请求体并解析 JSON。
++ *
++ * 为什么这里自带一份（2026-11-12 修）：本文件是补丁 0003 **新增**的，曾直接调用
++ * `readJsonBody(req)` 却既没导入、也没本地定义（handlers.ts 里那个是模块私有、
++ * 未 export）→ 运行时 ReferenceError 被 catch 成「请求格式无效」，
++ * 表现就是**所有用户点「连接」永远失败**（400 / 请求格式无效）。
++ * 空 body 当 `{}`；非法 JSON 抛错，由调用方回 400。
++ */
++async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
++  const chunks: Buffer[] = []
++  await new Promise<void>((resolve, reject) => {
++    req.on('data', (chunk: Buffer) => chunks.push(Buffer.from(chunk)))
++    req.once('end', resolve)
++    req.once('error', reject)
++  })
++  const text = Buffer.concat(chunks).toString('utf8')
++  const parsed: unknown = text ? JSON.parse(text) : {}
++  return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
++    ? (parsed as Record<string, unknown>)
++    : {}
++}
++
++/** 连接请求的超时上限（跨机 + 桥那边要探一次桌宠写接口，留足余量）。 */
++const CONNECT_TIMEOUT_MS = 20_000
++
++/**
++ * 本插件的用户数据目录（`<DSH_HOME>/dsh-pet`）。
++ *
++ * 补丁 0003 当时只写了调用（`petHome()` / `bridgeFile()`），没写实现 ——
++ * 与 readJsonBody 同类的漏项，2026-11-12 一并补齐。
++ * 口径与 cli.ts、app/main.ts 一致：都在 dshHomeDir() 下的 `dsh-pet/`。
++ */
++function petHome(): string {
++  return join(dshHomeDir(), 'dsh-pet')
++}
++
++/** 桥连接配置（`<DSH_HOME>/dsh-pet/bridge.json`），被 host/bridge-client 读。 */
++function bridgeFile(): string {
++  return join(petHome(), 'bridge.json')
++}
++
++/**
++ * 把用户填的地址规范化成 `<...>/pet-bridge`。
++ *
++ * 用户可能填 `192.168.1.9`、`http://192.168.1.9:3080`、`.../pet-bridge`
++ * 甚至误贴了 `.../pet-bridge/chat` —— 都要收敛到同一个桥根地址。
++ */
++function normalizeBase(raw: string): string {
++  let base = String(raw || '').trim().replace(/\/+$/, '')
++  if (base === '') return ''
++  // 没写协议：按"是不是域名"补 http/https（与设置页 buildBase 同一口径）
++  if (!/^https?:\/\//i.test(base)) {
++    base = (/[a-z]/i.test(base) ? 'https://' : 'http://') + base
++  }
++  // 误贴了 /chat：退回到桥根
++  if (/\/chat$/.test(base)) base = base.replace(/\/chat$/, '')
++  if (/\/pet-bridge$/.test(base)) return base
++  return `${base}/pet-bridge`
++}
++
++/** 是不是本机/内网地址（这类地址允许桌宠自己去找桥要配对码）。 */
++function isPrivateBase(base: string): boolean {
++  let host = ''
++  try {
++    host = new URL(base).hostname.toLowerCase()
++  } catch {
++    return false
++  }
++  if (host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]') return true
++  if (host.startsWith('10.')) return true
++  if (host.startsWith('192.168.')) return true
++  if (host.startsWith('172.')) {
++    const second = Number(host.split('.')[1])
++    if (second >= 16 && second <= 31) return true
++  }
++  return false
++}
++
++/**
++ * 从桥的 `/pair?json=1` 取当前的 6 位短码。
++ *
++ * 只在"本机/内网且用户没填码"时用 —— 同机/同内网可直接问桥要，
++ * 跨公网就不该自动取（那等于把凭据公开）。
++ * 取不到返回空串，由调用方给出可操作的提示。
++ */
++async function fetchShortCodeLocally(base: string): Promise<string> {
++  try {
++    const res = await fetch(`${base}/pair?json=1`, { signal: AbortSignal.timeout(6000) })
++    if (!res.ok) return ''
++    const json = (await res.json()) as { shortCode?: unknown }
++    return typeof json.shortCode === 'string' ? json.shortCode.trim() : ''
++  } catch {
++    return ''
++  }
++}
++
 +async function probeToolChannel(bridgeUrl: string): Promise<'ok' | 'token-rejected' | 'unreachable'> {
 +  if (bridgeUrl === '') return 'unreachable'
 +  try {
@@ -168,7 +346,11 @@ index 0000000..5d193c6
 +        if (!/^\d{6}$/.test(finalCode)) {
 +          sendJson(res, 200, {
 +            ok: false,
-+            message: '取不到配对码：确认 DSH 那边的桌宠桥插件已加载（浏览器打开 <地址>/pet-bridge/health 看看）',
++            message:
++              `取不到配对码：连不上 ${base}。` +
++              `先确认端口填对了 —— 本机用「这台电脑」（自动查端口），` +
++              `远程要用 DSH 网页地址栏里的那个端口（默认 3080）；` +
++              `也可以直接浏览器打开 ${base}/health 看看通不通。`,
 +          })
 +          return
 +        }
@@ -502,7 +684,7 @@ index 0000000..9d397b0
 +  )
 +}
 diff --git a/src/standalone/server/listener.ts b/src/standalone/server/listener.ts
-index 51e5cbf..8bce528 100644
+index 51e5cbf..9816af6 100644
 --- a/src/standalone/server/listener.ts
 +++ b/src/standalone/server/listener.ts
 @@ -12,24 +12,31 @@ import { settingsPage, settingsScript, settingsStyle } from '../settings-page.ts
@@ -571,6 +753,87 @@ index 51e5cbf..8bce528 100644
      }
      const route = options.routes.find((candidate) => matches(candidate, pathname));
      if (!route) {
+@@ -170,12 +197,27 @@ export function createRequestListener(
+         })
+         .catch((error: unknown) => fail(res, error, options.logger));
+     } else route(req, res, pathname);
+   };
+ }
+ 
++/**
++ * 监听地址：默认只绑回环，`DSH_PET_HOST=0.0.0.0` 时才对外暴露。
++ *
++ * 为什么需要这个开关：桌宠默认是"本机服务"，绑 127.0.0.1 最安全；
++ * 但第二阶段要让**另一台机器上的桥**（如 NAS 上的 DSH）推气泡过来，
++ * 必须绑全网卡才连得上。所以做成显式开关：不动默认行为，
++ * 需要跨机的用户自己设环境变量 —— 对外暴露是用户的选择，不是默认。
++ */
++function bindHost(): string {
++  const raw = String(process.env.DSH_PET_HOST ?? '').trim();
++  // 只接受明确的 IPv4 通配/回环：其余值一律回落默认，避免手误绑到奇怪地址
++  if (raw === '0.0.0.0' || raw === '127.0.0.1') return raw;
++  return '127.0.0.1';
++}
++
+ /** 从首选端口起逐个尝试，只接受 EADDRINUSE 后继续。 */
+ async function bindFirstFree(server: HttpServer, preferred: number, logger: StandaloneLogger): Promise<number> {
+   for (let port = preferred; port < preferred + PORT_SCAN_LIMIT; port += 1) {
+     try {
+       await new Promise<void>((accept, reject) => {
+         const onError = (error: Error): void => {
+@@ -185,18 +227,22 @@ async function bindFirstFree(server: HttpServer, preferred: number, logger: Stan
+         const onListening = (): void => {
+           server.off('error', onError);
+           accept();
+         };
+         server.once('error', onError);
+         server.once('listening', onListening);
+-        server.listen(port, '127.0.0.1');
++        server.listen(port, bindHost());
+       });
+       const address = server.address();
+       const bound = typeof address === 'object' && address !== null ? address.port : port;
+       // 端口顺延时提示一次，读者才知道最终地址与请求的不同。
+       if (preferred > 0 && bound !== preferred) logger.warn(`端口 ${preferred} 被占用，改用 ${bound}`);
++      const host = bindHost();
++      if (host !== '127.0.0.1') {
++        logger.warn(`已对外暴露（DSH_PET_HOST=${host}，端口 ${bound}）—— 局域网内其它机器可访问桌宠接口`);
++      }
+       return bound;
+     } catch (error) {
+       if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error;
+     }
+   }
+   throw new Error(`从 ${preferred} 起连续 ${PORT_SCAN_LIMIT} 个端口都被占用`);
+diff --git a/src/standalone/server/respond.ts b/src/standalone/server/respond.ts
+index 1c37acd..42462f1 100644
+--- a/src/standalone/server/respond.ts
++++ b/src/standalone/server/respond.ts
+@@ -51,12 +51,21 @@ export function sendIcon(res: ServerResponse, icon: Buffer): void {
+     'x-content-type-options': 'nosniff',
+   });
+   res.end(icon);
+ }
+ 
+ /** 记录并回一个不含细节的 500。 */
+-export function fail(res: ServerResponse, _error: unknown, logger: StandaloneLogger): void {
+-  // 绝不回显或记录服务商错误：其中可能有 API 密钥或带凭据的地址。
+-  logger.error('独立模式路由处理失败（详细内容已省略以保护凭据）');
++export function fail(res: ServerResponse, error: unknown, logger: StandaloneLogger): void {
++  // 绝不把服务商错误**回显给客户端**：其中可能有 API 密钥或带凭据的地址。
++  // 但**本地日志**要留下异常类型与消息，否则连接失败时完全无从排障
++  // （2026-11-12 踩过：只说"路由处理失败"，真实原因是补丁里漏了函数）。
++  // 保留约束：只记 name/message，不记请求体与响应体。
++  const detail =
++    error instanceof Error
++      ? `${error.name}: ${error.message}`
++      : typeof error === 'string'
++        ? error
++        : String(error);
++  logger.error('独立模式路由处理失败：' + detail.slice(0, 300));
+   if (res.headersSent) res.destroy();
+   else sendJson(res, 500, { error: '本机服务暂时无法处理请求' });
+ }
 diff --git a/src/standalone/settings-page.ts b/src/standalone/settings-page.ts
 index f18b1b1..08ca04c 100644
 --- a/src/standalone/settings-page.ts
@@ -607,10 +870,10 @@ index f18b1b1..08ca04c 100644
    '})();',
  ].join('\n');
 diff --git a/src/standalone/settings-page/chrome.ts b/src/standalone/settings-page/chrome.ts
-index 8e00556..4a29983 100644
+index 8e00556..5c1b83d 100644
 --- a/src/standalone/settings-page/chrome.ts
 +++ b/src/standalone/settings-page/chrome.ts
-@@ -1,55 +1,66 @@
+@@ -1,55 +1,67 @@
 -/**
 - * 设置页 HTML 外壳：左侧固定分区导航 + 右侧内容区，配置页把桌宠与 AI 两块合并在一处。
 - *
@@ -641,31 +904,6 @@ index 8e00556..4a29983 100644
 -<div class="options">
 -<section class="panel" id="panel-config" role="tabpanel" aria-labelledby="tab-config" hidden>
 -<div class="scroll">
--<div id="pet-cards"><p class="empty">正在读取本机配置…</p></div>
--<div class="footer"><p class="status" id="pet-status" role="status" aria-live="polite"></p><button class="btn primary" id="pet-save" type="button" disabled>保存</button></div>
--<form id="settings" aria-describedby="privacy">
--<div class="card"><div class="cardHead"><h2 class="cardTitle">模型连接</h2></div>
--<p class="cardHint">独立模式自己连服务商，不经过 DSH；所有配置只保存在当前机器。</p>
--<div class="field"><span class="fieldLabel" id="protocol-label">接口协议</span><div id="protocol-host"></div></div>
--<div class="field"><label for="baseUrl">接口地址（Base URL）</label><input id="baseUrl" name="baseUrl" type="url" placeholder="https://example.com/v1" maxlength="2048" spellcheck="false" aria-describedby="endpoint-note"><p class="fieldHint" id="endpoint-note">服务商提供的基础接口地址，支持 HTTP 与 HTTPS，通常以 /v1 结尾。不要把密钥放进地址。</p></div>
--<div class="field"><label for="model">模型名称</label><div class="combo" id="model-combo"><input id="model" name="model" type="text" maxlength="200" placeholder="填写或拉取服务商的模型 ID，例如 deepseek-chat" spellcheck="false" aria-describedby="model-note"><button id="model-toggle" class="comboToggle" type="button" aria-label="拉取并选择模型" aria-haspopup="listbox" aria-expanded="false"></button></div><p class="fieldHint" id="model-note">可以直接手填；点右侧箭头向端点拉取可用列表后选择。拉取只用本次填写的地址与密钥，不会保存。</p><p class="status" id="model-result" role="status" aria-live="polite"></p></div>
--<div class="field"><label for="apiKey">API 密钥 <span class="hintInline" id="key-state">尚未读取</span></label><input id="apiKey" name="apiKey" type="password" autocomplete="new-password" maxlength="8192" placeholder="留空保留已保存的密钥" aria-describedby="key-note"><div class="keyActions" id="key-actions" hidden><button id="key-delete" class="btn ghost" type="button">删除已保存的密钥</button></div><p id="key-note" class="fieldHint">密钥只写入本机配置，不会回显。留空会保留旧密钥，要彻底删除请点上面的按钮。</p></div>
--<div class="field"><span class="fieldLabel" id="balance-provider-label">余额查询服务商</span><div id="balance-provider-host"></div><p class="fieldHint" id="balance-provider-note">可选：选定后可用上面保存的密钥查询余额，不选则不查询。余额接口只有 DeepSeek 官方、opencode Go 与 commandcode 提供，且密钥必须属于所选服务商。</p><div class="testRow"><button id="balance-btn" class="btn ghost" type="button" disabled>查询余额</button><span id="balance-result" class="status" role="status" aria-live="polite"></span></div></div>
--<div class="testRow"><button id="test-btn" class="btn" type="button">测试连接</button><span id="test-result" class="status" role="status" aria-live="polite"></span></div>
--</div>
--<p id="privacy" class="fineprint">所有配置与密钥仅保存在当前机器。</p>
--<div class="footer"><p class="status" id="status" role="status" aria-live="polite">正在读取本机设置…</p><button id="save" class="btn primary" type="submit" disabled>保存</button></div>
--</form>
--</div>
--</section>
--<section class="panel" id="panel-chat" role="tabpanel" aria-labelledby="tab-chat">
--<div class="pet-chat-host" id="pet-chat-root"></div>
--</section>
--</div>
--</div>
--</main>
--<noscript>需要启用 JavaScript 才能保存设置。请从桌宠右键菜单打开本页。</noscript>
--</body></html>`;
 +/**
 + * 设置页 HTML 外壳：左侧固定分区导航 + 右侧内容区，配置页把桌宠与 AI 两块合并在一处。
 + *
@@ -696,7 +934,31 @@ index 8e00556..4a29983 100644
 +<div class="options">
 +<section class="panel" id="panel-config" role="tabpanel" aria-labelledby="tab-config" hidden>
 +<div class="scroll">
-+<div id="pet-cards"><p class="empty">正在读取本机配置…</p></div>
+ <div id="pet-cards"><p class="empty">正在读取本机配置…</p></div>
+-<div class="footer"><p class="status" id="pet-status" role="status" aria-live="polite"></p><button class="btn primary" id="pet-save" type="button" disabled>保存</button></div>
+-<form id="settings" aria-describedby="privacy">
+-<div class="card"><div class="cardHead"><h2 class="cardTitle">模型连接</h2></div>
+-<p class="cardHint">独立模式自己连服务商，不经过 DSH；所有配置只保存在当前机器。</p>
+-<div class="field"><span class="fieldLabel" id="protocol-label">接口协议</span><div id="protocol-host"></div></div>
+-<div class="field"><label for="baseUrl">接口地址（Base URL）</label><input id="baseUrl" name="baseUrl" type="url" placeholder="https://example.com/v1" maxlength="2048" spellcheck="false" aria-describedby="endpoint-note"><p class="fieldHint" id="endpoint-note">服务商提供的基础接口地址，支持 HTTP 与 HTTPS，通常以 /v1 结尾。不要把密钥放进地址。</p></div>
+-<div class="field"><label for="model">模型名称</label><div class="combo" id="model-combo"><input id="model" name="model" type="text" maxlength="200" placeholder="填写或拉取服务商的模型 ID，例如 deepseek-chat" spellcheck="false" aria-describedby="model-note"><button id="model-toggle" class="comboToggle" type="button" aria-label="拉取并选择模型" aria-haspopup="listbox" aria-expanded="false"></button></div><p class="fieldHint" id="model-note">可以直接手填；点右侧箭头向端点拉取可用列表后选择。拉取只用本次填写的地址与密钥，不会保存。</p><p class="status" id="model-result" role="status" aria-live="polite"></p></div>
+-<div class="field"><label for="apiKey">API 密钥 <span class="hintInline" id="key-state">尚未读取</span></label><input id="apiKey" name="apiKey" type="password" autocomplete="new-password" maxlength="8192" placeholder="留空保留已保存的密钥" aria-describedby="key-note"><div class="keyActions" id="key-actions" hidden><button id="key-delete" class="btn ghost" type="button">删除已保存的密钥</button></div><p id="key-note" class="fieldHint">密钥只写入本机配置，不会回显。留空会保留旧密钥，要彻底删除请点上面的按钮。</p></div>
+-<div class="field"><span class="fieldLabel" id="balance-provider-label">余额查询服务商</span><div id="balance-provider-host"></div><p class="fieldHint" id="balance-provider-note">可选：选定后可用上面保存的密钥查询余额，不选则不查询。余额接口只有 DeepSeek 官方、opencode Go 与 commandcode 提供，且密钥必须属于所选服务商。</p><div class="testRow"><button id="balance-btn" class="btn ghost" type="button" disabled>查询余额</button><span id="balance-result" class="status" role="status" aria-live="polite"></span></div></div>
+-<div class="testRow"><button id="test-btn" class="btn" type="button">测试连接</button><span id="test-result" class="status" role="status" aria-live="polite"></span></div>
+-</div>
+-<p id="privacy" class="fineprint">所有配置与密钥仅保存在当前机器。</p>
+-<div class="footer"><p class="status" id="status" role="status" aria-live="polite">正在读取本机设置…</p><button id="save" class="btn primary" type="submit" disabled>保存</button></div>
+-</form>
+-</div>
+-</section>
+-<section class="panel" id="panel-chat" role="tabpanel" aria-labelledby="tab-chat">
+-<div class="pet-chat-host" id="pet-chat-root"></div>
+-</section>
+-</div>
+-</div>
+-</main>
+-<noscript>需要启用 JavaScript 才能保存设置。请从桌宠右键菜单打开本页。</noscript>
+-</body></html>`;
 +<div class="footer"><p class="status" id="pet-status" role="status" aria-live="polite"></p><button class="btn primary" id="pet-save" type="button" disabled>保存</button></div>
 +<div class="card" id="bridge-card"><div class="cardHead"><h2 class="cardTitle">连接 DSH 桥插件</h2></div>
 +<p class="cardHint">如需使用：先去 GitHub（地址：__________）下载桥插件，装到目标 DSH 里，再回这里连上。<br>目的是让桌宠接上你养的那条鱼 —— 你说的话进到 DSH / QQ 那个对话，回复也从那边回来，同一份记忆。</p>
@@ -709,6 +971,7 @@ index 8e00556..4a29983 100644
 +<div id="bridge-code-toggle-host"></div>
 +<div class="testRow"><button id="bridge-connect" class="btn" type="button">连接</button><button id="bridge-disconnect" class="btn ghost" type="button" hidden>断开</button><span id="bridge-result" class="status" role="status" aria-live="polite"></span></div>
 +</div>
++
 +<form id="settings" aria-describedby="privacy">
 +<div class="card"><div class="cardHead"><h2 class="cardTitle">模型连接</h2></div>
 +<p class="cardHint">独立模式自己连服务商，不经过 DSH；所有配置只保存在当前机器。</p>
@@ -720,7 +983,7 @@ index 8e00556..4a29983 100644
 +<div class="testRow"><button id="test-btn" class="btn" type="button">测试连接</button><span id="test-result" class="status" role="status" aria-live="polite"></span></div>
 +</div>
 +<p id="privacy" class="fineprint">所有配置与密钥仅保存在当前机器。</p>
-+<div class="footer"><p class="status" id="status" role="status" aria-live="polite">正在读取本机设置…</p><button id="save" class="btn primary" type="submit" disabled>保存</button></div>
++<div class="footer"><p class="status" id="status" role="status" aria-live="polite">正在读取本机设置…</p></div>
 +</form>
 +</div>
 +</section>
@@ -732,12 +995,47 @@ index 8e00556..4a29983 100644
 +</main>
 +<noscript>需要启用 JavaScript 才能保存设置。请从桌宠右键菜单打开本页。</noscript>
 +</body></html>`;
+diff --git a/src/standalone/settings-page/script/ai.ts b/src/standalone/settings-page/script/ai.ts
+index a7c8915..88e26c1 100644
+--- a/src/standalone/settings-page/script/ai.ts
++++ b/src/standalone/settings-page/script/ai.ts
+@@ -156,13 +156,14 @@ function wireTest(testBtn, testResult) {
+ }
+ 
+ function wireSave(form, save, status) {
+   form.addEventListener('submit', async (event) => {
+     event.preventDefault();
+     if (!form.reportValidity()) return;
+-    save.disabled = true;
++    // 按钮可能已被移除（统一成一个保存按钮）：所有访问都容忍 null
++    if (save) save.disabled = true;
+     setStatus(status, '正在保存到本机…');
+     const input = {
+       protocol: protocolSelect ? protocolSelect.getValue() : 'openai-compatible',
+       baseUrl: byId('baseUrl').value.trim(),
+       model: byId('model').value.trim(),
+       balanceProvider: balanceSelect ? balanceSelect.getValue() : '',
+@@ -172,13 +173,13 @@ function wireSave(form, save, status) {
+     try {
+       populateAi(await aiRequest('POST', input));
+       setStatus(status, '已保存到本机。', 'ok');
+     } catch (error) {
+       setStatus(status, error && error.message ? error.message : String(error), 'error');
+     } finally {
+-      save.disabled = false;
++      if (save) save.disabled = false;
+     }
+   });
+ }
+ 
+ function wireAiPanel() {
+   wireModelPicker();
 diff --git a/src/standalone/settings-page/script/bridge.ts b/src/standalone/settings-page/script/bridge.ts
 new file mode 100644
-index 0000000..5b490f1
+index 0000000..501a965
 --- /dev/null
 +++ b/src/standalone/settings-page/script/bridge.ts
-@@ -0,0 +1,383 @@
+@@ -0,0 +1,417 @@
 +/**
 + * 设置页「连接 DSH」卡片的前端脚本。
 + *
@@ -905,11 +1203,27 @@ index 0000000..5b490f1
 +        .then(function () { finding = false; });
 +    }
 +
-+    function setWhere(next) {
++    /** 用户是否手动切换过「这台电脑 / 另一台电脑」。切过之后轮询不再覆盖他的选择。 */
++    var userTouchedWhere = false;
++
++    function setWhere(next, fromUser) {
++      var was = where;
 +      where = next === 'remote' ? 'remote' : 'local';
++      if (fromUser === true) userTouchedWhere = true;
 +      const dots = whereHost.querySelectorAll('input[name="bridge-where"]');
 +      for (let i = 0; i < dots.length; i += 1) dots[i].checked = dots[i].value === where;
 +      hostField.hidden = where !== 'remote';
++      // 从「这台电脑」切到「另一台电脑」时，端口要重置成桥的默认端口。
++      // 为什么（2026-11-12 用户实测踩到）：本机端口是 autoFind() 自动查出来的
++      // （这天是 7166），切到远程后那个值还留在框里 → 用户只改 IP 就点连接，
++      // 实际去打 192.168.1.9:7166（DSH 默认在 3080）→ 必然连不上，
++      // 而且提示语看不出来是端口的问题。
++      if (where === 'remote' && was !== 'remote') {
++        portEl.value = '3080';
++      } else if (where === 'local' && was !== 'local') {
++        // 切回本机：清掉远程端口，让 autoFind() 重新查
++        portEl.value = '';
++      }
 +      // 本机/内网不用抄码：服务端会自己去桥要（见 server/bridge-handler.ts 的 fetchShortCodeLocally）
 +      syncCodeVisibility();
 +      if (where === 'local' && !String(portEl.value || '').trim()) autoFind();
@@ -935,12 +1249,16 @@ index 0000000..5b490f1
 +
 +    /**
 +     * 配对码什么时候显示：
-+     *   公网/域名 → 必须填（自动取码等于公开凭据）
-+     *   本机/内网 → 默认不显示（自动取），但用户随时可以点「手动填配对码」展开
-+     * 手动挡必须一直可用：自动挡出问题时那是唯一退路。
++     *   远程（公网/域名/内网）→ **一律显示**。
++     *   本机 → 不用码（127.0.0.1 直连，桥对内网回环免码）。
++     *
++     * 为什么内网也必须显示（2026-11-12 修）：连接按钮校验远程模式要 6 位码；
++     * 而旧逻辑把内网的输入框藏起来了，用户根本没法填 → 点连接必然报
++     * "要填 6 位配对码"，且输入框看不见，卡死无解。
++     * 「手动填配对码」开关保留：本机模式想强制填码时仍可展开。
 +     */
 +    function syncCodeVisibility() {
-+      var needsCode = where === 'remote' && !isPrivateHost(hostEl.value);
++      var needsCode = where === 'remote';
 +      var show = needsCode || manualCode;
 +      if (codeField) codeField.hidden = !show;
 +      if (!show && codeEl) codeEl.value = '';
@@ -976,8 +1294,8 @@ index 0000000..5b490f1
 +
 +    // 二选一用单选按钮（空 心圆 / 选中实心点），复用上游 rowCheck 的 DOM 与类名
 +    whereHost.append(
-+      radioRow('bridge-where', 'local', '这台电脑', 'DSH 就在这台机器上，端口一般不用管。', true, function () { setWhere('local'); }),
-+      radioRow('bridge-where', 'remote', '另一台电脑 / 服务器', '填内网 IP 或域名；端口自动查，查不到再手填。', false, function () { setWhere('remote'); }),
++      radioRow('bridge-where', 'local', '这台电脑', 'DSH 就在这台机器上，端口一般不用管。', true, function () { setWhere('local', true); }),
++      radioRow('bridge-where', 'remote', '另一台电脑 / 服务器', '填内网 IP 或域名；端口自动查，查不到再手填。', false, function () { setWhere('remote', true); }),
 +    );
 +
 +    // 手动填配对码：用上游的 toggleRow（与"全局开关"里所有开关同一套外观）
@@ -1046,28 +1364,37 @@ index 0000000..5b490f1
 +            }
 +          }
 +          if (state && (state.mode === 'own' || state.mode === 'bridge')) { dialogMode = state.mode; paintDialogMode(); }
-+          if (state && state.connected && state.url) {
-+            try {
-+              var u = new URL(state.url);
-+              if (u.hostname === '127.0.0.1' || u.hostname === 'localhost') {
-+                setWhere('local');
-+              } else {
-+                setWhere('remote');
-+                hostEl.value = u.hostname;
-+              }
-+              // 用户在填东西时绝不覆盖他的输入框（30 秒轮询会把手打的端口冲掉）
-+              if (force === true || !isEditingBridgeInputs()) {
-+                if (u.port) portEl.value = u.port;
-+              }
-+            } catch (e) { /* 地址不合法就不回填 */ }
-+          } else {
-+            setWhere('local');
++          // 回填「DSH 在哪台机器」与端口。
++          //
++          // ⚠️ 只在**用户还没手动切过**时回填（2026-11-12 用户实测踩到）：
++          // 每 4 秒一次的轮询会按当前已连接地址把 where 改回去 ——
++          // 用户点了「这台电脑」，下一次轮询看到 url 是远程又切回 remote，
++          // 表现就是"怎么点都切不过去、切过去又跳回来"。
++          // 用户手动选择优先；他点了「断开」后 userTouchedWhere 复位，回填重新生效。
++          if (!userTouchedWhere) {
++            if (state && state.connected && state.url) {
++              try {
++                var u = new URL(state.url);
++                if (u.hostname === '127.0.0.1' || u.hostname === 'localhost') {
++                  setWhere('local');
++                } else {
++                  setWhere('remote');
++                  hostEl.value = u.hostname;
++                }
++                // 用户在填东西时绝不覆盖他的输入框（轮询会把手打的端口冲掉）
++                if (force === true || !isEditingBridgeInputs()) {
++                  if (u.port) portEl.value = u.port;
++                }
++              } catch (e) { /* 地址不合法就不回填 */ }
++            } else {
++              setWhere('local');
++            }
 +          }
 +        })
 +        .catch(function (e) {
 +          stateEl.textContent = '读取连接状态失败：' + (e && e.message ? e.message : '');
 +          setDot('bad');
-+          setWhere('local');
++          if (!userTouchedWhere) setWhere('local');
 +        })
 +        .then(function () { checking = false; });
 +    }
@@ -1087,8 +1414,13 @@ index 0000000..5b490f1
 +      var base = buildBase();
 +      var code = String(codeEl.value || '').trim();
 +      if (!base) { say('填一下 DSH 的地址', 'err'); hostEl.focus(); return; }
-+      if (where === 'remote' && !/^\\d{6}$/.test(code)) {
-+        say('公网/域名连接要填 6 位配对码（在 DSH 的桌宠桥配对页上能看到）', 'err');
++      // 只有公网/域名才强制必填 6 位码。
++      // 内网（127./192.168./10./172.）留空即可 —— 宿主会调桥的 /pair?json=1 自动取码，
++      // 用户一个数字都不用抄（这正是"内网简易配对"的设计）。
++      // 内网也允许手动填码：自动取码失败时那是唯一的退路。
++      var needCodeNow = where === 'remote' && !/^\\d{6}$/.test(code) && !isPrivateHost(hostEl.value);
++      if (needCodeNow) {
++        say('公网/域名连接要填 6 位配对码：在 DSH 上打开 <桥地址>/pair 页面能看到（5 分钟内有效）', 'err');
 +        codeEl.focus();
 +        return;
 +      }
@@ -1113,7 +1445,7 @@ index 0000000..5b490f1
 +      disconnectBtn.addEventListener('click', function () {
 +        disconnectBtn.disabled = true;
 +        api('DELETE')
-+          .then(function () { say('已断开', 'ok'); setDot('bad'); render({ connected: false }); })
++          .then(function () { userTouchedWhere = false; say('已断开', 'ok'); setDot('bad'); render({ connected: false }); })
 +          .catch(function (e) { say('断开失败：' + (e && e.message ? e.message : ''), 'err'); })
 +          .then(function () { disconnectBtn.disabled = false; });
 +      });

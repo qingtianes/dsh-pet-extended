@@ -96,6 +96,9 @@ const PATCHES = [
     files: [
       'src/standalone/server/bridge-repair.ts',
       'src/standalone/server/bridge-handler.ts',
+      'src/standalone/request-security.ts',
+      'src/standalone/server/respond.ts',
+      'src/standalone/settings-page/script/ai.ts',
       'src/standalone/server/find-bridge.ts',
       'src/standalone/server/listener.ts',
       'src/standalone/settings-page.ts',
