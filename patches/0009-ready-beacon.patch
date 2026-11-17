@@ -26,10 +26,10 @@
 
 diff --git a/src/host/bridge-ready.ts b/src/host/bridge-ready.ts
 new file mode 100644
-index 0000000..f0281bd
+index 0000000..defe941
 --- /dev/null
 +++ b/src/host/bridge-ready.ts
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,124 @@
 +/**
 + * [PATCH 0009] 渲染端就绪报到：告诉桥"我现在真的能画了"。
 + *
@@ -47,6 +47,33 @@ index 0000000..f0281bd
 + */
 +import { readBridgeConfig } from './bridge-client.ts'
 +import { repairBridge } from '../standalone/server/bridge-repair.ts'
++import { readFileSync } from 'node:fs'
++import { join } from 'node:path'
++
++/**
++ * [PATCH 0009] 读桌宠**自己的**运行时令牌（同机自有文件，不是猜别人路径）。
++ *
++ * 为什么需要：令牌每次启动随机生成。原来只有「设置页开着轮询读状态」时才补报，
++ * 关着设置页重启桌宠 → 桥手里还是旧令牌 → 工具通道全瘫（pet_say/动作/移动全失败）。
++ * 现在启动报到时顺带把新令牌报给桥，不再依赖设置页。
++ *
++ * 两种模式都覆盖：独立模式读 userRoot/standalone-runtime.json；
++ * DSH 插件模式从 DSH_PET_SITE_URL 的 #token= 取。取不到返回 ''（跳过上报）。
++ */
++function readOwnToken(userRoot: string): string {
++  const site = String(process.env.DSH_PET_SITE_URL || '')
++  const hash = site.indexOf('#token=')
++  if (hash >= 0) {
++    const t = site.slice(hash + '#token='.length).trim()
++    if (t !== '') return t
++  }
++  try {
++    const j = JSON.parse(readFileSync(join(userRoot, 'standalone-runtime.json'), 'utf8')) as { token?: unknown }
++    return typeof j.token === 'string' ? j.token : ''
++  } catch {
++    return ''
++  }
++}
 +
 +/**
 + * 启动即确保连上桥：探一次，探不通就自动扫端口并改写配置。
@@ -109,6 +136,22 @@ index 0000000..f0281bd
 +    if (r.ok) lastOkAt = Date.now()
 +  } catch {
 +    // 桥没起 / 还没配对：下次轮询再试
++  }
++
++  // [PATCH 0009] 启动/心跳报到时顺带上报新令牌（配对即授权的补报不再依赖设置页）。
++  // 幂等：桥收到就覆写 pet-token.json；失败静默，不影响 /ready 与连接本身。
++  const token = readOwnToken(userRoot)
++  if (token !== '' && cfg.pairingCode !== '') {
++    try {
++      await fetch(`${base}/register`, {
++        method: 'POST',
++        headers,
++        body: JSON.stringify({ token }),
++        signal: AbortSignal.timeout(5000),
++      })
++    } catch {
++      // 桥暂时不通：下次心跳再报
++    }
 +  }
 +}
 diff --git a/src/host/index.ts b/src/host/index.ts
