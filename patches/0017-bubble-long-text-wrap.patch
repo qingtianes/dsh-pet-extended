@@ -1,0 +1,74 @@
+# Patch 0017 —— 修长回复/长链接撑出气泡白底（上游 0.4.7 布局 bug）
+#
+# 上游版本：dsh-pet 0.4.7
+# 症状（主人 2026-11-17 截图）：她说的话一多、尤其带一条长 URL 时，整段文字
+#   比气泡白底还宽，一行行「跑出对话框」，链接那行最严重。短句不带长链接就正常。
+# 根因：对话回复/碎碎念/工作状态文本被塞进 .pet-bub-row（display:flex）。
+#   纯文本成为 flex 的「匿名项」，其最小宽度 = 最长不可断词（那条 URL）；
+#   flex-shrink 缩不到最小宽度以下 → 匿名项宽度 = URL 宽 > 气泡 max-width，
+#   于是所有行都按这个超宽排布，白底（max-width 收口）包不住文字。
+#   overflow-wrap:break-word 不减小 min-content，救不了 flex 匿名项。
+# 修法：纯文本行改用块级 .pet-bub-line（display:block）。块级宽度 = 气泡内容宽，
+#   文本自然折行，长链接由 .pet-bubble 既有的 overflow-wrap:break-word 断开。
+#   余额行（多 span 需要 space-between）保留 .pet-bub-row 的 flex，不动。
+# 落点：
+#   sprite/bubble.js   work / whisper 两个槽的文本行 className 改 pet-bub-line
+#   index.html         新增 .pet-bub-line{display:block}（div 默认即块级，显式声明意图）
+# 验证：broadcast 一条「长中文 + 长 URL」测试气泡，截图确认全部文字收在白底内、
+#   URL 折成两行（2026-11-17 实测通过）。
+
+diff --git a/runtime/electron-helper/index.html b/runtime/electron-helper/index.html
+index 7dbfefb..b663e31 100644
+--- a/runtime/electron-helper/index.html
++++ b/runtime/electron-helper/index.html
+@@ -142,12 +142,18 @@
+       .pet-bub-row {
+         display: flex;
+         justify-content: space-between;
+         gap: calc(var(--f) * 0.6593);
+         flex-wrap: wrap;
+       }
++      /* [PATCH 0017] 纯文本行（工作状态/碎碎念/对话回复）：块级折行。
++         不能复用 .pet-bub-row 的 flex——匿名文本项最小宽度=最长不可断词（URL），
++         会把长回复撑出气泡白底。块级宽度=气泡内容宽，长链接由 break-word 断开。 */
++      .pet-bub-line {
++        display: block;
++      }
+       /* 档位行由多个片段拼成：只允许在片段之间换行，片段内部不拆字 */
+       .pet-bub-row > span {
+         white-space: nowrap;
+       }
+       .pet-bub-sub {
+         font-size: calc(var(--f) * 0.7692);
+diff --git a/runtime/electron-helper/sprite/bubble.js b/runtime/electron-helper/sprite/bubble.js
+index d09c74e..f2c2305 100644
+--- a/runtime/electron-helper/sprite/bubble.js
++++ b/runtime/electron-helper/sprite/bubble.js
+@@ -100,20 +100,25 @@ Object.assign(PetSprite.prototype, {
+       this.syncInputBusy(); // 气泡没了 → 撤销它的控件矩形与 busy 标记（否则整窗还留着可点区域）
+       return;
+     }
+     this.bubble.innerHTML = '';
+     if (slot === 'work') {
+       const line = document.createElement('div');
+-      line.className = 'pet-bub-row';
++      // [PATCH 0017] 纯文本行必须是块级，不能套 .pet-bub-row（flex）：
++      // flex 的匿名文本项最小宽度=最长不可断词（如一条 URL），缩不下去会把整段文字
++      // 撑得比气泡白底还宽（表现为「话多了跑出对话框」）。块级按气泡宽度自然折行，
++      // 配合 .pet-bubble 的 overflow-wrap:break-word 断长链接。余额行才需要 flex。
++      line.className = 'pet-bub-line';
+       line.textContent = this.workText;
+       this.bubble.appendChild(line);
+     } else if (slot === 'whisper') {
+       // 配图（shared 生成的 <img> + 共用样式）：先看图再读话
+       if (whisperImg) this.bubble.appendChild(whisperImg);
+       const line = document.createElement('div');
+-      line.className = 'pet-bub-row';
++      // [PATCH 0017] 同 work：对话回复/碎碎念走这里，长文本+链接必须块级折行
++      line.className = 'pet-bub-line';
+       line.textContent = this.whisperView[0]?.text ?? '';
+       this.bubble.appendChild(line);
+       // 语音状态角标：idle 时什么都不加；failed 用静音喇叭，表示这句没念出来
+       const voice = S.getVoiceState();
+       if (voice !== 'idle') {
+         S.injectMemeBubbleCss(); // 角标样式与配图同一份 CSS，两端共用

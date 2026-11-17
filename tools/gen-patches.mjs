@@ -537,6 +537,33 @@ const PATCHES = [
 #   0003  src/standalone/settings-page.ts       渲染时拼当前桥地址
 `,
   },
+  {
+    id: '0017',
+    file: '0017-bubble-long-text-wrap.patch',
+    files: [
+      'runtime/electron-helper/sprite/bubble.js',
+      'runtime/electron-helper/index.html',
+    ],
+    header: `# Patch 0017 —— 修长回复/长链接撑出气泡白底（上游 0.4.7 布局 bug）
+#
+# 上游版本：dsh-pet 0.4.7
+# 症状（主人 2026-11-17 截图）：她说的话一多、尤其带一条长 URL 时，整段文字
+#   比气泡白底还宽，一行行「跑出对话框」，链接那行最严重。短句不带长链接就正常。
+# 根因：对话回复/碎碎念/工作状态文本被塞进 .pet-bub-row（display:flex）。
+#   纯文本成为 flex 的「匿名项」，其最小宽度 = 最长不可断词（那条 URL）；
+#   flex-shrink 缩不到最小宽度以下 → 匿名项宽度 = URL 宽 > 气泡 max-width，
+#   于是所有行都按这个超宽排布，白底（max-width 收口）包不住文字。
+#   overflow-wrap:break-word 不减小 min-content，救不了 flex 匿名项。
+# 修法：纯文本行改用块级 .pet-bub-line（display:block）。块级宽度 = 气泡内容宽，
+#   文本自然折行，长链接由 .pet-bubble 既有的 overflow-wrap:break-word 断开。
+#   余额行（多 span 需要 space-between）保留 .pet-bub-row 的 flex，不动。
+# 落点：
+#   sprite/bubble.js   work / whisper 两个槽的文本行 className 改 pet-bub-line
+#   index.html         新增 .pet-bub-line{display:block}（div 默认即块级，显式声明意图）
+# 验证：broadcast 一条「长中文 + 长 URL」测试气泡，截图确认全部文字收在白底内、
+#   URL 折成两行（2026-11-17 实测通过）。
+`,
+  },
 ]
 
 const onlyIdx = process.argv.indexOf('--only')
@@ -633,6 +660,9 @@ for (const p of PATCHES) {
       'runtime/electron-helper/main.js',
       'runtime/electron-helper/main/windows.js',
       'runtime/electron-helper/preload.js',
+      // [0017] 长回复/长链接折行：气泡文本行改块级
+      'runtime/electron-helper/sprite/bubble.js',
+      'runtime/electron-helper/index.html',
     ]
     for (const rtRel of RUNTIME_PATCHED_FILES) {
       if (fs.existsSync(path.join(PRISTINE, rtRel))) {
@@ -672,6 +702,8 @@ for (const p of PATCHES) {
       'runtime/electron-helper/sprite/motion.js',
       'runtime/electron-helper/sprite/input.js',
       'runtime/electron-helper/events.js',
+      'runtime/electron-helper/sprite/bubble.js',
+      'runtime/electron-helper/index.html',
     ]) {
       const aP = path.join(PATCHED, rtRel)
       const bP = path.join(tmp, rtRel)
