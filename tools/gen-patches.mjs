@@ -380,7 +380,7 @@ const PATCHES = [
   {
     id: '0012',
     file: '0012-poke.patch',
-    files: ['src/host/routes/poke.ts', 'src/host/routes/index.ts', 'runtime/electron-helper/sprite/input.js'],
+    files: ['src/host/routes/poke.ts', 'src/host/routes/index.ts', 'src/host/routes/local-resources.ts', 'runtime/electron-helper/sprite/input.js'],
     header: `# Patch 0012 —— 戳一下（三连戳）+ 宿主 /poke 代理
 #
 # 上游版本：dsh-pet 0.4.7

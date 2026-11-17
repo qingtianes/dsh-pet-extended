@@ -991,13 +991,17 @@ index dc67e28..085c042 100644
 +  },
 +});
 diff --git a/src/host/routes/index.ts b/src/host/routes/index.ts
-index b20f1fd..c66f3f8 100644
+index b20f1fd..8e69a92 100644
 --- a/src/host/routes/index.ts
 +++ b/src/host/routes/index.ts
-@@ -16,12 +16,13 @@ import { handleChatRoutes } from './chat.ts';
+@@ -13,15 +13,17 @@ import { handleAvatarRoutes } from './avatar.ts';
+ import { handleBalanceRoutes } from './balance.ts';
+ import { handleCharacterRoutes } from './character.ts';
+ import { handleChatRoutes } from './chat.ts';
  import { handleConfigRoutes } from './config/index.ts';
  import { handleDesktopRoutes } from './desktop.ts';
  import { handleInteractionRoutes } from './interaction.ts';
++import { handleLocalResourcesRoutes } from './local-resources.ts';
  import { handleMenuRoutes } from './menu.ts';
  import { handleMotionRoutes } from './motion.ts';
  import { handlePlaybackRoutes } from './playback.ts';
@@ -1008,12 +1012,14 @@ index b20f1fd..c66f3f8 100644
  import { handleTodoRoutes } from './todos.ts';
  import { handleVoiceRoutes } from './voice.ts';
  import type { PetRouteDeps, RouteHandler } from './types.ts';
-@@ -33,12 +34,13 @@ const HANDLERS: readonly RouteHandler[] = [
+@@ -32,13 +34,15 @@ const HANDLERS: readonly RouteHandler[] = [
+   handleDesktopRoutes,
    handleMenuRoutes,
    handleStateRoutes,
    handleSessionRoutes,
    handleBalanceRoutes,
    handleInteractionRoutes,
++  handleLocalResourcesRoutes,
    handleMotionRoutes,
 +  handlePokeRoutes,
    handlePlaybackRoutes,
@@ -1022,6 +1028,103 @@ index b20f1fd..c66f3f8 100644
    handleAttachmentRoutes,
    handleTodoRoutes,
    handleVoiceRoutes,
+diff --git a/src/host/routes/local-resources.ts b/src/host/routes/local-resources.ts
+new file mode 100644
+index 0000000..dddfd6b
+--- /dev/null
++++ b/src/host/routes/local-resources.ts
+@@ -0,0 +1,91 @@
++/**
++ * [PATCH 0012] 本地资源接口：光标位置 / 整桌面截屏，在**桌宠所在主机**上读。
++ *
++ * 为什么需要（2026-11-17 跨机 bug）：桥的 pet_hug / pet_screenshot 原来在**桥主机**上
++ * spawnSync pwsh 读光标/截屏。桥搬去 NAS 后，鼠标和桌面都在用户 PC 上，NAS 读不到 →
++ * pet_hug 必报「读不到鼠标位置」、pet_screenshot 截到 NAS 的屏。
++ * 正确做法：这两个能力属于桌宠主机，由桌宠暴露 HTTP 接口，桥向桌宠要。
++ * 桌宠的 node 服务就跑在桌宠主机（PC）上，在这里 spawnSync pwsh 读到的才是用户的光标/桌面。
++ *
++ * 安全：截屏/光标属敏感能力，走宿主统一鉴权（需 x-dsh-pet-token），桥持有该令牌。
++ * 仅 Windows 桌宠主机支持；其它平台返回 unsupported（桥会回落本地读，兼容同机部署）。
++ * @module dsh-pet/src/host/routes/local-resources
++ */
++import { spawnSync } from 'node:child_process';
++import { readFileSync, unlinkSync, mkdirSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import type { PetRouteDeps, RouteInput } from './types.ts';
++import type { RouteResult } from '../http.ts';
++import { failResult, methodNotAllowed, okResult } from './result.ts';
++
++/** 读光标 + 虚拟桌面外接矩形（与桥旧实现同口径，但运行在桌宠主机）。 */
++function readCursor(): { x: number; y: number; vx: number; vy: number; vw: number; vh: number } | null {
++  const ps = [
++    'Add-Type -AssemblyName System.Windows.Forms;',
++    '$v=[System.Windows.Forms.SystemInformation]::VirtualScreen;',
++    '$p=[System.Windows.Forms.Cursor]::Position;',
++    'Write-Output ($p.X.ToString()+" "+$p.Y.ToString()+" "+$v.X.ToString()+" "+$v.Y.ToString()+" "+$v.Width.ToString()+" "+$v.Height.ToString())',
++  ].join(' ');
++  const out = spawnSync('pwsh', ['-NoProfile', '-Command', ps], { encoding: 'utf8', timeout: 15000 });
++  const m = String(out.stdout || '').trim().match(/(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(\d+)\s+(\d+)/);
++  if (!m) return null;
++  return { x: +m[1], y: +m[2], vx: +m[3], vy: +m[4], vw: Math.max(1, +m[5]), vh: Math.max(1, +m[6]) };
++}
++
++/** 领域：未命中返回 undefined，命中返回应答。 */
++export async function handleLocalResourcesRoutes(
++  deps: PetRouteDeps,
++  input: RouteInput,
++): Promise<RouteResult | undefined> {
++  const { method, rest } = input;
++  if (rest !== 'cursor' && rest !== 'screenshot') return undefined;
++  if (process.platform !== 'win32') {
++    return failResult('unsupported', '桌宠主机不是 Windows，读不了光标/桌面');
++  }
++
++  if (rest === 'cursor') {
++    if (method !== 'GET') return methodNotAllowed();
++    const c = readCursor();
++    if (!c) return failResult('cursor-unreadable', '读不到鼠标位置');
++    return okResult({ ok: true, x: c.x, y: c.y, virtual: { x: c.vx, y: c.vy, width: c.vw, height: c.vh } });
++  }
++
++  // screenshot：POST，截整块虚拟桌面 → JPEG（上限 3840 宽）→ base64 回给桥
++  if (method !== 'POST') return methodNotAllowed();
++  const dir = join(tmpdir(), 'dsh-pet-shots');
++  mkdirSync(dir, { recursive: true });
++  const file = join(dir, 'shot-' + Date.now() + '.jpg');
++  const ps = [
++    'Add-Type -AssemblyName System.Windows.Forms, System.Drawing;',
++    '$v=[System.Windows.Forms.SystemInformation]::VirtualScreen;',
++    '$bmp=New-Object System.Drawing.Bitmap($v.Width,$v.Height);',
++    '$g=[System.Drawing.Graphics]::FromImage($bmp);',
++    '$g.CopyFromScreen($v.X,$v.Y,0,0,$bmp.Size);',
++    '$maxW=3840;',
++    'if($v.Width -gt $maxW){$s=$maxW/$v.Width;$nw=[int]($v.Width*$s);$nh=[int]($v.Height*$s);',
++    ' $small=New-Object System.Drawing.Bitmap($nw,$nh);',
++    ' $g2=[System.Drawing.Graphics]::FromImage($small);',
++    ' $g2.InterpolationMode=[System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic;',
++    ' $g2.DrawImage($bmp,0,0,$nw,$nh);',
++    ' $small.Save("' + file.replace(/\\/g, '\\\\') + '",[System.Drawing.Imaging.ImageFormat]::Jpeg);',
++    ' $g2.Dispose();$small.Dispose(); $ow=$nw; $oh=$nh;',
++    '} else {',
++    ' $bmp.Save("' + file.replace(/\\/g, '\\\\') + '",[System.Drawing.Imaging.ImageFormat]::Jpeg); $ow=$v.Width; $oh=$v.Height;',
++    '}',
++    '$g.Dispose();$bmp.Dispose();',
++    'Write-Output ($ow.ToString() + "x" + $oh.ToString())',
++  ].join(' ');
++  const out = spawnSync('pwsh', ['-NoProfile', '-Command', ps], { encoding: 'utf8', timeout: 40000 });
++  try {
++    const buf = readFileSync(file);
++    const size = String(out.stdout || '').trim().match(/(\d+)x(\d+)/);
++    const width = size ? +size[1] : 0;
++    const height = size ? +size[2] : 0;
++    return okResult({ ok: true, mediaType: 'image/jpeg', base64: buf.toString('base64'), width, height });
++  } catch {
++    return failResult('screenshot-failed', '截图失败：' + String(out.stderr || out.stdout || '').slice(0, 200));
++  } finally {
++    try { unlinkSync(file); } catch { /* 临时文件删不掉也无妨 */ }
++  }
++}
 diff --git a/src/host/routes/poke.ts b/src/host/routes/poke.ts
 new file mode 100644
 index 0000000..e351706
