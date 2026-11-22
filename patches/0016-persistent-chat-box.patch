@@ -211,10 +211,10 @@ index 0000000..995ac31
 +</html>
 diff --git a/runtime/electron-helper/chat-box.js b/runtime/electron-helper/chat-box.js
 new file mode 100644
-index 0000000..72ac40c
+index 0000000..f0793a8
 --- /dev/null
 +++ b/runtime/electron-helper/chat-box.js
-@@ -0,0 +1,546 @@
+@@ -0,0 +1,550 @@
 +'use strict';
 +// 独立常驻对话框的交互层。
 +//
@@ -520,14 +520,18 @@ index 0000000..72ac40c
 +    for (let i = 0; i < tracks.length; i += 1) tracks[i].stop();
 +  };
 +  let ctx;
++  let source;
++  let processor;
 +  try {
 +    ctx = new AudioContext({ sampleRate: HEAR_SAMPLE_RATE });
++    source = ctx.createMediaStreamSource(stream);
++    processor = ctx.createScriptProcessor(BLOCK_SAMPLES, 1, 1);
 +  } catch (e) {
 +    stopTracks();
++    // 流停了 ctx 也得关，不然 AudioContext 还挂着
++    if (ctx) ctx.close();
 +    throw e;
 +  }
-+  const source = ctx.createMediaStreamSource(stream);
-+  const processor = ctx.createScriptProcessor(BLOCK_SAMPLES, 1, 1);
 +  const chunks = [];
 +  const maxSamples = Math.floor((MAX_RECORD_MS / 1000) * HEAR_SAMPLE_RATE);
 +  let frames = 0;
