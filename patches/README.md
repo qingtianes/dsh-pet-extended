@@ -27,13 +27,14 @@
 | `0018-build-desktop-core-script.patch` | 补齐上游缺失的 `scripts/build-desktop-core.mjs` |
 | `0019-missed-runtime-fixes.patch` | 补回漏网两个文件：`constants.js`（错误日志上限 50）+ `main/displays.js`（换屏后聊天框挪回屏内） |
 | `0020-missing-build-configs.patch` | 补齐上游 tarball 漏发的 `tsdown.config.mjs` + `tsconfig.json` |
+| `0021-shared-core-bundle.patch` | 把 `shared-core.js`（Electron 实际加载的打包产物）纳入补丁 |
 
 > **编号说明**：`0011` 不存在，它的内容已合并进 `0013`（见 `docs/HANDBOOK.md`）。
 >
 > **规则**：同一个文件只出现在最早那个补丁里（如 `setup.ts` 在 0004、`listener.ts` 在 0003），
 > 后面新增功能的补丁只带新文件。这样按序 `git apply` 才不会冲突。
 >
-> **当前覆盖**：19 个补丁共 84 个文件条目（83 唯一），与上游源码逐字一致。
+> **当前覆盖**：20 个补丁共 84 个文件条目（83 唯一），与上游源码逐字一致。
 
 ---
 
@@ -144,4 +145,4 @@ node plugin/test/bridge-e2e.mjs     # 12/12
 
 ---
 
-*最后更新：2026-11-22（补 0019、修 CRLF、修正 6→19 个补丁的过时描述）*
+*最后更新：2026-11-22（补 0019、修 CRLF、修正 6→20 个补丁的过时描述）*

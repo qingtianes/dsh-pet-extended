@@ -80,6 +80,7 @@ DSH_HOME=<你的目录> node lib/standalone.js --port 18755
 | 0018 | `build-desktop-core-script` | 补齐上游缺失的 `scripts/build-desktop-core.mjs` |
 | 0019 | `missed-runtime-fixes` | 补回漏网两文件：`constants.js`（错误日志上限）+ `main/displays.js`（换屏挪回屏内） |
 | 0020 | `missing-build-configs` | 补齐上游 tarball 漏发的 `tsdown.config.mjs` + `tsconfig.json`（否则 `npx tsdown` 报 No input files） |
+| 0021 | `shared-core-bundle` | 把 `shared-core.js` 纳入补丁（Electron 实际加载的打包产物，此前从未进补丁，干净安装跑的是旧产物） |
 
 > `0011` 不存在，其内容已合并进 `0013`。
 
