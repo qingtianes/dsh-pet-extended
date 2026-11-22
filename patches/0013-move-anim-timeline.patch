@@ -22,10 +22,10 @@
 #   横移前设 facing（往哪走朝哪，否则"反着跑"）
 
 diff --git a/runtime/electron-helper/events.js b/runtime/electron-helper/events.js
-index 8a74dd7..40e4dcf 100644
+index 8a74dd7..88219ac 100644
 --- a/runtime/electron-helper/events.js
 +++ b/runtime/electron-helper/events.js
-@@ -1,505 +1,520 @@
+@@ -1,505 +1,525 @@
 -/**
 - * 桌面 Helper 的事件联动：余额、碎碎念、第三方点播与工作状态的展示与轮询。
 - *
@@ -994,27 +994,32 @@ index 8a74dd7..40e4dcf 100644
 +    }
 +    for (const change of S.takeChanged(s, stateBaseline)) {
 +      if (change.leaf.data === null) continue;
-+      if (change.path === 'sections.balance') applyBalanceLeaf(change.leaf);
-+      else if (change.path === 'sections.workStatus') applyWorkStatusLeaf(change.leaf);
-+      else if (change.path === 'sections.menu') applyMenuLeaf(change.leaf);
-+      else if (change.path.startsWith('pets.') && change.path.endsWith('.say')) {
-+        // 宠物 id 允许含点号：按前缀/后缀切片，绝不 split('.')
-+        applySayLeaf(change.path.slice('pets.'.length, -'.say'.length), change.leaf);
-+      } else if (change.path.startsWith('pets.') && change.path.endsWith('.anim')) {
-+        // 点播动画：同样按前缀/后缀切片（counter 每次写入都递增，连点两次也会分发两次）
-+        applyAnimLeaf(change.path.slice('pets.'.length, -'.anim'.length), change.leaf);
-+      } else if (change.path.startsWith('pets.') && change.path.endsWith('.position')) {
-+        // 位置指令：同样按前缀/后缀切片，绝不 split('.')
-+        applyPositionLeaf(change.path.slice('pets.'.length, -'.position'.length), change.leaf);
-+      } else if (change.path.startsWith('pets.') && change.path.endsWith('.throw')) {
-+        // 抛掷指令：同上
-+        applyThrowLeaf(change.path.slice('pets.'.length, -'.throw'.length), change.leaf);
-+      } else if (change.path.startsWith('pets.') && change.path.endsWith('.lock')) {
-+        // 占用锁：同上切片，绝不 split('.')。它是状态而不是指令（见 applyLockLeaf）
-+        applyLockLeaf(change.path.slice('pets.'.length, -'.lock'.length), change.leaf);
-+      } else if (change.path.startsWith('pets.') && change.path.endsWith('.sleep')) {
-+        // 睡觉：同上切片。它是状态而不是指令（见 applySleepLeaf）
-+        applySleepLeaf(change.path.slice('pets.'.length, -'.sleep'.length), change.leaf);
++      // 每个叶子各自兜底：takeChanged 已推进基线，一个处理器抛错若打断整批，同一拍其余叶子的气泡/动画就无声丢了
++      try {
++        if (change.path === 'sections.balance') applyBalanceLeaf(change.leaf);
++        else if (change.path === 'sections.workStatus') applyWorkStatusLeaf(change.leaf);
++        else if (change.path === 'sections.menu') applyMenuLeaf(change.leaf);
++        else if (change.path.startsWith('pets.') && change.path.endsWith('.say')) {
++          // 宠物 id 允许含点号：按前缀/后缀切片，绝不 split('.')
++          applySayLeaf(change.path.slice('pets.'.length, -'.say'.length), change.leaf);
++        } else if (change.path.startsWith('pets.') && change.path.endsWith('.anim')) {
++          // 点播动画：同样按前缀/后缀切片（counter 每次写入都递增，连点两次也会分发两次）
++          applyAnimLeaf(change.path.slice('pets.'.length, -'.anim'.length), change.leaf);
++        } else if (change.path.startsWith('pets.') && change.path.endsWith('.position')) {
++          // 位置指令：同样按前缀/后缀切片，绝不 split('.')
++          applyPositionLeaf(change.path.slice('pets.'.length, -'.position'.length), change.leaf);
++        } else if (change.path.startsWith('pets.') && change.path.endsWith('.throw')) {
++          // 抛掷指令：同上
++          applyThrowLeaf(change.path.slice('pets.'.length, -'.throw'.length), change.leaf);
++        } else if (change.path.startsWith('pets.') && change.path.endsWith('.lock')) {
++          // 占用锁：同上切片，绝不 split('.')。它是状态而不是指令（见 applyLockLeaf）
++          applyLockLeaf(change.path.slice('pets.'.length, -'.lock'.length), change.leaf);
++        } else if (change.path.startsWith('pets.') && change.path.endsWith('.sleep')) {
++          // 睡觉：同上切片。它是状态而不是指令（见 applySleepLeaf）
++          applySleepLeaf(change.path.slice('pets.'.length, -'.sleep'.length), change.leaf);
++        }
++      } catch (e) {
++        console.error('[dsh-pet] 叶子处理失败 path=' + change.path + ':', e);
 +      }
 +    }
 +    return true;
@@ -2927,10 +2932,10 @@ index 5ffa0a0..e696c38 100644
 +  },
 +});
 diff --git a/runtime/electron-helper/sprite/motion.js b/runtime/electron-helper/sprite/motion.js
-index 13aa3b5..470bf10 100644
+index 13aa3b5..5951335 100644
 --- a/runtime/electron-helper/sprite/motion.js
 +++ b/runtime/electron-helper/sprite/motion.js
-@@ -1,312 +1,560 @@
+@@ -1,312 +1,563 @@
 -/**
 - * 运动驱动：拖拽跟随、抛掷、位置指令与 Q 弹挤压的帧循环。
 - *
@@ -3356,13 +3361,14 @@ index 13aa3b5..470bf10 100644
 +        // 为什么：走/跑动画播完会回到随机链，随机链可能掷到"移动"档，
 +        // 于是她会自己再走一步 —— 实测"往左跑"最后落在右边（+157px），
 +        // 主人看到的就是"方向反了"。这里直接换到 idle 池第一帧并停住。
++          // 只钉显式移动指令（moveByAnimation 标了 explicit）；上游自己的随机漫游到位后照常回随机链。
++          // 收势期间来了新指令 / 拖拽 / 点击（moveToken 已变）：这是过期计时器，不许把新的顶掉。
++          if (!pm.explicit || this.moveToken !== token) return;
 +          try {
 +            const idle = (this.animations && this.animations.idle && this.animations.idle[0]) || '';
-+            if (idle) {
-+              this.anim = idle;
-+              this.once = false;
-+              this.switchTo(idle, false);
-+            }
++            // 只播一遍：循环待机永远等不到 ended，随机链会一直断到下一次气泡 / 点击。
++            // 播完由 handleEnded 回随机链（指令后 15 秒内随机链本就不掷移动/转向，见 lastCommandAt）。
++            if (idle) this.playOnce(idle);
 +          } catch {
 +            /* 收尾失败不影响位移 */
 +          }
@@ -3462,6 +3468,8 @@ index 13aa3b5..470bf10 100644
 +      leadSec: Number(params.leadSec) || 0,
 +      tailSec: Number(params.tailSec) || 0,
 +      cutAtEnd: false,
++      // 显式移动指令：到位后由 startMoveDrive 钉一遍待机（tryMove 造的随机漫游 pm 没有这个标记）
++      explicit: true,
 +    };
 +    // 一次性跨池动画（开心小跑等）：moves 池里没有它，且切源瞬间 el.duration 可能是 NaN，
 +    // 所以位移窗口 = **实测动作段**（ffmpeg 帧差法）；速度由 距离 ÷ 窗口 反算，
@@ -3804,10 +3812,10 @@ index 13aa3b5..470bf10 100644
 +  // 点击 vs 拖拽（阈值/抓取偏移/释放回循环待机；移动的是窗口）
 +});
 diff --git a/runtime/electron-helper/sprite/playback.js b/runtime/electron-helper/sprite/playback.js
-index f7bff76..1e3116c 100644
+index f7bff76..75c1d72 100644
 --- a/runtime/electron-helper/sprite/playback.js
 +++ b/runtime/electron-helper/sprite/playback.js
-@@ -1,445 +1,450 @@
+@@ -1,445 +1,459 @@
 -/**
 - * 播放状态机：换源、前后台交替、收尾、冻结与占用锁、空闲随机链。
 - *
@@ -4698,7 +4706,16 @@ index f7bff76..1e3116c 100644
 +      areas: wanderArea ? [wanderArea] : AREAS,
 +    });
 +    if (!plan) return false;
-+    this.pendingMove = { ...plan, dir, leadSec: mp.leadSec, tailSec: mp.tailSec };
++    // [2026-11-22] explicit：菜单/工具点播（preferredName 有值）算显式指令，到位后钉一遍待机；
++    // 无参调用是随机漫游链，到位后照常回随机链（不该被钉死）。
++    // 不加这个标记的话，菜单点播的移动走的是同一路径，pinAfterTail 会因 !pm.explicit 直接 return。
++    this.pendingMove = {
++      ...plan,
++      dir,
++      leadSec: mp.leadSec,
++      tailSec: mp.tailSec,
++      explicit: Boolean(preferredName),
++    };
 +    this.switchTo(chosen.name, true, playbackId);
 +    return chosen.name;
 +  },

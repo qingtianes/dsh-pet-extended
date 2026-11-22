@@ -743,7 +743,7 @@ index 0000000..4f5f06e
 +
 +input.focus();
 diff --git a/runtime/electron-helper/main.js b/runtime/electron-helper/main.js
-index d8c1470..fcf895a 100644
+index d8c1470..1ab0343 100644
 --- a/runtime/electron-helper/main.js
 +++ b/runtime/electron-helper/main.js
 @@ -19,13 +19,13 @@ try {
@@ -761,7 +761,7 @@ index d8c1470..fcf895a 100644
  // Linux 专用：X11 指针实时查询。穿透窗收不到鼠标事件，Chromium 的 screen.getCursorScreenPoint()
  // 在 X11 上会冻结在旧坐标，兜底轮询必须直接问 X server（见 x11-pointer.js）。
  const { createLinuxPointer } = require('./x11-pointer.js');
-@@ -288,12 +288,27 @@ app.whenReady().then(() => {
+@@ -288,18 +288,34 @@ app.whenReady().then(() => {
    if (TRAY_PLATFORM.hideDock && app.dock) app.dock.hide();
  
    // 托盘：不 await（建窗与建托盘互不依赖），内部自己等 bridge 回调服务就绪
@@ -789,8 +789,15 @@ index d8c1470..fcf895a 100644
    // powerMonitor 只能在 ready 之后使用，所以挂在这里而不是模块顶层。
    const reassertTaskbar = () => {
      for (const win of petWindows.state.windows.values()) petWindows.keepOffTaskbar(win);
++    petWindows.keepOffTaskbar(petWindows.chatBox()); // 常驻对话框不在窗口表里，单独摘一次（null 时内部跳过）
+   };
+   powerMonitor.on('resume', reassertTaskbar);
+   powerMonitor.on('unlock-screen', reassertTaskbar);
+ 
+   registerIpc({ ipcMain, petWindows, shell, openTarget: OPEN_TARGET, petRoute: PET_ROUTE });
+   createDisplaySync({ screen, petWindows, dpi });
 diff --git a/runtime/electron-helper/main/windows.js b/runtime/electron-helper/main/windows.js
-index be1dc60..c015939 100644
+index be1dc60..ab00c6d 100644
 --- a/runtime/electron-helper/main/windows.js
 +++ b/runtime/electron-helper/main/windows.js
 @@ -4,12 +4,19 @@
@@ -813,7 +820,21 @@ index be1dc60..c015939 100644
  
  /** 兜底通道的光标轮询间隔（ms）。 */
  const POINTER_POLL_MS = 60;
-@@ -227,12 +234,127 @@ function createWindows({
+@@ -144,12 +151,13 @@ function createWindows({
+ 
+   /** 启动任务栏看门狗：仅 Windows 且总开关开启；重复调用无副作用。 */
+   function startTaskbarWatchdog() {
+     if (taskbarWatchdogTimer || !shouldRunTaskbarWatchdog(process.platform, taskbarWatchdogEnabled)) return;
+     taskbarWatchdogTimer = setInterval(() => {
+       for (const win of windows.values()) reassertTaskbar(win);
++      reassertTaskbar(chatBoxWindow); // 常驻对话框不在 windows 表里（见 chatBoxWindow），单独重申；null 时内部跳过
+     }, TASKBAR_WATCHDOG_TICK_MS);
+     taskbarWatchdogTimer.unref?.();
+   }
+ 
+   /** 停止看门狗：进程退出前调用，避免定时器拖住退出。 */
+   function stopTaskbarWatchdog() {
+@@ -227,21 +235,144 @@ function createWindows({
          paintWhenInitiallyHidden: false,
          spellcheck: false,
        },
@@ -829,15 +850,17 @@ index be1dc60..c015939 100644
 +   * 外观（圆角白卡 + 输入框 + 三个图标 + 右上角小 X）与右键「对话」那个弹窗一致。
 +   */
 +  function createChatBoxWindow(geo) {
-+    const width = 268;
-+    const height = 56;
++    // 缩放与宠物窗口同源（petScale）：线性化后 1 DIP = 1 物理像素，尺寸、边距与页面缩放都要乘回主屏缩放
++    const scale = dpi.petScale();
++    const width = Math.round(268 * scale);
++    const height = Math.round(56 * scale);
 +    const area = geo.workAreas[geo.primaryIndex] || geo.hull;
 +    // 初始落点：主屏右下角留出边距（用户拖哪算哪，本版不记忆位置）
 +    const win = new BrowserWindow({
 +      width,
 +      height,
-+      x: area.x + area.width - width - 60,
-+      y: area.y + area.height - height - 120,
++      x: area.x + area.width - width - Math.round(60 * scale),
++      y: area.y + area.height - height - Math.round(120 * scale),
 +      show: false,
 +      useContentSize: true,
 +      transparent: true,
@@ -859,6 +882,10 @@ index be1dc60..c015939 100644
 +    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
 +    win.webContents.setBackgroundThrottling(false);
 +    win.webContents.on('context-menu', (event) => event.preventDefault());
++    // 页面自发的跳转（拖进非图片文件等）一律拦下：被导航走整个对话框就没了，连小 X 都点不到
++    win.webContents.on('will-navigate', (event) => event.preventDefault());
++    // 页面缩放与宠物窗口同源；show:false 的窗口 zoomFactor 不生效，须加载后设置
++    win.webContents.on('did-finish-load', () => win.webContents.setZoomFactor(scale));
 +    win.on('show', () => keepOffTaskbar(win));
 +    win.once('ready-to-show', () => {
 +      keepOffTaskbar(win);
@@ -941,7 +968,18 @@ index be1dc60..c015939 100644
      win.setAlwaysOnTop(true, topmostLevel(process.platform));
      win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
      // 被遮挡的窗口默认暂停渲染，表现成「消失」；关掉后台节流让它持续渲染
-@@ -300,12 +422,21 @@ function createWindows({
+     win.webContents.setBackgroundThrottling(false);
+     // 屏蔽 Electron 默认右键菜单：右键菜单由渲染端统一自绘，绝无双菜单
+     win.webContents.on('context-menu', (event) => event.preventDefault());
++    // 页面自发的跳转（拖进非图片文件等）一律拦下：被导航走宠物就消失了；loadFile 不触发这个事件
++    win.webContents.on('will-navigate', (event) => event.preventDefault());
+     // 页面级缩放与渲染端 CONFIG.scale 同源；show:false 的窗口 zoomFactor 不生效，须加载后设置
+     win.webContents.on('did-finish-load', () => win.webContents.setZoomFactor(scale));
+     setWindowIgnore(win, true);
+     win.on('show', () => keepOffTaskbar(win));
+     win.once('ready-to-show', () => {
+       keepOffTaskbar(win);
+@@ -300,12 +431,21 @@ function createWindows({
  
    /** 按 DSH_PET_PETS 建齐所有窗口。 */
    function createPetWindows() {
@@ -963,6 +1001,21 @@ index be1dc60..c015939 100644
    /**
     * 关掉当前全部宠物窗口。
     *
+@@ -335,12 +475,14 @@ function createWindows({
+     closeAll: closeAllPetWindows,
+     geometry: deskGeometry,
+     setWindowIgnore,
+     updatePetState,
+     broadcastPetStates,
+     keepOffTaskbar,
++    /** 常驻对话框句柄（没有时为 null）：它不进 windows 表，任务栏重申与显示器变化要单独照顾 */
++    chatBox: () => chatBoxWindow,
+     stopTaskbarWatchdog,
+     setPointerFallbackPaused: (paused) => {
+       pointerFallbackPaused = paused;
+     },
+   };
+ }
 diff --git a/runtime/electron-helper/preload.js b/runtime/electron-helper/preload.js
 index 1136a1a..2d65a0d 100644
 --- a/runtime/electron-helper/preload.js

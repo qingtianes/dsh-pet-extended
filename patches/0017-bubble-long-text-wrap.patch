@@ -18,10 +18,10 @@
 #   URL 折成两行（2026-11-17 实测通过）。
 
 diff --git a/runtime/electron-helper/index.html b/runtime/electron-helper/index.html
-index 7dbfefb..b663e31 100644
+index 7dbfefb..4fb672e 100644
 --- a/runtime/electron-helper/index.html
 +++ b/runtime/electron-helper/index.html
-@@ -142,12 +142,18 @@
+@@ -142,12 +142,33 @@
        .pet-bub-row {
          display: flex;
          justify-content: space-between;
@@ -34,6 +34,21 @@ index 7dbfefb..b663e31 100644
 +      .pet-bub-line {
 +        display: block;
 +      }
++      /* [PATCH] 长回复截断（碎碎念/对话回复/工作状态都走 .pet-bub-line）：行数上限由 sprite.js 按窗口上边距算好注入
++         （--pet-bub-lines，带配图用 --pet-bub-lines-img），末行省略号，多出的行不显示——不加高窗口。
++         截断放在正文行上而不是气泡盒上：气泡盒 overflow:hidden 会把 ::after 尾巴一起裁掉。
++         -webkit-box + vertical + line-clamp 这一组合 Chromium 按块级排版，0017 的块级折行不受影响。 */
++      .pet-bubble.is-whisper .pet-bub-line {
++        display: -webkit-box;
++        -webkit-box-orient: vertical;
++        -webkit-line-clamp: var(--pet-bub-lines, 13);
++        max-height: calc(1.6em * var(--pet-bub-lines, 13));
++        overflow: hidden;
++      }
++      .pet-bubble.is-whisper.has-img .pet-bub-line {
++        -webkit-line-clamp: var(--pet-bub-lines-img, 6);
++        max-height: calc(1.6em * var(--pet-bub-lines-img, 6));
++      }
        /* 档位行由多个片段拼成：只允许在片段之间换行，片段内部不拆字 */
        .pet-bub-row > span {
          white-space: nowrap;
@@ -41,7 +56,7 @@ index 7dbfefb..b663e31 100644
        .pet-bub-sub {
          font-size: calc(var(--f) * 0.7692);
 diff --git a/runtime/electron-helper/sprite/bubble.js b/runtime/electron-helper/sprite/bubble.js
-index d09c74e..f2c2305 100644
+index d09c74e..6e8c6c7 100644
 --- a/runtime/electron-helper/sprite/bubble.js
 +++ b/runtime/electron-helper/sprite/bubble.js
 @@ -100,20 +100,25 @@ Object.assign(PetSprite.prototype, {
@@ -72,3 +87,24 @@ index d09c74e..f2c2305 100644
        const voice = S.getVoiceState();
        if (voice !== 'idle') {
          S.injectMemeBubbleCss(); // 角标样式与配图同一份 CSS，两端共用
+@@ -217,15 +222,18 @@ Object.assign(PetSprite.prototype, {
+               ]),
+             );
+             this.bubble.appendChild(box);
+             continue;
+           }
+           const div = document.createElement('div');
++          // [PATCH 0017 补漏 2026-11-22] r.text 是纯文本，同样不能用 .pet-bub-row（flex）：
++          // flex 的匿名文本项最小宽度 = 最长不可断词（一条 URL），会顶破气泡白底。
++          // 这是 0017 只改了 work/whisper 两个槽、漏掉这里造成的同类问题。
+           if (r.role === 'error') div.className = 'pet-bub-err';
+-          else if (r.role === 'sub') div.className = 'pet-bub-row pet-bub-sub';
+-          else div.className = 'pet-bub-row';
++          else if (r.role === 'sub') div.className = 'pet-bub-line pet-bub-sub';
++          else div.className = 'pet-bub-line';
+           div.textContent = r.text;
+           this.bubble.appendChild(div);
+         }
+       }
+     }
+     this.bubble.classList.add('is-on');
