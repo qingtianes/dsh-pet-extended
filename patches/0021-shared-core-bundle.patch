@@ -55,10 +55,26 @@
 #   · 网页端桌宠卡片的对话弹窗行为不变（仍等回执成功才关）
 
 diff --git a/runtime/electron-helper/shared-core.js b/runtime/electron-helper/shared-core.js
-index 198888d..00f528f 100644
+index 198888d..87594e0 100644
 --- a/runtime/electron-helper/shared-core.js
 +++ b/runtime/electron-helper/shared-core.js
-@@ -1285,13 +1285,14 @@ function buildMenuTree(animations) {
+@@ -1186,13 +1186,15 @@ function displayOfHotkey(e) {
+ 	return void 0;
+ }
+ 
+ //#endregion
+ //#region src/shared/menu/tree.ts
+ /** 睡着时仍然放行的菜单动作：维护类、「叫醒它」本身，以及第三方菜单项。
++
+ *  第三方要做什么由它自己决定——真去驱动宠物时会带占用锁调接口，宿主闸门在那一层再判
++
+ *  （锁优先）。在渲染端先拦掉，等于让「更多」里的第三方入口在睡觉时整体失效。 */
+ const SLEEP_ALLOWED_ACTIONS = [
+ 	"sleep",
+ 	"wake",
+ 	"home",
+ 	"set-display",
+@@ -1285,13 +1287,14 @@ function buildMenuTree(animations) {
  	const groups = [];
  	const pools = [
  		["待机", animations.idle],
@@ -74,7 +90,7 @@ index 198888d..00f528f 100644
  		children: pool.map(leaf)
  	});
  	const cats = (animations.categories ?? []).filter((c) => c.actions.length > 0);
-@@ -2429,23 +2430,22 @@ function decideEnter(event, watch, now) {
+@@ -2429,23 +2432,22 @@ function decideEnter(event, watch, now) {
  	if (watch.endedWithin(now)) return "swallow";
  	return "send";
  }
@@ -100,7 +116,7 @@ index 198888d..00f528f 100644
  	const o = raw;
  	if (o.ok !== true) return {
  		ok: false,
-@@ -2482,25 +2482,44 @@ function bindSend(binding) {
+@@ -2482,25 +2484,42 @@ function bindSend(binding) {
  			binding.notify("图片还在处理，稍等一下");
  			return;
  		}
@@ -117,20 +133,18 @@ index 198888d..00f528f 100644
 +		binding.input.value = "";
 +		binding.clearAttachment();
 +		binding.input.focus();
-+		// 收窗不能挂在回执上：桥接模式下一次 /chat 要等她那一轮回完（上限 185s），超时很常见而气泡照旧到。
-+		// closeOnSend（右键「对话」的一次性用法）→ 请求一发出就收窗，失败用 onFail 报。
 +		if (binding.closeOnSend) binding.onSent();
 +		else binding.notify("已发送，她回话会以气泡出现");
 +		sendChat(binding.url, text, attachment).then((state) => {
 +			if (state.ok) {
 +				if (!binding.closeOnSend) binding.onSent();
 +				return;
-+			}
+ 			}
 +			const why = "对话失败：" + (state.message ?? state.reason);
 +			if (binding.closeOnSend) {
 +				binding.onFail(why);
 +				return;
- 			}
++			}
 +			binding.err.textContent = why;
 +			binding.err.style.display = "block";
 +			if (binding.input.value === "") binding.input.value = text;
@@ -153,7 +167,7 @@ index 198888d..00f528f 100644
  	const ime = createCompositionWatch();
  	binding.input.addEventListener("compositionstart", ime.start);
  	binding.input.addEventListener("compositionend", () => ime.end(performance.now()));
-@@ -2533,42 +2552,57 @@ function mountChatDialog(opts) {
+@@ -2533,42 +2552,56 @@ function mountChatDialog(opts) {
  	};
  	const dom = createChatDom({
  		capture: opts.capture,
@@ -181,7 +195,6 @@ index 198888d..00f528f 100644
  		unbindDismiss();
 -		dom.dispose();
 -		dom.clearAttach();
-+		// 先摘掉再清理：清理里任一环节抛错都不该让弹窗留在屏幕上
  		root.remove();
 +		try {
 +			dom.dispose();
@@ -218,7 +231,7 @@ index 198888d..00f528f 100644
  	if (opts.initialImage) dom.setImageFile(opts.initialImage);
  	if (opts.initialEncoded) dom.setEncoded(opts.initialEncoded);
  	input.focus();
-@@ -3445,13 +3479,14 @@ function readAnim(leaf$1) {
+@@ -3445,13 +3478,14 @@ function readAnim(leaf$1) {
  	const url = typeof d.url === "string" && d.url ? d.url : void 0;
  	if (name === void 0 && url === void 0) return null;
  	return {
@@ -234,7 +247,7 @@ index 198888d..00f528f 100644
  	if (!leaf$1.data || typeof leaf$1.data !== "object") return null;
  	const d = leaf$1.data;
  	if (d.locked === false) return { locked: false };
-@@ -3479,29 +3514,66 @@ function readSleep(leaf$1) {
+@@ -3479,29 +3513,66 @@ function readSleep(leaf$1) {
  		end: d.end
  	};
  }
