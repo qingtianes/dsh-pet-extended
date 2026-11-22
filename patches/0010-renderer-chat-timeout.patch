@@ -15,7 +15,7 @@
 # 应用：git apply 0001..0010（按序）
 
 diff --git a/runtime/electron-helper/main/bridge.js b/runtime/electron-helper/main/bridge.js
-index cdcde90..0564b19 100644
+index cdcde90..1620ef1 100644
 --- a/runtime/electron-helper/main/bridge.js
 +++ b/runtime/electron-helper/main/bridge.js
 @@ -1,158 +1,169 @@
@@ -219,7 +219,7 @@ index cdcde90..0564b19 100644
 +  //   超过 CHAT_TIMEOUT_MS（185s）的回合仍会报超时、回复照旧走气泡；曾单独放宽到 900s，但渲染端 send.ts 先到期，从未生效。
 +      // （会话要 resume、模型要想）。45 秒就报错会让界面显示「出错」，
 +      // 而实际上对话还在跑、气泡随后才到 —— 主人实测踩到过。
-+      // 这里给 /chat 单独时长 CHAT_TIMEOUT_MS（185s）：四处同值，且不短于桥那边的等待上限（180s）。
++      // 这里给 /chat 单独时长 CHAT_TIMEOUT_MS（185s）：四处同值，桥那边的等待上限用的也是它。
 +      const isChat = typeof url === 'string' && url.indexOf('/chat') >= 0;
 +      setTimeout(() => {
 +        const p = bridgePending.get(id);
@@ -347,7 +347,7 @@ index cdcde90..0564b19 100644
 +
 +module.exports = { createBridge };
 diff --git a/src/shared/chat/send.ts b/src/shared/chat/send.ts
-index 9a8311c..fae8314 100644
+index 9a8311c..53a2477 100644
 --- a/src/shared/chat/send.ts
 +++ b/src/shared/chat/send.ts
 @@ -12,14 +12,18 @@ export interface ChatAttachment {
@@ -360,7 +360,7 @@ index 9a8311c..fae8314 100644
 -/** 对话要等 LLM 生成回复，比碎碎念（30s）放宽一倍 */
 -const SEND_TIMEOUT_MS = 60_000;
 +/**
-+ * 对话请求的等待上限（ms）：整条发送链路的唯一真值。走桥时要等她那一轮真正回复，不能短于桥那边的等待上限（180s）。
++ * 对话请求的等待上限（ms）：整条发送链路的唯一真值。走桥时要等她那一轮真正回复，所以给得很宽。桥那边的等待上限也用这个值，不会再短于它。
 + * 另外三处不在同一构建单元、无法 import，各自有一份同名常量，改这里必须同步改它们：
 + * runtime/electron-helper/main/ipc.js、runtime/electron-helper/main/bridge.js、src/host/bridge-client.ts。
 + */

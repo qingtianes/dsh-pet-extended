@@ -10,10 +10,10 @@
 # 没配桥 / 桥不可达 → 返回 ok:false + 原因，渲染端静默（不影响点击手感）。
 
 diff --git a/runtime/electron-helper/sprite/input.js b/runtime/electron-helper/sprite/input.js
-index dc67e28..085c042 100644
+index dc67e28..4fd82fa 100644
 --- a/runtime/electron-helper/sprite/input.js
 +++ b/runtime/electron-helper/sprite/input.js
-@@ -1,476 +1,500 @@
+@@ -1,476 +1,503 @@
 -/**
 - * 指针与命中：按下/移动/抬起、点击、可交互区同步与输入租约上报。
 - *
@@ -868,6 +868,9 @@ index dc67e28..085c042 100644
 +    this._pokeStreak = (this._pokeStreak || 0) + 1;
 +    if (this._pokeStreak < 3) return;
 +    this._pokeStreak = 0;
++    // 15 秒节流：窗口期内已投过一次就不再投，连点不刷回复
++    if (this._pokeSentAt && now - this._pokeSentAt < 15000) return;
++    this._pokeSentAt = now;
 +    try {
 +      S.postAction(BASE + '/poke?pet=' + encodeURIComponent(this.pet.id)).then(() => {});
 +    } catch {

@@ -211,10 +211,10 @@ index 0000000..995ac31
 +</html>
 diff --git a/runtime/electron-helper/chat-box.js b/runtime/electron-helper/chat-box.js
 new file mode 100644
-index 0000000..4f5f06e
+index 0000000..72ac40c
 --- /dev/null
 +++ b/runtime/electron-helper/chat-box.js
-@@ -0,0 +1,527 @@
+@@ -0,0 +1,546 @@
 +'use strict';
 +// 独立常驻对话框的交互层。
 +//
@@ -514,7 +514,18 @@ index 0000000..4f5f06e
 +
 +async function startRecording() {
 +  const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } });
-+  const ctx = new AudioContext({ sampleRate: HEAR_SAMPLE_RATE });
++  // 后面哪一步抛错都得先把已开的流停掉，不然系统麦克风指示一直亮到窗口关闭
++  const stopTracks = function () {
++    const tracks = stream.getTracks();
++    for (let i = 0; i < tracks.length; i += 1) tracks[i].stop();
++  };
++  let ctx;
++  try {
++    ctx = new AudioContext({ sampleRate: HEAR_SAMPLE_RATE });
++  } catch (e) {
++    stopTracks();
++    throw e;
++  }
 +  const source = ctx.createMediaStreamSource(stream);
 +  const processor = ctx.createScriptProcessor(BLOCK_SAMPLES, 1, 1);
 +  const chunks = [];
@@ -532,7 +543,15 @@ index 0000000..4f5f06e
 +  source.connect(processor);
 +  processor.connect(ctx.destination);
 +  // 关键：Electron 里 AudioContext 初始是 suspended，不 resume 一个样本都不来
-+  await ctx.resume();
++  try {
++    await ctx.resume();
++  } catch (e) {
++    // resume 失败按正常收尾清理：断节点、停轨、关 ctx，麦克风不能一直挂着
++    try { source.disconnect(); processor.disconnect(); } catch (_) {}
++    stopTracks();
++    ctx.close();
++    throw e;
++  }
 +  const teardown = function () {
 +    if (closed) return;
 +    closed = true;
@@ -687,7 +706,7 @@ index 0000000..4f5f06e
 +
 +async function send() {
 +  const text = input.value.trim();
-+  if (sending) return;
++  if (sending) { flash('还在等回复…', 2500); return; }
 +  if (busyImage) { flash('图片还在处理，稍等一下', 2500); return; }
 +  if (text === '' && attachment === null) return;
 +  // 先把这轮要发的东西取出来，再清界面（顺序反了会把图丢掉）
