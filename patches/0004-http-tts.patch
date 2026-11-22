@@ -98,7 +98,7 @@ index d64aa71..e9966d0 100644
        register: registerBalanceProvider,
 diff --git a/src/host/voice/http-tts-impl.ts b/src/host/voice/http-tts-impl.ts
 new file mode 100644
-index 0000000..c4f2371
+index 0000000..f08735c
 --- /dev/null
 +++ b/src/host/voice/http-tts-impl.ts
 @@ -0,0 +1,557 @@

@@ -190,7 +190,7 @@ index 0000000..edeb75e
 +}
 diff --git a/src/standalone/server/speech-handler.ts b/src/standalone/server/speech-handler.ts
 new file mode 100644
-index 0000000..7e291a0
+index 0000000..af69657
 --- /dev/null
 +++ b/src/standalone/server/speech-handler.ts
 @@ -0,0 +1,20 @@
@@ -216,7 +216,7 @@ index 0000000..7e291a0
 +}
 diff --git a/src/standalone/server/voice-handler.ts b/src/standalone/server/voice-handler.ts
 new file mode 100644
-index 0000000..113e306
+index 0000000..a1da7d5
 --- /dev/null
 +++ b/src/standalone/server/voice-handler.ts
 @@ -0,0 +1,32 @@
