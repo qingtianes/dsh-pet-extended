@@ -39,14 +39,23 @@ npm pack dsh-pet@0.4.7 && tar -xzf dsh-pet-0.4.7.tgz
 # 2. 按序打补丁
 for p in patches/00*.patch; do git apply "$p"; done
 
-# 3. 构建
-npm i && npx tsdown
+# 3. 构建（两步都必须跑！）
+npm i && npx tsdown && npm run build:desktop-core
 
 # 4. 起独立模式
 DSH_HOME=<你的目录> node lib/standalone.js --port 18755
 ```
 
 装完之后：设置页 → 配置 → **连接 DSH 桥插件** → 按说明去装桥、配对。
+
+> ⚠️ **`npx tsdown` 和 `npm run build:desktop-core` 是两个不同的构建，缺一不可**（2026-11-22 补）：
+>
+> - `tsdown` 只构建 `lib/`（node 侧，standalone/宿主用）；
+> - `build:desktop-core` 把 `src/shared/` 打包成 `runtime/electron-helper/shared-core.js`，**Electron 渲染端直接加载这个文件**，不经过 tsdown。
+>
+> 只跑前者 ⇒ 渲染端还是旧产物：`pet_move` 的 `{dx,dy}` 会被旧 `readPosition` 拒绝而**静默无效**、`noMove`/`loop` 被忽略、对话超时还是 60 秒会误报。
+> 上游 npm 包漏发了这个构建脚本，由补丁 0018 补上。
+
 
 ## 补丁清单
 

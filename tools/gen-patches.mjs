@@ -565,6 +565,35 @@ const PATCHES = [
 #   URL 折成两行（2026-11-17 实测通过）。
 `,
   },
+  // [P0-4 2026-11-22] 补齐构建链：上游 npm 包里 package.json 声明了
+  //   "build:desktop-core": "node scripts/build-desktop-core.mjs"，但 tarball 里
+  //   **没有这个脚本文件**（scripts 目录只有 ensure-electron.mjs）。
+  // 后果：按 README 装完跑 npm run build 会 ENOENT；而 shared-core.js 是
+  //   src/shared 的构建产物（Electron 直接加载它），不构建就还是旧产物
+  //   （缺 noMove/loop 支持、对话超时还是 60s）→ pet_move 静默无效、设置不生效。
+  // 修法：把这个脚本纳入补丁（纯新增文件），README 补「打完补丁必须构建」。
+  {
+    id: '0018',
+    file: '0018-build-desktop-core-script.patch',
+    files: ['scripts/build-desktop-core.mjs'],
+    header: `# Patch 0018 —— 补齐上游缺失的 build-desktop-core 脚本
+#
+# 上游版本：dsh-pet 0.4.7
+#
+# 症状：npm 包里 package.json 有 "build:desktop-core": "node scripts/build-desktop-core.mjs"，
+#   但 scripts 目录只有 ensure-electron.mjs，没有 build-desktop-core.mjs。
+#   全新安装后 npm run build:desktop-core 直接 ENOENT。
+#
+# 为什么必须修：runtime/electron-helper/shared-core.js 是 src/shared 打包出的
+#   classic script（window.PetShared），Electron 直接加载它，不经过 tsdown。
+#   不构建就意味着 src/shared 的所有修改（noMove/loop 叶子、对话超时 185s 等）
+#   在新装机器上完全不存在：pet_move 被旧 readPosition 拒绝而静默无效，
+#   对话超时还是 60 秒会误报。
+#
+# 落点：scripts/build-desktop-core.mjs（新增文件，与我们的 upstream 一致）
+# 配套：README 的安装步骤必须包含构建（npm run build 或 build:desktop-core + bundle）。
+`,
+  },
 ]
 
 const onlyIdx = process.argv.indexOf('--only')
