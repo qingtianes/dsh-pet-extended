@@ -211,7 +211,7 @@ index 0000000..995ac31
 +</html>
 diff --git a/runtime/electron-helper/chat-box.js b/runtime/electron-helper/chat-box.js
 new file mode 100644
-index 0000000..f0793a8
+index 0000000..86fb19d
 --- /dev/null
 +++ b/runtime/electron-helper/chat-box.js
 @@ -0,0 +1,550 @@
@@ -526,6 +526,8 @@ index 0000000..f0793a8
 +    ctx = new AudioContext({ sampleRate: HEAR_SAMPLE_RATE });
 +    source = ctx.createMediaStreamSource(stream);
 +    processor = ctx.createScriptProcessor(BLOCK_SAMPLES, 1, 1);
++    source.connect(processor);
++    processor.connect(ctx.destination);
 +  } catch (e) {
 +    stopTracks();
 +    // 流停了 ctx 也得关，不然 AudioContext 还挂着
@@ -544,8 +546,6 @@ index 0000000..f0793a8
 +    chunks.push(new Float32Array(take));
 +    frames += take.length;
 +  };
-+  source.connect(processor);
-+  processor.connect(ctx.destination);
 +  // 关键：Electron 里 AudioContext 初始是 suspended，不 resume 一个样本都不来
 +  try {
 +    await ctx.resume();
