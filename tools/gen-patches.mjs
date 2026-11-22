@@ -435,6 +435,26 @@ const PATCHES = [
 #   水平短距(<420px) → 螃蟹走路，起势 2s / 收势 2s / 迈步段 6s
 #   水平长距 → 原地左转奔跑，起势 1.75s / 收势 4.8s / 迈步段 3.45s
 #   横移前设 facing（往哪走朝哪，否则"反着跑"）
+#
+# ── 2026-11-22 追加：本补丁同时修复「右键对话发送后输入框不关」──────────────
+# 为什么落在 0013：src/shared/chat/dialog.ts 与 sprite/menu.js 本来就在 0013 的清单里。
+#   构建产物 runtime/electron-helper/shared-core.js 由补丁 0021 携带。
+# 现象：右键「对话」→ 输入 → 回车 → 消息确实发出去了、回复气泡也来了，
+#   但那个输入框一直杵在桌面上不消失（只能点弹窗外或按 Esc 才关）。
+# 原因：收窗挂在 /chat 的**回执**上（dialog.ts 里 if (state.ok) onOk()），
+#   而桥接模式下一次 /chat 要等她那一轮真正回完（host/plugin/chat-memory.ts →
+#   chatViaBridge，上限 185s，见 src/host/bridge-client.ts），一轮三五分钟很常见 →
+#   回执先超时失败（main/bridge.js 的 185s 兜底），气泡却由桥自己推、照旧到，
+#   于是「回复到了、输入框还留着」。
+# 修法：把「该收窗了」拆成两种语义 ——
+#   · closeOnSend=true（右键菜单这条一次性入口）：请求一发出就收窗，失败用气泡报
+#     （menu.js 的 onSendFailed → showWhisper），回复照旧走气泡 + 说话动画；
+#   · closeOnSend=false（缺省；网页端桌宠卡片仍是这条）：等回执成功再关，与上游一致。
+#   常驻输入框是另一个窗口（0016 的 chat-box.js），语义仍是"不关"，两边不冲突。
+# 顺手加固：close() 把 root.remove() 提到 dom.dispose() 之前并包 try/catch ——
+#   清理里任一环节抛错都不该让弹窗留在屏幕上（原来会连 onClose 一起跳过，弹窗假死）。
+# 验证：右键「对话」→ 输入 → 回车 → 输入框立刻消失、控制台出现「对话已发送」；
+#   随后回复气泡 + 说话动画照旧；桥超时的话会弹一条气泡说明原因（不再无声）。
 `,
   },
   {
@@ -656,6 +676,73 @@ const PATCHES = [
 # 验证：干净 0.4.7 + 全部补丁 → npm i → npx tsdown 应成功产出 lib/（5 个入口）
 `,
   },
+  // [2026-11-22] 「右键对话发送后输入框不关」的修复，源码在补丁 0013（dialog.ts + menu.js），
+  //   但 Electron 真正加载的是构建产物 runtime/electron-helper/shared-core.js ——
+  //   它从来没进过任何补丁（0018 只补了生成它的脚本）。结果：不跑 build:desktop-core
+  //   的安装，跑的是上游 0.4.7 那份旧 bundle（/chat 超时还是 60s、没有 closeOnSend），
+  //   源码改了也不生效。本补丁把这份产物纳入补丁与自检，和当初 constants.js / sprite.js
+  //   漏掉是同一类洞：补丁说改了、装出来没改。
+  {
+    id: '0021',
+    file: '0021-shared-core-bundle.patch',
+    files: ['runtime/electron-helper/shared-core.js'],
+    header: `# Patch 0021 —— 修「右键『对话』发送后输入框不关」（+ 把构建产物纳入补丁）
+#
+# 上游版本：dsh-pet 0.4.7
+# 落点：runtime/electron-helper/shared-core.js
+#       （由 src/shared 打包出的 classic script，Electron 直接加载它；
+#         源码侧改动在补丁 0013 的 src/shared/chat/dialog.ts + sprite/menu.js）
+#
+# 【现象】（主人 2026-11-22）
+#   右键桌宠 → 「对话」→ 出现输入框 → 打字 → 回车。
+#   消息其实发出去了、她的回复气泡/说话动画也照常出现，
+#   但那个输入框**一直留在桌面上不消失**，只能点弹窗外或按 Esc 才关。
+#   （normal 行为：回车发送 → 输入框消失 → 回复用气泡显示，上游 menu.js 注释就是这么写的）
+#
+# 【原因】
+#   收窗挂在了 /chat 的**回执**上：
+#     src/shared/chat/dialog.ts  →  bindSend:  sendChat(...).then(s => { if (s.ok) onOk() })
+#                                                              onOk = close() + onSent()
+#   而桥接模式下这一次 /chat 要等她那一轮真正回完才应答：
+#     src/host/plugin/chat-memory.ts   await chatViaBridge(bridge, ..., CHAT_TIMEOUT_MS)
+#     src/host/bridge-client.ts        export const CHAT_TIMEOUT_MS = 185_000
+#     runtime/electron-helper/main/bridge.js   /chat 单独 185s 兜底（超时即 reject）
+#   她一轮（截图 → 看图 → pet_go → 复核）三五分钟很常见 —— bridge.js 里的注释自己写着
+#   「超过 CHAT_TIMEOUT_MS（185s）的回合仍会报超时、回复照旧走气泡」。
+#   于是：回执先失败（或不回），气泡却已经到了 → 输入框永远不关。
+#   ★ 这是**我们自己的回归**：0.4.7 原本发送期间 input.disabled=true（等回执时界面是"忙"，
+#     关窗晚也说得通）；2026-11-12 改成"发送即成功、不等回复"（立刻清空输入框 + 提示已发送），
+#     但收窗仍然留在回执上 —— 输入框看着空闲、实际在等一条几分钟后才到的回执。
+#
+# 【修法】
+#   1) 「该收窗了」拆成两种入口语义（dialog.ts 新增 closeOnSend / onSendFailed 两个可选入参）：
+#      · closeOnSend=true  —— 右键「对话」这条一次性用法：**请求一发出就收窗**（用完即收），
+#                             失败原因改走 onSendFailed（桌面用气泡报：menu.js → showWhisper），
+#                             回复照旧走 /state 的 say 叶子（气泡 + 说话动画），展示路径一字未改。
+#      · closeOnSend=false —— 缺省，网页端桌宠卡片仍是这条：等回执成功再关，与上游行为一致。
+#      常驻输入框是另一个入口（补丁 0016 的独立窗口 chat-box.js），它仍然"发完还留着"，
+#      两者语义不冲突、互不影响。
+#   2) 顺手加固 close()：把 root.remove() 提到 dom.dispose() 之前，并给清理包 try/catch。
+#      原来清理里任一环节抛错都会跳过 root.remove() **和 onClose()** → 弹窗假死
+#      （视觉上留着、chatMount 还以为开着，再点「对话」也打不开新的）。
+#
+# 【为什么这个补丁是 bundle】
+#   shared-core.js 是 src/shared 的构建产物，Electron 直接加载，不经过 tsdown。
+#   它此前**不在任何补丁里**，所以干净安装跑的是上游旧产物（/chat 超时 60s、
+#   没有 noMove/loop、没有 closeOnSend）—— 源码改了也不生效。
+#   本补丁把它纳入补丁 + 自检清单（RUNTIME_PATCHED_FILES），与 constants.js / sprite.js
+#   那两次漏网是同一个病根。产物由 npm run build:desktop-core 生成，源码是唯一真值：
+#   以后改 src/shared 一定要重新构建 + 重新生成补丁，否则这里会退回旧逻辑。
+#
+# 验证：
+#   · node tools/gen-patches.mjs → 自检「✓ 完全一致」
+#   · 打完全部补丁直接跑（不必先构建）：右键「对话」→ 输入 → 回车
+#     → 输入框立刻消失，控制台出现「[dsh-pet] 对话已发送 pet=main」
+#     → 随后回复气泡 + 说话动画照旧出现
+#     → 桥超时/没配模型时，会弹一条气泡说明原因（不再无声无息）
+#   · 网页端桌宠卡片的对话弹窗行为不变（仍等回执成功才关）
+`,
+  },
 ]
 
 const onlyIdx = process.argv.indexOf('--only')
@@ -761,6 +848,10 @@ for (const p of PATCHES) {
       //   干净安装会静默丢掉修复（与当初 sprite.js 漏掉同一个病根）
       'runtime/electron-helper/constants.js',
       'runtime/electron-helper/main/displays.js',
+      // [0021 2026-11-22] src/shared 打包出的 classic script：Electron 直接加载它，
+      //   以前不进补丁 → 干净安装跑的是上游旧产物（对话超时 60s、没有 closeOnSend）。
+      //   加了它，补丁里的「发送后收窗」才真的能在装出来就生效。
+      'runtime/electron-helper/shared-core.js',
     ]
     for (const rtRel of RUNTIME_PATCHED_FILES) {
       if (fs.existsSync(path.join(PRISTINE, rtRel))) {
@@ -804,6 +895,8 @@ for (const p of PATCHES) {
       'runtime/electron-helper/index.html',
       // [2026-11-22] 以前漏了：sprite.js 不在任何补丁、也不在自检里，导致它的改动进不去补丁而无人发现
       'runtime/electron-helper/sprite.js',
+      // [0021 2026-11-22] 常驻对话框与「右键对话」收窗逻辑都在这个产物里，必须逐字节自检
+      'runtime/electron-helper/shared-core.js',
     ]) {
       const aP = path.join(PATCHED, rtRel)
       const bP = path.join(tmp, rtRel)

@@ -1,0 +1,306 @@
+# Patch 0021 —— 修「右键『对话』发送后输入框不关」（+ 把构建产物纳入补丁）
+#
+# 上游版本：dsh-pet 0.4.7
+# 落点：runtime/electron-helper/shared-core.js
+#       （由 src/shared 打包出的 classic script，Electron 直接加载它；
+#         源码侧改动在补丁 0013 的 src/shared/chat/dialog.ts + sprite/menu.js）
+#
+# 【现象】（主人 2026-11-22）
+#   右键桌宠 → 「对话」→ 出现输入框 → 打字 → 回车。
+#   消息其实发出去了、她的回复气泡/说话动画也照常出现，
+#   但那个输入框**一直留在桌面上不消失**，只能点弹窗外或按 Esc 才关。
+#   （normal 行为：回车发送 → 输入框消失 → 回复用气泡显示，上游 menu.js 注释就是这么写的）
+#
+# 【原因】
+#   收窗挂在了 /chat 的**回执**上：
+#     src/shared/chat/dialog.ts  →  bindSend:  sendChat(...).then(s => { if (s.ok) onOk() })
+#                                                              onOk = close() + onSent()
+#   而桥接模式下这一次 /chat 要等她那一轮真正回完才应答：
+#     src/host/plugin/chat-memory.ts   await chatViaBridge(bridge, ..., CHAT_TIMEOUT_MS)
+#     src/host/bridge-client.ts        export const CHAT_TIMEOUT_MS = 185_000
+#     runtime/electron-helper/main/bridge.js   /chat 单独 185s 兜底（超时即 reject）
+#   她一轮（截图 → 看图 → pet_go → 复核）三五分钟很常见 —— bridge.js 里的注释自己写着
+#   「超过 CHAT_TIMEOUT_MS（185s）的回合仍会报超时、回复照旧走气泡」。
+#   于是：回执先失败（或不回），气泡却已经到了 → 输入框永远不关。
+#   ★ 这是**我们自己的回归**：0.4.7 原本发送期间 input.disabled=true（等回执时界面是"忙"，
+#     关窗晚也说得通）；2026-11-12 改成"发送即成功、不等回复"（立刻清空输入框 + 提示已发送），
+#     但收窗仍然留在回执上 —— 输入框看着空闲、实际在等一条几分钟后才到的回执。
+#
+# 【修法】
+#   1) 「该收窗了」拆成两种入口语义（dialog.ts 新增 closeOnSend / onSendFailed 两个可选入参）：
+#      · closeOnSend=true  —— 右键「对话」这条一次性用法：**请求一发出就收窗**（用完即收），
+#                             失败原因改走 onSendFailed（桌面用气泡报：menu.js → showWhisper），
+#                             回复照旧走 /state 的 say 叶子（气泡 + 说话动画），展示路径一字未改。
+#      · closeOnSend=false —— 缺省，网页端桌宠卡片仍是这条：等回执成功再关，与上游行为一致。
+#      常驻输入框是另一个入口（补丁 0016 的独立窗口 chat-box.js），它仍然"发完还留着"，
+#      两者语义不冲突、互不影响。
+#   2) 顺手加固 close()：把 root.remove() 提到 dom.dispose() 之前，并给清理包 try/catch。
+#      原来清理里任一环节抛错都会跳过 root.remove() **和 onClose()** → 弹窗假死
+#      （视觉上留着、chatMount 还以为开着，再点「对话」也打不开新的）。
+#
+# 【为什么这个补丁是 bundle】
+#   shared-core.js 是 src/shared 的构建产物，Electron 直接加载，不经过 tsdown。
+#   它此前**不在任何补丁里**，所以干净安装跑的是上游旧产物（/chat 超时 60s、
+#   没有 noMove/loop、没有 closeOnSend）—— 源码改了也不生效。
+#   本补丁把它纳入补丁 + 自检清单（RUNTIME_PATCHED_FILES），与 constants.js / sprite.js
+#   那两次漏网是同一个病根。产物由 npm run build:desktop-core 生成，源码是唯一真值：
+#   以后改 src/shared 一定要重新构建 + 重新生成补丁，否则这里会退回旧逻辑。
+#
+# 验证：
+#   · node tools/gen-patches.mjs → 自检「✓ 完全一致」
+#   · 打完全部补丁直接跑（不必先构建）：右键「对话」→ 输入 → 回车
+#     → 输入框立刻消失，控制台出现「[dsh-pet] 对话已发送 pet=main」
+#     → 随后回复气泡 + 说话动画照旧出现
+#     → 桥超时/没配模型时，会弹一条气泡说明原因（不再无声无息）
+#   · 网页端桌宠卡片的对话弹窗行为不变（仍等回执成功才关）
+
+diff --git a/runtime/electron-helper/shared-core.js b/runtime/electron-helper/shared-core.js
+index 198888d..00f528f 100644
+--- a/runtime/electron-helper/shared-core.js
++++ b/runtime/electron-helper/shared-core.js
+@@ -1285,13 +1285,14 @@ function buildMenuTree(animations) {
+ 	const groups = [];
+ 	const pools = [
+ 		["待机", animations.idle],
+ 		["转向", animations.turn],
+ 		["拖拽", animations.drag],
+ 		["点击回应", animations.clicks],
+-		["移动", animations.moves.actions.map((m) => m.name)]
++		["移动", animations.moves.actions.map((m) => m.name)],
++		["玩法", animations.baifan ?? []]
+ 	];
+ 	for (const [label, pool] of pools) if (pool.length) groups.push({
+ 		label,
+ 		children: pool.map(leaf)
+ 	});
+ 	const cats = (animations.categories ?? []).filter((c) => c.actions.length > 0);
+@@ -2429,23 +2430,22 @@ function decideEnter(event, watch, now) {
+ 	if (watch.endedWithin(now)) return "swallow";
+ 	return "send";
+ }
+ 
+ //#endregion
+ //#region src/shared/chat/send.ts
+-/** 对话要等 LLM 生成回复，比碎碎念（30s）放宽一倍 */
+-const SEND_TIMEOUT_MS = 6e4;
++const CHAT_TIMEOUT_MS = 185e3;
+ async function sendChat(baseUrl, text, attachment) {
+ 	const res = await fetch(baseUrl, {
+ 		method: "POST",
+ 		headers: { "content-type": "application/json" },
+ 		body: JSON.stringify(attachment ? {
+ 			text,
+ 			attachment
+ 		} : { text }),
+-		signal: AbortSignal.timeout(SEND_TIMEOUT_MS)
++		signal: AbortSignal.timeout(CHAT_TIMEOUT_MS)
+ 	});
+ 	const raw = await res.json().catch(() => null);
+ 	if (!raw || typeof raw !== "object") throw new Error("dsh-pet: 对话响应非法");
+ 	const o = raw;
+ 	if (o.ok !== true) return {
+ 		ok: false,
+@@ -2482,25 +2482,44 @@ function bindSend(binding) {
+ 			binding.notify("图片还在处理，稍等一下");
+ 			return;
+ 		}
+ 		const text = binding.input.value.trim();
+ 		if (!text) return;
+ 		sending = true;
+-		binding.input.disabled = true;
+-		sendChat(binding.url, text, binding.attachment()).then((state) => {
+-			if (state.ok) binding.onOk();
+-			else {
+-				binding.err.textContent = "对话失败：" + (state.message ?? state.reason);
+-				binding.err.style.display = "block";
++		const attachment = binding.attachment();
++		binding.input.value = "";
++		binding.clearAttachment();
++		binding.input.focus();
++		// 收窗不能挂在回执上：桥接模式下一次 /chat 要等她那一轮回完（上限 185s），超时很常见而气泡照旧到。
++		// closeOnSend（右键「对话」的一次性用法）→ 请求一发出就收窗，失败用 onFail 报。
++		if (binding.closeOnSend) binding.onSent();
++		else binding.notify("已发送，她回话会以气泡出现");
++		sendChat(binding.url, text, attachment).then((state) => {
++			if (state.ok) {
++				if (!binding.closeOnSend) binding.onSent();
++				return;
++			}
++			const why = "对话失败：" + (state.message ?? state.reason);
++			if (binding.closeOnSend) {
++				binding.onFail(why);
++				return;
+ 			}
++			binding.err.textContent = why;
++			binding.err.style.display = "block";
++			if (binding.input.value === "") binding.input.value = text;
+ 		}).catch((e) => {
+-			binding.err.textContent = "对话异常：" + String(e && e.message ? e.message : e);
++			const why = "对话异常：" + String(e && e.message ? e.message : e);
++			if (binding.closeOnSend) {
++				binding.onFail(why);
++				return;
++			}
++			binding.err.textContent = why;
+ 			binding.err.style.display = "block";
++			if (binding.input.value === "") binding.input.value = text;
+ 		}).finally(() => {
+ 			sending = false;
+-			binding.input.disabled = false;
+ 			if (!binding.isClosed()) binding.input.focus();
+ 		});
+ 	};
+ 	const ime = createCompositionWatch();
+ 	binding.input.addEventListener("compositionstart", ime.start);
+ 	binding.input.addEventListener("compositionend", () => ime.end(performance.now()));
+@@ -2533,42 +2552,57 @@ function mountChatDialog(opts) {
+ 	};
+ 	const dom = createChatDom({
+ 		capture: opts.capture,
+ 		hearUrl: opts.hearUrl ?? hearUrlOf(baseUrl)
+ 	});
+ 	const { root, input, err } = dom;
+-	/** 以 (x,y) 落点，超出 clamp 矩形夹回。 */
++	/** 落点（常驻模式可被拖动改写），始终夹在 clamp 矩形内。 */
++	let posX = x;
++	let posY = y;
+ 	const place = () => {
+ 		const r = root.getBoundingClientRect();
+-		root.style.left = Math.max(c.x + 4, Math.min(x, c.x + c.w - r.width - 4)) + "px";
+-		root.style.top = Math.max(c.y + 4, Math.min(y, c.y + c.h - r.height - 4)) + "px";
++		posX = Math.max(c.x + 4, Math.min(posX, c.x + c.w - r.width - 4));
++		posY = Math.max(c.y + 4, Math.min(posY, c.y + c.h - r.height - 4));
++		root.style.left = posX + "px";
++		root.style.top = posY + "px";
+ 	};
+ 	let closed = false;
+ 	let unbindDismiss = () => {};
+ 	const close = () => {
+ 		if (closed) return;
+ 		closed = true;
+ 		unbindDismiss();
+-		dom.dispose();
+-		dom.clearAttach();
++		// 先摘掉再清理：清理里任一环节抛错都不该让弹窗留在屏幕上
+ 		root.remove();
++		try {
++			dom.dispose();
++			dom.clearAttach();
++		} catch (e) {
++			console.warn("[dsh-pet] 对话弹窗清理失败（已从页面摘除）", e);
++		}
+ 		if (onClose) onClose();
+ 	};
+ 	unbindDismiss = bindDismiss(root, () => closed, close);
+ 	bindSend({
+ 		input,
+ 		err,
+ 		url: withPet,
+ 		isClosed: () => closed,
+-		onOk: () => {
++		onSent: () => {
+ 			close();
+ 			if (onSent) onSent();
+ 		},
++		onFail: (message) => {
++			if (opts.onSendFailed) opts.onSendFailed(message);
++			else console.warn("[dsh-pet] " + message);
++		},
++		closeOnSend: opts.closeOnSend === true,
+ 		attachment: () => dom.getAttachment(),
+ 		isEncoding: () => dom.isEncoding(),
+-		notify: (text) => dom.flash(text)
++		notify: (text) => dom.flash(text),
++		clearAttachment: () => dom.clearAttach()
+ 	});
+ 	dom.resizeInput();
+ 	place();
+ 	if (opts.initialImage) dom.setImageFile(opts.initialImage);
+ 	if (opts.initialEncoded) dom.setEncoded(opts.initialEncoded);
+ 	input.focus();
+@@ -3445,13 +3479,14 @@ function readAnim(leaf$1) {
+ 	const url = typeof d.url === "string" && d.url ? d.url : void 0;
+ 	if (name === void 0 && url === void 0) return null;
+ 	return {
+ 		name,
+ 		url,
+ 		playbackId: typeof d.playbackId === "string" && d.playbackId ? d.playbackId : void 0,
+-		facing: d.facing === "left" || d.facing === "right" ? d.facing : void 0
++		facing: d.facing === "left" || d.facing === "right" ? d.facing : void 0,
++		noMove: d.noMove === true ? true : void 0
+ 	};
+ }
+ function readLock(leaf$1) {
+ 	if (!leaf$1.data || typeof leaf$1.data !== "object") return null;
+ 	const d = leaf$1.data;
+ 	if (d.locked === false) return { locked: false };
+@@ -3479,29 +3514,66 @@ function readSleep(leaf$1) {
+ 		end: d.end
+ 	};
+ }
+ function readPosition(leaf$1) {
+ 	if (!leaf$1.data || typeof leaf$1.data !== "object") return null;
+ 	const d = leaf$1.data;
++	if (d.mode !== "instant" && d.mode !== "spring" && d.mode !== "line") return null;
++	const relDx = typeof d.dx === "number" && Number.isFinite(d.dx) ? d.dx : void 0;
++	const relDy = typeof d.dy === "number" && Number.isFinite(d.dy) ? d.dy : void 0;
++	if (relDx !== void 0 && relDy !== void 0) {
++		const relAnim = typeof d.anim === "string" && d.anim.trim() !== "" ? d.anim.trim() : void 0;
++		const relLoop = d.loop === true ? true : void 0;
++		const relExtra = {
++			...relAnim === void 0 ? {} : { anim: relAnim },
++			...relLoop === void 0 ? {} : { loop: relLoop }
++		};
++		if (d.mode === "line") {
++			if (typeof d.duration !== "number" || !Number.isFinite(d.duration) || d.duration < 0) return null;
++			return {
++				x: 0,
++				y: 0,
++				dx: relDx,
++				dy: relDy,
++				mode: "line",
++				duration: d.duration,
++				...relExtra
++			};
++		}
++		return {
++			x: 0,
++			y: 0,
++			dx: relDx,
++			dy: relDy,
++			mode: d.mode,
++			duration: 0,
++			...relExtra
++		};
++	}
+ 	if (typeof d.x !== "number" || !Number.isFinite(d.x)) return null;
+ 	if (typeof d.y !== "number" || !Number.isFinite(d.y)) return null;
+-	if (d.mode !== "instant" && d.mode !== "spring" && d.mode !== "line") return null;
++	const anim = typeof d.anim === "string" && d.anim.trim() !== "" ? d.anim.trim() : void 0;
++	const loop = d.loop === true ? true : void 0;
+ 	if (d.mode === "line") {
+ 		if (typeof d.duration !== "number" || !Number.isFinite(d.duration) || d.duration < 0) return null;
+ 		return {
+ 			x: d.x,
+ 			y: d.y,
+ 			mode: "line",
+-			duration: d.duration
++			duration: d.duration,
++			...anim === void 0 ? {} : { anim },
++			...loop === void 0 ? {} : { loop }
+ 		};
+ 	}
+ 	return {
+ 		x: d.x,
+ 		y: d.y,
+ 		mode: d.mode,
+-		duration: 0
++		duration: 0,
++		...anim === void 0 ? {} : { anim },
++		...loop === void 0 ? {} : { loop }
+ 	};
+ }
+ function readThrow(leaf$1) {
+ 	if (!leaf$1.data || typeof leaf$1.data !== "object") return null;
+ 	const d = leaf$1.data;
+ 	if (typeof d.angle !== "number" || !Number.isFinite(d.angle)) return null;

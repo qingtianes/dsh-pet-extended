@@ -20,6 +20,26 @@
 #   水平短距(<420px) → 螃蟹走路，起势 2s / 收势 2s / 迈步段 6s
 #   水平长距 → 原地左转奔跑，起势 1.75s / 收势 4.8s / 迈步段 3.45s
 #   横移前设 facing（往哪走朝哪，否则"反着跑"）
+#
+# ── 2026-11-22 追加：本补丁同时修复「右键对话发送后输入框不关」──────────────
+# 为什么落在 0013：src/shared/chat/dialog.ts 与 sprite/menu.js 本来就在 0013 的清单里。
+#   构建产物 runtime/electron-helper/shared-core.js 由补丁 0021 携带。
+# 现象：右键「对话」→ 输入 → 回车 → 消息确实发出去了、回复气泡也来了，
+#   但那个输入框一直杵在桌面上不消失（只能点弹窗外或按 Esc 才关）。
+# 原因：收窗挂在 /chat 的**回执**上（dialog.ts 里 if (state.ok) onOk()），
+#   而桥接模式下一次 /chat 要等她那一轮真正回完（host/plugin/chat-memory.ts →
+#   chatViaBridge，上限 185s，见 src/host/bridge-client.ts），一轮三五分钟很常见 →
+#   回执先超时失败（main/bridge.js 的 185s 兜底），气泡却由桥自己推、照旧到，
+#   于是「回复到了、输入框还留着」。
+# 修法：把「该收窗了」拆成两种语义 ——
+#   · closeOnSend=true（右键菜单这条一次性入口）：请求一发出就收窗，失败用气泡报
+#     （menu.js 的 onSendFailed → showWhisper），回复照旧走气泡 + 说话动画；
+#   · closeOnSend=false（缺省；网页端桌宠卡片仍是这条）：等回执成功再关，与上游一致。
+#   常驻输入框是另一个窗口（0016 的 chat-box.js），语义仍是"不关"，两边不冲突。
+# 顺手加固：close() 把 root.remove() 提到 dom.dispose() 之前并包 try/catch ——
+#   清理里任一环节抛错都不该让弹窗留在屏幕上（原来会连 onClose 一起跳过，弹窗假死）。
+# 验证：右键「对话」→ 输入 → 回车 → 输入框立刻消失、控制台出现「对话已发送」；
+#   随后回复气泡 + 说话动画照旧；桥超时的话会弹一条气泡说明原因（不再无声）。
 
 diff --git a/runtime/electron-helper/events.js b/runtime/electron-helper/events.js
 index 8a74dd7..60dc08a 100644
@@ -472,10 +492,26 @@ index 34ae2da..3ae4ac2 100644
      this.sleepSet = null;
      this.sleepPhase = null;
 diff --git a/runtime/electron-helper/sprite/menu.js b/runtime/electron-helper/sprite/menu.js
-index 5ffa0a0..f2cceab 100644
+index 5ffa0a0..8cab18a 100644
 --- a/runtime/electron-helper/sprite/menu.js
 +++ b/runtime/electron-helper/sprite/menu.js
-@@ -151,12 +151,18 @@ Object.assign(PetSprite.prototype, {
+@@ -10,12 +10,15 @@
+ // 菜单首项文案随宿主形态变：桌面应用唤起主窗口，独立模式打开本机 AI 设置页，web 宿主打开站点。
+ const OPEN_LABEL = { desktop: '打开软件', standalone: '打开 AI 设置', web: '打开网站' };
+ 
+ /** 睡觉拒绝台词的气泡时长（ms）：比默认 10s 略短，它只是「被打扰了」的一句回绝。 */
+ const SLEEP_REFUSE_BUBBLE_MS = 8000;
+ 
++/** 对话发送失败的气泡时长（ms）：窗已经收了，就靠这条气泡把原因说出来，比默认 10s 停留久一点。 */
++const CHAT_FAIL_BUBBLE_MS = 16000;
++
+ Object.assign(PetSprite.prototype, {
+   onContextMenu(e) {
+     const d = this.dragState;
+     if (d.active || d.dragging || this.justDragged || this.menuOpen) return;
+     e.preventDefault();
+     this.stopThrow(); // 菜单弹出前停住飞行中的宠物
+@@ -151,12 +154,18 @@ Object.assign(PetSprite.prototype, {
      // 回执归属：这一段若来自第三方点播，编号跟着换源走（自播动画传 null）
      const playbackId = typeof leaf.playbackId === 'string' && leaf.playbackId ? leaf.playbackId : null;
      // 文字类（noMirror）朝右是镜像的：点播前强制朝左，避免文字镜像。keepFacing 时跳过（显式值优先）。
@@ -494,7 +530,23 @@ index 5ffa0a0..f2cceab 100644
        if (moved === false) this.playOnce(leaf.anim, playbackId);
        // moved === true = 已有移动/抛掷在进行中（没换源）：本段不会真的播起来 → 如实回 failed/busy
        else if (moved === true && playbackId) this.reportPlayback(playbackId, 'failed', 'busy');
-@@ -226,27 +232,88 @@ Object.assign(PetSprite.prototype, {
+@@ -210,12 +219,15 @@ Object.assign(PetSprite.prototype, {
+   },
+ 
+   // 「对话」菜单：最简输入框（shared 组件）——回车发送后弹窗消失，回复用碎碎念同款显示（说话动画 +
+   // 气泡 10s），只多一步用户输入。记忆经宿主 /chat 读写，同一实例的浏览器与桌面共享。
+   // 弹窗跟随身体命中区 this.hit（桌宠在视频中间，视频框右上角 ≠ 宠物右上角），超出视口自动夹回；
+   // 弹窗是窗口内 DOM，期间整窗保持可交互，关闭后恢复命中区穿透。
++  // [2026-11-22] 「发送后消失」原先靠 shared 组件的"回执成功才关"，而回执要等她那一轮回完
++  //   （桥接模式上限 185s，超时/桥没回话很常见，气泡却照旧到了）→ 输入框一直不收。
++  //   现在本入口显式声明 closeOnSend：**用完即收**，失败用气泡报（onSendFailed）。
+   /** 悬停时粘贴一张图：弹窗没开就带着图打开，开着就塞进去；纯文字交给系统自己处理。 */
+   onPasteImage(e) {
+     if (!this.hoverBody) return;
+     // 焦点在输入框里是正常粘贴，抢了会把文字粘丢——那种情况弹窗自己会接
+     const active = document.activeElement;
+     if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable)) return;
+@@ -226,27 +238,88 @@ Object.assign(PetSprite.prototype, {
        void this.chatMount.setImageFile(file);
        return;
      }
@@ -591,7 +643,35 @@ index 5ffa0a0..f2cceab 100644
    /** 截图快捷键：弹窗开着就把图塞进当前弹窗，没开就带着图打开；截不到也开弹窗把原因写出来。 */
    async screenshotFromShortcut() {
      let encoded;
-@@ -307,12 +374,13 @@ Object.assign(PetSprite.prototype, {
+@@ -288,16 +361,27 @@ Object.assign(PetSprite.prototype, {
+       // 截图快捷键：截到的帧是 base64，没有 File
+       ...(encoded ? { initialEncoded: encoded } : {}),
+       // 截屏：主进程取宠物所在屏的一帧（JPEG base64），形状与浏览器侧一致
+       capture: () => this.captureEncoded(),
+       // 弹窗同菜单：只允许在「窗口 ∩ 工作区」内显示，贴边时不被屏幕裁掉
+       clamp: this.visibleClampRect(),
++      // 2026-11-22 修「回车发送后输入框不关」：右键这个入口是**用完即收**的一次性用法，
++      // 请求一发出就收窗（回复照旧走气泡 + 说话动画，路径不变）。
++      // 不能等回执：桥接模式下 /chat 要等她那一轮真正回完（上限 185s），
++      // 一轮三五分钟很常见 → 回执先超时，气泡却已经到了，输入框就永远杵在那里。
++      // 常驻输入框是另一个入口（0016 的独立窗口 chat-box.js），它才该"发完还留着"，两边语义不冲突。
++      closeOnSend: true,
+       onSent: () => {
+         // 发送成功：回复已写进 S → 版本号变 → 挂着的长轮询立刻返回并弹气泡
+         console.info('[dsh-pet] 对话已发送 pet=' + this.pet.id);
+       },
++      // 窗已经收了才拿到失败原因（超时/桥没回话/没配模型）：用气泡报，别让这句话静默消失
++      onSendFailed: (message) => {
++        console.warn('[dsh-pet] ' + message + ' pet=' + this.pet.id);
++        this.showWhisper(message, undefined, undefined, CHAT_FAIL_BUBBLE_MS, false);
++      },
+       onClose: () => {
+         this.chatMount = null;
+         this.chatOpen = false;
+         window.__dshPetDebug.chatOpen = false;
+         this.syncInputBusy(); // 弹窗关：交还常规判定（菜单还开着的话仍保持忙）
+         if (!this.menuOpen) this.setInteractive(false); // 无菜单时恢复命中区穿透
+@@ -307,12 +391,13 @@ Object.assign(PetSprite.prototype, {
      this.chatOpen = true; // 穿透守卫：弹窗期间整窗保持可交互
      window.__dshPetDebug.chatOpen = true;
      this.syncInputBusy();
@@ -1365,10 +1445,32 @@ index a937aa6..3fe1d0d 100644
        if (noSurface) return noSurface;
        const blocked = lockBlocked(d.petId, url.searchParams);
 diff --git a/src/shared/chat/dialog.ts b/src/shared/chat/dialog.ts
-index e2b693b..46fa9ec 100644
+index e2b693b..b4e8fe1 100644
 --- a/src/shared/chat/dialog.ts
 +++ b/src/shared/chat/dialog.ts
-@@ -44,12 +44,14 @@ interface SendBinding {
+@@ -36,20 +36,34 @@ export interface ChatDialogMount {
+ interface SendBinding {
+   readonly input: HTMLTextAreaElement;
+   readonly err: HTMLElement;
+   /** 已含 `?pet=&surface=` 的对话地址。 */
+   readonly url: string;
+   readonly isClosed: () => boolean;
+-  /** 发送成功（弹窗尚未关闭）。 */
+-  readonly onOk: () => void;
++  /**
++   * 该收窗了。同步模式（closeOnSend=false）：回执成功时调用；
++   * 发送即收模式（closeOnSend=true）：请求一发出就调用，不等回执。
++   */
++  readonly onSent: () => void;
++  /** 只有「窗已经收了才拿到失败原因」时才会调用（发送即收模式）：交给调用方用气泡/日志报。 */
++  readonly onFail: (message: string) => void;
++  /**
++   * 发送即收：回车一发出就收窗，不等回执。
++   *
++   * 右键「对话」这种一次性用法必须开（主人 2026-11-22 报「发送后输入框不关」）；
++   * 常驻输入框是另一个入口（runtime/electron-helper/chat-box.js 那个独立窗口），不走这里。
++   */
++  readonly closeOnSend: boolean;
    /** 待发送的图片；没有就发纯文本。 */
    readonly attachment: () => ChatAttachment | undefined;
    /** 是否还在压缩图片：是的话先提示，别发出去把图丢掉。 */
@@ -1383,7 +1485,7 @@ index e2b693b..46fa9ec 100644
  function bindDismiss(root: HTMLElement, isClosed: () => boolean, onDismiss: () => void): () => void {
    const onPointerDown = (e: MouseEvent): void => {
      if (isClosed() || root.contains(e.target as Node)) return;
-@@ -74,29 +76,37 @@ function bindSend(binding: SendBinding): void {
+@@ -74,29 +88,57 @@ function bindSend(binding: SendBinding): void {
      if (binding.isEncoding()) {
        binding.notify('图片还在处理，稍等一下');
        return;
@@ -1400,18 +1502,43 @@ index e2b693b..46fa9ec 100644
 +    binding.input.value = '';
 +    binding.clearAttachment();
 +    binding.input.focus();
-+    binding.notify('已发送，她回话会以气泡出现');
++    // 2026-11-22 修「右键对话发送后输入框不关」：
++    // 收窗**不能挂在回执上**。桥接模式下 /chat 要等她那一轮真正回完才应答
++    // （host/plugin/chat-memory.ts 的 chatViaBridge，上限 185s，见 src/host/bridge-client.ts），
++    // 一轮三五分钟很常见 → 回执先超时失败（main/bridge.js 的 185s 兜底），
++    // 而气泡由桥自己推、照样出现 —— 于是界面表现为「回复到了，输入框还杵在那儿」。
++    // 右键入口本来就跟注释（「回车发送后弹窗消失，回复用碎碎念同款显示」）说的一样，是**用完即收**：
++    // 请求一发出就收窗，失败用气泡报（onFail），别把窗口留着当"正在发送"的假象。
++    if (binding.closeOnSend) binding.onSent();
++    else binding.notify('已发送，她回话会以气泡出现');
 +    void sendChat(binding.url, text, attachment)
        .then((state) => {
-         if (state.ok) binding.onOk();
-         else {
-           binding.err.textContent = '对话失败：' + (state.message ?? state.reason);
-           binding.err.style.display = 'block';
-+          if (binding.input.value === '') binding.input.value = text; // 失败还给用户
+-        if (state.ok) binding.onOk();
+-        else {
+-          binding.err.textContent = '对话失败：' + (state.message ?? state.reason);
+-          binding.err.style.display = 'block';
++        if (state.ok) {
++          if (!binding.closeOnSend) binding.onSent();
++          return;
++        }
++        const why = '对话失败：' + (state.message ?? state.reason);
++        // 发送即收：窗已经没了，只能由调用方用气泡报；否则照旧写在窗内的 err 行
++        if (binding.closeOnSend) {
++          binding.onFail(why);
++          return;
          }
++        binding.err.textContent = why;
++        binding.err.style.display = 'block';
++        if (binding.input.value === '') binding.input.value = text; // 失败还给用户
        })
        .catch((e) => {
-         binding.err.textContent = '对话异常：' + String(e && e.message ? e.message : e);
+-        binding.err.textContent = '对话异常：' + String(e && e.message ? e.message : e);
++        const why = '对话异常：' + String(e && e.message ? e.message : e);
++        if (binding.closeOnSend) {
++          binding.onFail(why);
++          return;
++        }
++        binding.err.textContent = why;
          binding.err.style.display = 'block';
 +        if (binding.input.value === '') binding.input.value = text;
        })
@@ -1424,7 +1551,45 @@ index e2b693b..46fa9ec 100644
    // 回车要让开输入法：组合中的回车是上屏键，长按重复的回车只该被吞掉、不该插换行
    const ime = createCompositionWatch();
    binding.input.addEventListener('compositionstart', ime.start);
-@@ -161,17 +171,21 @@ export function mountChatDialog(opts: ChatDialogOptions): ChatDialogMount {
+@@ -127,12 +169,21 @@ export interface ChatDialogOptions {
+   /** 这个弹窗开在哪一端：POST /chat 的 ?surface= 是必填的，宿主据此提前拒掉不可能的组合。 */
+   surface: 'web' | 'desktop';
+   x: number;
+   y: number;
+   /** 发送成功后调用（弹窗此时已关闭）：回复本身不从这里回传，数据只有 /state 一个出口。 */
+   onSent?: () => void;
++  /**
++   * 发送即收：请求一发出就关窗，不等回执。缺省 false（等回执成功再关）。
++   *
++   * 右键「对话」传 true —— 那是用完即收的一次性入口；常驻输入框不走这个组件。
++   * 开了这条，失败原因改由 {@link ChatDialogOptions.onSendFailed} 报。
++   */
++  closeOnSend?: boolean;
++  /** 关窗之后才到的失败原因（只在 closeOnSend 时可能触发）；不给就只记一条 console.warn。 */
++  onSendFailed?: (message: string) => void;
+   onClose?: () => void;
+   /** 弹窗允许占用的矩形（视口局部坐标）；缺省 = 整个视口。 */
+   clamp?: { x: number; y: number; w: number; h: number };
+   /** 打开时就带着的图片（拖拽落到宠物身上走的这条）；缺省 = 空弹窗。 */
+   initialImage?: File;
+   /** 打开时就带着的已编码图片（截图快捷键走的这条：截屏没有 File，只有 base64）。 */
+@@ -145,13 +196,14 @@ export interface ChatDialogOptions {
+    */
+   hearUrl?: string;
+ }
+ 
+ /** 挂载一个对话输入弹窗（两端共用；位置为视口坐标，超出 clamp 矩形自动夹回）。
+  *  输入框 + 上传/截屏两枚图标按钮 + 图片预览（本轮只有界面与本地预览，编码与发送待接入）。
+- *  回车即发送：发送成功后弹窗关闭并调 onSent。Esc 或点弹窗外关闭；生成失败留在弹窗内显式提示。
++ *  回车即发送，发送成功后弹窗关闭并调 onSent。Esc 或点弹窗外关闭；生成失败留在弹窗内显式提示。
++ *  **例外**：`closeOnSend` 时一发出就关（右键「对话」的一次性用法，见该选项注释）。
+  *  clamp 由调用方给：桌面传「窗口 ∩ 工作区」，宠物贴边时弹窗照样完整显示、窗口零移动。 */
+ export function mountChatDialog(opts: ChatDialogOptions): ChatDialogMount {
+   injectChatCss();
+   const { petId, surface, x, y, onSent, onClose, clamp } = opts;
+   const baseUrl = opts.baseUrl ?? ROUTE_PATH + '/chat';
+   // `surface` 必填（宿主校验）；这个 URL 只用于 POST 发送——GET 读记忆那条路不需要它
+@@ -161,43 +213,60 @@ export function mountChatDialog(opts: ChatDialogOptions): ChatDialogMount {
        ? clamp
        : { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight };
  
@@ -1449,10 +1614,38 @@ index e2b693b..46fa9ec 100644
    let unbindDismiss = (): void => {};
    const close = (): void => {
      if (closed) return;
-@@ -192,12 +206,13 @@ export function mountChatDialog(opts: ChatDialogOptions): ChatDialogMount {
+     closed = true;
+     unbindDismiss();
+-    dom.dispose();
+-    dom.clearAttach();
++    // 先从页面摘掉，再跑清理：dispose/clearAttach 里只要有一处抛错，后面的 root.remove() 就执行不到，
++    // 弹窗会永远留屏幕上（"发了不消失、Esc 也关不掉"这种假死状态）。摘除放最前，其余尽力而为。
+     root.remove();
++    try {
++      dom.dispose();
++      dom.clearAttach();
++    } catch (e) {
++      console.warn('[dsh-pet] 对话弹窗清理失败（已从页面摘除）', e);
++    }
+     if (onClose) onClose();
+   };
+   unbindDismiss = bindDismiss(root, () => closed, close);
+   bindSend({
+     input,
+     err,
+     url: withPet,
+     isClosed: () => closed,
+-    onOk: () => {
++    // 收窗只有这一处：同步模式=回执成功，发送即收模式=请求刚发出
++    onSent: () => {
        close();
        if (onSent) onSent();
      },
++    onFail: (message) => {
++      if (opts.onSendFailed) opts.onSendFailed(message);
++      else console.warn('[dsh-pet] ' + message);
++    },
++    closeOnSend: opts.closeOnSend === true,
      attachment: () => dom.getAttachment(),
      isEncoding: () => dom.isEncoding(),
      notify: (text) => dom.flash(text),
