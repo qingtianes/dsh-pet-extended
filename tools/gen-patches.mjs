@@ -886,18 +886,14 @@ for (const p of PATCHES) {
       console.log(a === b ? '  ✓ package.json 一致（含 ws 依赖）' : '  ✗ package.json 不一致！')
       if (a !== b) process.exitCode = 1
     }
-    for (const rtRel of [
-      'runtime/electron-helper/main/bridge.js',
-      'runtime/electron-helper/sprite/motion.js',
-      'runtime/electron-helper/sprite/input.js',
-      'runtime/electron-helper/events.js',
-      'runtime/electron-helper/sprite/bubble.js',
-      'runtime/electron-helper/index.html',
-      // [2026-11-22] 以前漏了：sprite.js 不在任何补丁、也不在自检里，导致它的改动进不去补丁而无人发现
-      'runtime/electron-helper/sprite.js',
-      // [0021 2026-11-22] 常驻对话框与「右键对话」收窗逻辑都在这个产物里，必须逐字节自检
-      'runtime/electron-helper/shared-core.js',
-    ]) {
+    // [2026-11-22 自检加固] 以前这里是**硬编码的 8 项**，与上面 RUNTIME_PATCHED_FILES
+    //   （17 项）分离：9 个文件只被复制进自检树、从未逐字节比对过 ——
+    //   包括 sprite/menu.js（「右键对话」收窗就在其中）、main/ipc.js、sprite/init.js、
+    //   sprite/playback.js、main.js、main/windows.js、preload.js、constants.js、
+    //   main/displays.js。这个洞就是 sprite.js / constants.js / displays.js /
+    //   shared-core.js 一次次"改了没进补丁却没人发现"的根源。
+    //   现在直接遍历同一份清单：复制什么就比什么，不可能再漏。
+    for (const rtRel of RUNTIME_PATCHED_FILES) {
       const aP = path.join(PATCHED, rtRel)
       const bP = path.join(tmp, rtRel)
       if (!fs.existsSync(aP) || !fs.existsSync(bP)) continue

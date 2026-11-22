@@ -492,7 +492,7 @@ index 34ae2da..3ae4ac2 100644
      this.sleepSet = null;
      this.sleepPhase = null;
 diff --git a/runtime/electron-helper/sprite/menu.js b/runtime/electron-helper/sprite/menu.js
-index 5ffa0a0..8cab18a 100644
+index 5ffa0a0..b3a57e7 100644
 --- a/runtime/electron-helper/sprite/menu.js
 +++ b/runtime/electron-helper/sprite/menu.js
 @@ -10,12 +10,15 @@
@@ -530,23 +530,24 @@ index 5ffa0a0..8cab18a 100644
        if (moved === false) this.playOnce(leaf.anim, playbackId);
        // moved === true = 已有移动/抛掷在进行中（没换源）：本段不会真的播起来 → 如实回 failed/busy
        else if (moved === true && playbackId) this.reportPlayback(playbackId, 'failed', 'busy');
-@@ -210,12 +219,15 @@ Object.assign(PetSprite.prototype, {
+@@ -206,16 +215,12 @@ Object.assign(PetSprite.prototype, {
+       })
+       .catch((e) => {
+         console.warn('[dsh-pet] 菜单碎碎念异常', e);
+       });
    },
  
-   // 「对话」菜单：最简输入框（shared 组件）——回车发送后弹窗消失，回复用碎碎念同款显示（说话动画 +
-   // 气泡 10s），只多一步用户输入。记忆经宿主 /chat 读写，同一实例的浏览器与桌面共享。
-   // 弹窗跟随身体命中区 this.hit（桌宠在视频中间，视频框右上角 ≠ 宠物右上角），超出视口自动夹回；
-   // 弹窗是窗口内 DOM，期间整窗保持可交互，关闭后恢复命中区穿透。
-+  // [2026-11-22] 「发送后消失」原先靠 shared 组件的"回执成功才关"，而回执要等她那一轮回完
-+  //   （桥接模式上限 185s，超时/桥没回话很常见，气泡却照旧到了）→ 输入框一直不收。
-+  //   现在本入口显式声明 closeOnSend：**用完即收**，失败用气泡报（onSendFailed）。
+-  // 「对话」菜单：最简输入框（shared 组件）——回车发送后弹窗消失，回复用碎碎念同款显示（说话动画 +
+-  // 气泡 10s），只多一步用户输入。记忆经宿主 /chat 读写，同一实例的浏览器与桌面共享。
+-  // 弹窗跟随身体命中区 this.hit（桌宠在视频中间，视频框右上角 ≠ 宠物右上角），超出视口自动夹回；
+-  // 弹窗是窗口内 DOM，期间整窗保持可交互，关闭后恢复命中区穿透。
    /** 悬停时粘贴一张图：弹窗没开就带着图打开，开着就塞进去；纯文字交给系统自己处理。 */
    onPasteImage(e) {
      if (!this.hoverBody) return;
      // 焦点在输入框里是正常粘贴，抢了会把文字粘丢——那种情况弹窗自己会接
      const active = document.activeElement;
      if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable)) return;
-@@ -226,27 +238,88 @@ Object.assign(PetSprite.prototype, {
+@@ -226,27 +231,88 @@ Object.assign(PetSprite.prototype, {
        void this.chatMount.setImageFile(file);
        return;
      }
@@ -643,6 +644,26 @@ index 5ffa0a0..8cab18a 100644
    /** 截图快捷键：弹窗开着就把图塞进当前弹窗，没开就带着图打开；截不到也开弹窗把原因写出来。 */
    async screenshotFromShortcut() {
      let encoded;
+@@ -266,12 +332,19 @@ Object.assign(PetSprite.prototype, {
+       this.chatMount.setEncoded(encoded);
+       return;
+     }
+     this.showChatFromMenu(undefined, encoded);
+   },
+ 
++  // 「对话」菜单：最简输入框（shared 组件）——回车发送后弹窗消失，回复用碎碎念同款显示（说话动画 +
++  // 气泡 10s），只多一步用户输入。记忆经宿主 /chat 读写，同一实例的浏览器与桌面共享。
++  // 弹窗跟随身体命中区 this.hit（桌宠在视频中间，视频框右上角 ≠ 宠物右上角），超出视口自动夹回；
++  // 弹窗是窗口内 DOM，期间整窗保持可交互，关闭后恢复命中区穿透。
++  // [2026-11-22] 「发送后消失」原先靠 shared 组件的"回执成功才关"，而回执要等她那一轮回完
++  //   （桥接模式上限 185s，超时/桥没回话很常见，气泡却照旧到了）→ 输入框一直不收。
++  //   现在本入口显式声明 closeOnSend：**用完即收**，失败用气泡报（onSendFailed）。
+   showChatFromMenu(image, encoded) {
+     if (this.chatMount) {
+       this.chatMount.close();
+       this.chatMount = null;
+       return; // 已开着：先关旧的
+     }
 @@ -288,16 +361,27 @@ Object.assign(PetSprite.prototype, {
        // 截图快捷键：截到的帧是 base64，没有 File
        ...(encoded ? { initialEncoded: encoded } : {}),
