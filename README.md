@@ -70,8 +70,20 @@ DSH_HOME=<你的目录> node lib/standalone.js --port 18755
 | 0007 | `bridge-stt-and-dialog-mode` | 借用 DSH 的识别；对话方式（桥 / 自有模型） |
 | 0008 | `settings-integration` | 设置页集成：服务商下拉、音量滑条、三段分组、单选按钮 |
 | 0009 | `ready-beacon` | 渲染端就绪报到 + 启动即自愈连桥 |
+| 0010 | `renderer-chat-timeout` | 渲染端 `/chat` 超时 60s → 185s |
+| 0012 | `poke` | 三连戳 + `/poke` 代理 |
+| 0013 | `move-anim-timeline` | 移动改由动画时间轴驱动（不再按速度估时） |
+| 0014 | `shot-cache-storage` | 截图缓存在存储页可见 |
+| 0015 | `screenshot-scope` | 新增 `screenshotScope` 设置 |
+| 0016 | `persistent-chat-box` | 常驻聊天框窗口 + STT 走桥 |
+| 0017 | `bubble-long-text-wrap` | 长回复/长链接折行 + 行数钳制（含 `sprite.js`） |
+| 0018 | `build-desktop-core-script` | 补齐上游缺失的 `scripts/build-desktop-core.mjs` |
+| 0019 | `missed-runtime-fixes` | 补回漏网两文件：`constants.js`（错误日志上限）+ `main/displays.js`（换屏挪回屏内） |
 
-补丁只改 `src/`，不碰 `assets/config.jsonc`（内置默认原封不动）。
+> `0011` 不存在，其内容已合并进 `0013`。
+
+补丁同时改 `src/`、`runtime/electron-helper/`、`scripts/` 和根 `package.json`，
+但**不碰 `assets/config.jsonc`**（内置默认原封不动）。
 
 ## 自检
 

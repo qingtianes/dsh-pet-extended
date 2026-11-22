@@ -16,7 +16,48 @@
 
 ---
 
-## 二、装桥（DSH 侧）
+## 二、装桌宠（补丁 + 构建）
+
+桌宠本体 = 上游 `dsh-pet` 0.4.7 源码 + 本仓库的 18 个补丁。**不 fork、不改上游仓库**。
+
+```powershell
+# 1. 取上游源码（npm 包里自带完整 TS 源码，不用 clone GitHub）
+npm pack dsh-pet@0.4.7 --registry=https://registry.npmmirror.com
+tar -xzf dsh-pet-0.4.7.tgz          # 得到 package/ 目录
+
+# 2. 进源码目录
+cd package
+
+# 3. 按顺序打 18 个补丁（顺序不能乱）
+Get-ChildItem <本仓库>\patches\*.patch | Sort-Object Name | ForEach-Object {
+  git apply --check $_.FullName
+  if ($LASTEXITCODE -eq 0) { git apply $_.FullName }
+  else { Write-Host "冲突: $($_.Name) —— 上游可能改过这个文件" -ForegroundColor Red }
+}
+
+# 4. 构建（两步都必须跑，缺一不可）
+npm install --no-save --registry=https://registry.npmmirror.com
+npx tsdown                      # 构建 lib/（node 侧）
+npm run build:desktop-core      # 构建 runtime/electron-helper/shared-core.js（渲染端）
+
+# 5. 起独立模式
+$env:DSH_HOME = "<你的数据目录>"
+node lib/standalone.js --port 18755
+```
+
+> ⚠️ **第 4 步的 `build:desktop-core` 不能省。**
+> `shared-core.js` 是 `src/shared` 打包出的 classic script，Electron **直接加载它**，不经过 tsdown。
+> 只跑 `tsdown` 的话渲染端还是旧产物：`pet_move` 的 `{dx,dy}` 会被旧 `readPosition` 拒绝而**静默无效**、
+> `noMove`/`loop` 被忽略、对话超时还是 60 秒会误报。上游 npm 包漏发了这个构建脚本，由补丁 0018 补上。
+>
+> ⚠️ **补丁必须是 LF 行尾。** 仓库已用 `.gitattributes` 锁死；
+> 如果你在 Windows 上 `git clone` 后补丁变成 CRLF，`git apply` 会报 trailing whitespace 甚至打不上。
+
+装好之后继续下面「装桥」——两个组件都要装，缺一个她就连不上你的鱼。
+
+---
+
+## 三、装桥（DSH 侧）
 
 > ⚠️ **最容易漏的一步**：只把包放进 `node_modules` + 写 `cordis.patch.yml` **不够**，
 > 还必须在 profile 的 `package.json` 里登记到 **`dsh.profile.bundles`**（不是 `dependencies`）。
@@ -66,7 +107,7 @@ dir <DSH_HOME>\sessions
 
 ---
 
-## 三、配对（关键一步，拓扑无关）
+## 四、配对（关键一步，拓扑无关）
 
 重启后，浏览器打开：
 
@@ -92,7 +133,7 @@ http://<桥的地址>/pet-bridge/pair
 
 ---
 
-## 四、令牌（只影响桥 → 桌宠的写操作）
+## 五、令牌（只影响桥 → 桌宠的写操作）
 
 dsh-pet 独立模式对**写操作**要求 `x-dsh-pet-token`，这个令牌**每次启动随机生成**，
 所以不能用固定值。桥按下面顺序**自动找**：
@@ -112,7 +153,7 @@ dsh-pet 独立模式对**写操作**要求 `x-dsh-pet-token`，这个令牌**每
 
 ---
 
-## 五、自测（不重启 DSH 也能跑）
+## 六、自测（不重启 DSH 也能跑）
 
 ```powershell
 cd <dsh-pet-bridge>
@@ -125,7 +166,7 @@ node test/apply.test.mjs     # 用假 ctx 跑一遍 apply，验证不会把 DSH 
 
 ---
 
-## 六、常见问题
+## 七、常见问题
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
@@ -137,7 +178,7 @@ node test/apply.test.mjs     # 用假 ctx 跑一遍 apply，验证不会把 DSH 
 
 ---
 
-## 七、可移植性检查表（改代码时对照）
+## 八、可移植性检查表（改代码时对照）
 
 - [ ] 不写死任何绝对路径（`E:\DHS\...` 这类）
 - [ ] 不写死任何 IP（`192.168.x.x`）

@@ -4,20 +4,35 @@
 
 ---
 
-## 现有补丁
+## 现有补丁（18 个，按序 apply）
 
-| 文件 | 内容 | 上游版本 | 状态 |
-|---|---|---|---|
-| `0001-chat-panel-missing-t.patch` | 修「对话」面板空白（漏注入 `t`） | 0.4.7 | ✅ 已验证（构建 + 页面渲染） |
-| `0002-bridge-chat.patch` | 把对话交给「绑定的那个会话」（桥） | 0.4.7 | ✅ 已验证（假桥 e2e 12/12） |
-| `0003-bridge-ui.patch` | 设置页「连接 DSH」：本机一键 / 内网自动 / 公网填码 + **端口自愈** | 0.4.7 | ✅ 已验证（人操作 + 注入死端口自愈） |
-| `0004-http-tts.patch` | 11 家第三方 TTS（含 `setup.ts` 里 TTS/STT 的接线） | 0.4.7 | ✅ 已验证（假 TTS 服务返回 audio/mpeg） |
-| `0005-voice-ui.patch` | 设置页「语音朗读」「语音识别」：选服务商→填字段→保存→试一下 | 0.4.7 | ✅ 已验证（接口 + 界面渲染） |
-| `0006-http-stt.patch` | 3 家第三方 STT（whisper / xinference / mimo） | 0.4.7 | ✅ 已验证（假 STT 服务返回文字） |
+| 文件 | 内容 |
+|---|---|
+| `0001-chat-panel-missing-t.patch` | 修「对话」面板空白（漏注入 `t`） |
+| `0002-bridge-chat.patch` | 把对话交给「绑定的那个会话」（桥） |
+| `0003-bridge-ui.patch` | 设置页「连接 DSH」：本机一键 / 内网自动 / 公网填码 + 端口自愈 |
+| `0004-http-tts.patch` | 11 家第三方 TTS（含 `setup.ts` 接线、`ws` 依赖） |
+| `0005-voice-ui.patch` | 设置页「语音朗读」「语音识别」：选服务商→填字段→保存→试一下 |
+| `0006-http-stt.patch` | 3 家第三方 STT（whisper / xinference / mimo） |
+| `0007-bridge-stt-and-dialog-mode.patch` | 桥 STT + 对话框模式选择 |
+| `0008-settings-integration.patch` | 把语音/对话选项并入上游既有设置卡片 |
+| `0009-ready-beacon.patch` | 渲染端就绪信号 + 启动时自动修桥 |
+| `0010-renderer-chat-timeout.patch` | 提高渲染端 `/chat` 超时（60s → 185s） |
+| `0012-poke.patch` | 三连戳 + `/poke` 代理 |
+| `0013-move-anim-timeline.patch` | 移动改由动画时间轴驱动（不再按速度估时） |
+| `0014-shot-cache-storage.patch` | 截图缓存在存储页可见 |
+| `0015-screenshot-scope.patch` | 新增 `screenshotScope` 设置 |
+| `0016-persistent-chat-box.patch` | 常驻聊天框窗口 + STT 走桥 |
+| `0017-bubble-long-text-wrap.patch` | 长回复/长链接折行 + 行数钳制（含 `sprite.js`） |
+| `0018-build-desktop-core-script.patch` | 补齐上游缺失的 `scripts/build-desktop-core.mjs` |
+| `0019-missed-runtime-fixes.patch` | 补回漏网两个文件：`constants.js`（错误日志上限 50）+ `main/displays.js`（换屏后聊天框挪回屏内） |
 
-> 规则：**同一个文件只出现在最早那个补丁里**（如 `setup.ts` 在 0004、`listener.ts` 在 0003），
+> **编号说明**：`0011` 不存在，它的内容已合并进 `0013`（见 `docs/HANDBOOK.md`）。
+>
+> **规则**：同一个文件只出现在最早那个补丁里（如 `setup.ts` 在 0004、`listener.ts` 在 0003），
 > 后面新增功能的补丁只带新文件。这样按序 `git apply` 才不会冲突。
-> 6 个补丁在干净 0.4.7 源码上按序全部通过，21 个文件与源码逐字一致。
+>
+> **当前覆盖**：18 个补丁共 84 个文件条目（83 唯一），与上游源码逐字一致。
 
 ---
 
@@ -25,26 +40,31 @@
 
 ```powershell
 # 1. 取上游源码（npm 包自带 src/，不用 clone 仓库）
-npm pack dsh-pet@0.4.8 --registry=https://registry.npmmirror.com
-tar -xzf dsh-pet-0.4.8.tgz            # 得到 package/
+npm pack dsh-pet@0.4.7 --registry=https://registry.npmmirror.com
+tar -xzf dsh-pet-0.4.7.tgz            # 得到 package/
 
 # 2. 进源码目录
 cd package
 
-# 3. 按顺序打补丁
-git apply ..\patches\0001-chat-panel-missing-t.patch
-# 冲突时：
-#   git apply --check 先看能不能打
-#   git apply --3way 或 patch -p1 < ...  人工解冲突
+# 3. 按顺序打补丁（18 个）
+Get-ChildItem ..\patches\*.patch | Sort-Object Name | ForEach-Object {
+  git apply --check $_.FullName
+  if ($LASTEXITCODE -eq 0) { git apply $_.FullName } else { Write-Host "冲突: $($_.Name)" -ForegroundColor Red }
+}
 
-# 4. 重新构建（tsdown 已在包内 devDependencies）
+# 4. 重新构建（两步都不能省）
 npm install --no-save --registry=https://registry.npmmirror.com
-npx tsdown          # 约 0.6 秒/入口，产出 lib/
+npx tsdown                      # 构建 lib/（TS 入口）
+npm run build:desktop-core      # 构建 shared-core.js（classic script，Electron 直接加载）
 
 # 5. 验收
 node lib/standalone.js --port 18755
 #   打开设置页 →「对话」，应看到标签/工具条/输入框，控制台无 t is not a function
 ```
+
+> ⚠️ **第 4 步的 `build:desktop-core` 不能省。** `runtime/electron-helper/shared-core.js`
+> 是 `src/shared` 打包出的 classic script，不构建就还是旧产物（缺 noMove/loop 支持、
+> 对话超时还是 60s）→ `pet_move` 静默无效、设置不生效。
 
 ---
 
@@ -62,13 +82,13 @@ git apply --check ..\patches\0001-chat-panel-missing-t.patch
   # 生成 *.rej，按里面的 hunk 手工合
   ```
 
-改完后**重新导出补丁**（让补丁始终对得上最新上游）：
+改完后**重新生成补丁**（让补丁始终对得上最新上游）：
 
 ```powershell
-# 在干净的 package/ 里
-git diff --no-index a\src\... b\src\... > ..\patches\0001-xxx.patch
-# 或直接把新的 package/src 里的目标文件和我们打过补丁的版本比
-node ..\tools\gen-patch.mjs      # 见 dafeiyu-pet-047\tools\
+# 在本项目根目录（不是 package/）
+node tools\gen-patches.mjs
+# 会做：逐补丁生成 + 逐文件一致性检查 + 整树自检（打完补丁的结果 vs 我们的 src）
+# 全部通过会打印「✓ 完全一致（能 apply 就等于能用）」
 ```
 
 ---
@@ -77,9 +97,13 @@ node ..\tools\gen-patch.mjs      # 见 dafeiyu-pet-047\tools\
 
 1. **只改必要行**，`--unified=6` 上下文足够但不臃肿
 2. **不依赖绝对路径**、不写死机器名 / IP / 用户名
-3. **落点单一**：一个补丁只改一个文件（冲突好定位）
+3. **行尾必须 LF** —— 仓库已用 `.gitattributes` 锁死；CRLF 会让 `git apply` 报
+   trailing whitespace 甚至打不上
 4. **头部写清**：上游版本、现象、原因、修法、应用命令、验证方法
 5. **必须实测**：构建通过 + 运行时行为验证（截图/日志），把结论写进头部
+6. **新增文件必须同时进 `RUNTIME_PATCHED_FILES`**（`tools/gen-patches.mjs`），
+   否则自检不会覆盖它 —— 历史上 `sprite.js`、`constants.js`、`main/displays.js`
+   都是这样漏掉的
 
 ---
 
@@ -87,25 +111,12 @@ node ..\tools\gen-patch.mjs      # 见 dafeiyu-pet-047\tools\
 
 | 事实 | 值 |
 |---|---|
-| npm 包带 **完整 TS 源码** | `src/` 597 个文件，3.5MB |
+| npm 包带 **完整 TS 源码** | `src/` 615 个文件，3.5MB |
 | 自带构建配置 | `tsdown.config.mjs` + `tsconfig.json` |
 | 构建工具在 devDependencies | `tsdown@0.8.1` + `rolldown` |
 | 构建耗时 | **约 0.6 秒/入口**（5 个入口） |
 | 构建要联网吗 | 不要（首次 `npm install` 装 devDeps 需要，之后可离线） |
 | 需要 clone GitHub 吗 | **不需要**，npm 包够 |
-
----
-
-## 补丁清单（规划）
-
-| # | 内容 | 落点 | 状态 |
-|---|---|---|---|
-| 0001 | 对话面板漏注入 `t` | `src/standalone/settings-page/chat-mount.ts` | ✅ 完成 |
-| 0002 | 桥连接：`/chat` 转调桥 | `src/host/bridge-client.ts`（新增）+ `src/host/plugin/chat-memory.ts` | ✅ 后端完成 |
-| 0002b | 桥连接的设置页 UI（桥地址 + 配对码 + 测试连接） | `src/standalone/settings-page/` | 待做 |
-| 0003 | TTS 13 家 | `src/host/voice/registry.ts` + 设置页 | 待做 |
-| 0004 | STT 5 家 | `src/host/voice/speech-registry.ts` + 设置页 | 待做 |
-| 0005 | 戳一下反馈 | `runtime/electron-helper/sprite.js` | 待做 |
 
 ---
 
@@ -132,4 +143,4 @@ node plugin/test/bridge-e2e.mjs     # 12/12
 
 ---
 
-*最后更新：2026-11-10*
+*最后更新：2026-11-22（补 0019、修 CRLF、修正 6→18 个补丁的过时描述）*
