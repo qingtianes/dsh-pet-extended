@@ -18,7 +18,7 @@
 
 ## 二、装桌宠（补丁 + 构建）
 
-桌宠本体 = 上游 `dsh-pet` 0.4.7 源码 + 本仓库的 18 个补丁。**不 fork、不改上游仓库**。
+桌宠本体 = 上游 `dsh-pet` 0.4.7 源码 + 本仓库的 19 个补丁。**不 fork、不改上游仓库**。
 
 ```powershell
 # 1. 取上游源码（npm 包里自带完整 TS 源码，不用 clone GitHub）
@@ -28,7 +28,7 @@ tar -xzf dsh-pet-0.4.7.tgz          # 得到 package/ 目录
 # 2. 进源码目录
 cd package
 
-# 3. 按顺序打 18 个补丁（顺序不能乱）
+# 3. 按顺序打 19 个补丁（顺序不能乱）
 Get-ChildItem <本仓库>\patches\*.patch | Sort-Object Name | ForEach-Object {
   git apply --check $_.FullName
   if ($LASTEXITCODE -eq 0) { git apply $_.FullName }

@@ -79,6 +79,7 @@ DSH_HOME=<你的目录> node lib/standalone.js --port 18755
 | 0017 | `bubble-long-text-wrap` | 长回复/长链接折行 + 行数钳制（含 `sprite.js`） |
 | 0018 | `build-desktop-core-script` | 补齐上游缺失的 `scripts/build-desktop-core.mjs` |
 | 0019 | `missed-runtime-fixes` | 补回漏网两文件：`constants.js`（错误日志上限）+ `main/displays.js`（换屏挪回屏内） |
+| 0020 | `missing-build-configs` | 补齐上游 tarball 漏发的 `tsdown.config.mjs` + `tsconfig.json`（否则 `npx tsdown` 报 No input files） |
 
 > `0011` 不存在，其内容已合并进 `0013`。
 

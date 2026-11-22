@@ -627,6 +627,35 @@ const PATCHES = [
 #       runtime/electron-helper/main/displays.js
 `,
   },
+  // [P0-5 2026-11-22] 端到端验证发现：上游 npm 包（dsh-pet-0.4.7.tgz）根本没带
+  //   tsdown.config.mjs 和 tsconfig.json —— 顶层只有 LICENSE / package.json /
+  //   README.md / cordis.patch.yml。后果：按 README 跑 `npx tsdown` 直接
+  //   "FATAL No input files"，lib/ 全靠历史残留；新用户装不上。
+  //   两个文件都是上游原版（无我们的改动标记），照原样补回即可。
+  {
+    id: '0020',
+    file: '0020-missing-build-configs.patch',
+    files: ['tsdown.config.mjs', 'tsconfig.json'],
+    header: `# Patch 0020 —— 补齐上游 tarball 漏发的构建配置
+#
+# 上游版本：dsh-pet 0.4.7
+#
+# 症状：npm pack 出来的 tarball 顶层只有 LICENSE / package.json / README.md /
+#   cordis.patch.yml，没有任何构建配置。按 README 执行 npx tsdown 会直接报：
+#     [tsdown] FATAL  No input files, try "tsdown <your-file>" instead
+#   → lib/ 不会重建，装出来的是旧产物或空目录。
+#
+# 为什么必须修：这两个文件是 tsdown 构建的唯一入口定义（三份配置：浏览器半侧
+#   client→lib/client.js、宿主半侧 index→lib/index.js、独立模式
+#   standalone→lib/standalone.js，含 @deepseek-ai/* 外部化与 standalone shims
+#   alias）。缺了它们，新用户根本无法从源码构建出可用的包。
+#
+# 落点：tsdown.config.mjs（新增，上游原版 6.8KB）
+#       tsconfig.json（新增，上游原版 0.6KB）
+#
+# 验证：干净 0.4.7 + 全部补丁 → npm i → npx tsdown 应成功产出 lib/（5 个入口）
+`,
+  },
 ]
 
 const onlyIdx = process.argv.indexOf('--only')

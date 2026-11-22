@@ -11,7 +11,7 @@
 ```
 项目根   E:\DHS\dafeiyu-pet-047
 上游源码 upstream/            ← dsh-pet@0.4.7 npm 包解出来的 TS 源码
-补丁集   patches/             ← 18 个 patch，按序 git apply 到纯净 0.4.7
+补丁集   patches/             ← 19 个 patch，按序 git apply 到纯净 0.4.7
 桥插件   E:\DHS\dsh-pet-bridge  ← DSH 插件（工具注入 + 气泡推送 + /pet-bridge/*）
 测试家   test-home/           ← 桌宠独立模式的数据目录（DSH_HOME）
 
