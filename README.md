@@ -37,7 +37,7 @@
 npm pack dsh-pet@0.4.7 && tar -xzf dsh-pet-0.4.7.tgz
 
 # 2. 按序打补丁
-for p in patches/000*.patch; do git apply "$p"; done
+for p in patches/00*.patch; do git apply "$p"; done
 
 # 3. 构建
 npm i && npx tsdown

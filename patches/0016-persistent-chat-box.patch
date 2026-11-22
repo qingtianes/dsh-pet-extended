@@ -211,7 +211,7 @@ index 0000000..995ac31
 +</html>
 diff --git a/runtime/electron-helper/chat-box.js b/runtime/electron-helper/chat-box.js
 new file mode 100644
-index 0000000..2407647
+index 0000000..4f5f06e
 --- /dev/null
 +++ b/runtime/electron-helper/chat-box.js
 @@ -0,0 +1,527 @@
@@ -573,6 +573,7 @@ index 0000000..2407647
 +  const caret = from + text.length;
 +  input.setSelectionRange(caret, caret);
 +  input.focus();
++}
 +
 +// 启动探测一次：当前连的宿主（可能是远程桥后面的 DSH）有没有语音识别。
 +// 没有就把麦克风按钮藏掉 —— 留着只会让人按下去收到「没开语音识别」。
@@ -588,7 +589,6 @@ index 0000000..2407647
 +    /* 探测失败就按有能力处理（真按住时会给出具体失败原因） */
 +  }
 +})();
-+}
 +
 +async function stopRecording() {
 +  const current = rec;
@@ -743,9 +743,24 @@ index 0000000..2407647
 +
 +input.focus();
 diff --git a/runtime/electron-helper/main.js b/runtime/electron-helper/main.js
-index d8c1470..2795c44 100644
+index d8c1470..fcf895a 100644
 --- a/runtime/electron-helper/main.js
 +++ b/runtime/electron-helper/main.js
+@@ -19,13 +19,13 @@ try {
+       '运行期再删无效，设成空串会让 Electron 直接 abort。原始错误：' +
+       (error instanceof Error ? error.message.split('\n')[0] : String(error)) +
+       '\n',
+   );
+   process.exit(3);
+ }
+-const { app, BrowserWindow, ipcMain, screen, shell, protocol, Tray, Menu, nativeImage, powerMonitor } = electronApi;
++const { app, BrowserWindow, ipcMain, screen, shell, protocol, Tray, Menu, nativeImage, powerMonitor, session } = electronApi;
+ const path = require('node:path');
+ const fsPromises = require('node:fs/promises');
+ // 点击穿透兜底通道的纯判定（不依赖 Electron 的 forward 鼠标钩子；见文件头）
+ // Linux 专用：X11 指针实时查询。穿透窗收不到鼠标事件，Chromium 的 screen.getCursorScreenPoint()
+ // 在 X11 上会冻结在旧坐标，兜底轮询必须直接问 X server（见 x11-pointer.js）。
+ const { createLinuxPointer } = require('./x11-pointer.js');
 @@ -288,12 +288,27 @@ app.whenReady().then(() => {
    if (TRAY_PLATFORM.hideDock && app.dock) app.dock.hide();
  
@@ -775,7 +790,7 @@ index d8c1470..2795c44 100644
    const reassertTaskbar = () => {
      for (const win of petWindows.state.windows.values()) petWindows.keepOffTaskbar(win);
 diff --git a/runtime/electron-helper/main/windows.js b/runtime/electron-helper/main/windows.js
-index be1dc60..c1da2a2 100644
+index be1dc60..c015939 100644
 --- a/runtime/electron-helper/main/windows.js
 +++ b/runtime/electron-helper/main/windows.js
 @@ -4,12 +4,19 @@
@@ -798,7 +813,7 @@ index be1dc60..c1da2a2 100644
  
  /** 兜底通道的光标轮询间隔（ms）。 */
  const POINTER_POLL_MS = 60;
-@@ -227,12 +234,122 @@ function createWindows({
+@@ -227,12 +234,127 @@ function createWindows({
          paintWhenInitiallyHidden: false,
          spellcheck: false,
        },
@@ -886,17 +901,22 @@ index be1dc60..c1da2a2 100644
 +  async function syncChatBoxWindow(geo) {
 +    const base = process.env.DSH_PET_CONFIG_URL || '';
 +    if (base === '') return;
-+    let want = false;
++    // 探测失败（网络错误 / 超时 / 非 2xx / 返回不成形）= 不知道，不是「用户关了」：want 留着 undefined，
++    // 不建也不关——否则宿主一慢就把框关掉，草稿和附图全丢。只有成功读到配置才赋布尔值。
++    let want;
 +    try {
 +      const res = await fetch(base + '?pet=main', {
 +        headers: petTokenFromEnv() ? { 'x-dsh-pet-token': petTokenFromEnv() } : {},
 +        signal: AbortSignal.timeout(5000),
 +      });
-+      const cfg = await res.json();
-+      want = Boolean(cfg && cfg.main && cfg.main.alwaysShowChatBox === true);
++      if (res.ok) {
++        const cfg = await res.json();
++        if (cfg && cfg.main) want = cfg.main.alwaysShowChatBox === true;
++      }
 +    } catch {
-+      want = false;
++      want = undefined;
 +    }
++    if (want === undefined) return null;
 +    // 判重只看这一份句柄：之前按 windows 表找 __isChatBox，而对话框压根不进那张表
 +    // → 每 5 秒轮询都会再建一个，桌面上堆出一排框（2026-11-13 实测踩到）。
 +    const alive = chatBoxWindow !== null && !chatBoxWindow.isDestroyed();
@@ -921,7 +941,7 @@ index be1dc60..c1da2a2 100644
      win.setAlwaysOnTop(true, topmostLevel(process.platform));
      win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
      // 被遮挡的窗口默认暂停渲染，表现成「消失」；关掉后台节流让它持续渲染
-@@ -300,12 +417,21 @@ function createWindows({
+@@ -300,12 +422,21 @@ function createWindows({
  
    /** 按 DSH_PET_PETS 建齐所有窗口。 */
    function createPetWindows() {
@@ -944,7 +964,7 @@ index be1dc60..c1da2a2 100644
     * 关掉当前全部宠物窗口。
     *
 diff --git a/runtime/electron-helper/preload.js b/runtime/electron-helper/preload.js
-index 1136a1a..6e3299c 100644
+index 1136a1a..2d65a0d 100644
 --- a/runtime/electron-helper/preload.js
 +++ b/runtime/electron-helper/preload.js
 @@ -38,12 +38,25 @@ contextBridge.exposeInMainWorld('petBridge', {
@@ -973,6 +993,24 @@ index 1136a1a..6e3299c 100644
    // 文本输入拿到 DOM 焦点时向主进程要一次系统键盘焦点：X11 上 DOM 焦点不等于 X 键盘焦点，
    // 窗口又是 showInactive 显示的，不要就一直打不了字（处理在 main/ipc.js）。
    requestKeyboardFocus() {
+@@ -57,14 +70,15 @@ contextBridge.exposeInMainWorld('petBridge', {
+   // 主进程按宿主形态门控：只有桌面应用宿主才真发，web 形态下发它会把桌面版拉起来。
+   focusDshHost() {
+     ipcRenderer.send('pet:focus-host');
+   },
+   // 截一帧桌面（宠物所在那块屏）：一次性读取，不建流、不留存。
+   // 返回 { mediaType, data, width, height, bytes } 或 null（取不到画面）。
+-  captureScreen() {
+-    return ipcRenderer.invoke('pet:capture-screen');
++  // opts 为 { scope: 'current' | 'all' }：current 只截宠物所在那块屏，缺省 / all 截所有屏（处理在 main/ipc.js）。
++  captureScreen(opts) {
++    return ipcRenderer.invoke('pet:capture-screen', opts);
+   },
+   // 宠物间碰撞（跨窗 broker）：位置与速度随 setBounds 捎带，主进程汇聚后广播；被撞方收 pet:hit 后按新初速抛出。
+   onFlightStates(cb) {
+     ipcRenderer.on('pet:flight-states', (e, states) => cb(states));
+   },
+   reportCollide(targetId, vx, vy) {
 diff --git a/src/client/settings/config/http.ts b/src/client/settings/config/http.ts
 index 9be14a5..fb446a5 100644
 --- a/src/client/settings/config/http.ts

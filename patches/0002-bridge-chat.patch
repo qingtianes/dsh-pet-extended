@@ -31,10 +31,10 @@
 
 diff --git a/src/host/bridge-client.ts b/src/host/bridge-client.ts
 new file mode 100644
-index 0000000..3f050bb
+index 0000000..c4fa039
 --- /dev/null
 +++ b/src/host/bridge-client.ts
-@@ -0,0 +1,206 @@
+@@ -0,0 +1,212 @@
 +/**
 + * [PATCH 0002] 桥客户端：把桌宠的对话转给「养鱼人绑定的那个会话」。
 + *
@@ -113,7 +113,7 @@ index 0000000..3f050bb
 + *
 + * @param cfg - 桥配置
 + * @param text - 用户在气泡里打的字
-+ * @param timeoutMs - 上限；DSH 一轮可能几十秒，默认 180 秒
++ * @param timeoutMs - 上限；DSH 一轮可能几十秒，默认 CHAT_TIMEOUT_MS（185 秒）
 + * @returns 与 generateChat 同形；任何异常都归一成 `{ ok:false, reason:'generate-error' }`
 + */
 +/**
@@ -158,10 +158,16 @@ index 0000000..3f050bb
 +  }
 +}
 +
++/**
++ * 桥对话的等待上限（ms）：必须与 src/shared/chat/send.ts 的 CHAT_TIMEOUT_MS 保持相等。
++ * 宿主不 import src/shared，只能各写一份，改一处要同步另一处。
++ */
++export const CHAT_TIMEOUT_MS = 185_000;
++
 +export async function chatViaBridge(
 +  cfg: BridgeConfig,
 +  text: string,
-+  timeoutMs = 180_000,
++  timeoutMs = CHAT_TIMEOUT_MS,
 +  /** [PATCH] 图片：{ mediaType, data(base64) }，桥会用 DSH 附件服务存图后注入会话 */
 +  image?: { mediaType: string; data: string },
 +): Promise<BridgeChatResult> {
@@ -242,7 +248,7 @@ index 0000000..3f050bb
 +  }
 +}
 diff --git a/src/host/plugin/chat-memory.ts b/src/host/plugin/chat-memory.ts
-index d778937..8f6514e 100644
+index d778937..fd1e5ef 100644
 --- a/src/host/plugin/chat-memory.ts
 +++ b/src/host/plugin/chat-memory.ts
 @@ -11,12 +11,15 @@ import { chatActionNames } from '../chat-action.ts';
@@ -253,7 +259,7 @@ index d778937..8f6514e 100644
  import { limitPool, matchMeme, pickMeme, readMemePool } from '../memes.ts';
  import { generateWhisper } from '../whisper.ts';
 +// [PATCH 0002] 桥连接：把这一轮交给绑定的会话
-+import { readBridgeConfig, chatViaBridge } from '../bridge-client.ts';
++import { readBridgeConfig, chatViaBridge, CHAT_TIMEOUT_MS } from '../bridge-client.ts';
 +import { readDialogMode } from '../dialog-mode.ts';
  import { createMemoryOrphans } from './memory-orphans.ts';
  import { configuredModel } from '../model-selection.ts';
@@ -302,7 +308,7 @@ index d778937..8f6514e 100644
 +      const bridgeCfg = await readBridgeConfig(userRoot);
 +      const bridge = mode === 'own' ? null : bridgeCfg;
 +      const generated = bridge !== null
-+        ? await chatViaBridge(bridge, patch?.userText ?? text, 180_000, rawImage)
++        ? await chatViaBridge(bridge, patch?.userText ?? text, CHAT_TIMEOUT_MS, rawImage)
 +        : await generateChat({
 +            ctx,
 +            system: patch?.system ?? system,

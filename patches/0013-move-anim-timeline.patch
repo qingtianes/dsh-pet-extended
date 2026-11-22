@@ -1052,10 +1052,26 @@ index 8a74dd7..40e4dcf 100644
 +  void stateLoop();
 +}
 diff --git a/runtime/electron-helper/main/ipc.js b/runtime/electron-helper/main/ipc.js
-index 9ebd7df..ecca437 100644
+index 9ebd7df..64f7d1e 100644
 --- a/runtime/electron-helper/main/ipc.js
 +++ b/runtime/electron-helper/main/ipc.js
-@@ -120,12 +120,197 @@ function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute }) {
+@@ -5,12 +5,15 @@ const { decideWindowIgnore } = require('../pointer-target.js');
+  * 渲染端到主进程的 ipc：窗口跟随、飞行状态、碰撞转发、穿透翻转、输入租约与菜单首项（打开软件 / 打开 AI 设置）。
+  *
+  * 唯一的窗口状态入口是 windows 模块导出的方法与 state；本模块不自己存任何状态。
+  * @module dsh-pet/runtime/electron-helper/main/ipc
+  */
+ 
++/** 对话请求的等待上限（ms）：必须与 src/shared/chat/send.ts 的 CHAT_TIMEOUT_MS 保持相等（不同构建单元，无法 import）。 */
++const CHAT_TIMEOUT_MS = 185000;
++
+ /**
+  * 注册全部 ipc 处理器。
+  *
+  * @param deps.ipcMain - Electron ipcMain。
+  * @param deps.petWindows - 窗口能力（state 与方法）。
+  * @param deps.shell - Electron shell（打开站点）。
+@@ -120,12 +123,197 @@ function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute }) {
      petWindows.state.inputRegions.set(win.id, { dragging: input.dragging === true, rects });
    });
  
@@ -1131,7 +1147,7 @@ index 9ebd7df..ecca437 100644
 +          token ? { 'x-dsh-pet-token': token } : {},
 +        ),
 +        body: JSON.stringify(payload),
-+        signal: AbortSignal.timeout(120000),
++        signal: AbortSignal.timeout(CHAT_TIMEOUT_MS),
 +      });
 +      const json = await res.json().catch(() => null);
 +      if (!json || typeof json !== 'object') {
@@ -1253,7 +1269,7 @@ index 9ebd7df..ecca437 100644
      win.focus();
      win.webContents.focus();
    });
-@@ -176,29 +361,86 @@ function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute }) {
+@@ -176,29 +364,86 @@ function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute }) {
      focusDesktopApp().catch((error) => {
        console.warn('[dsh-pet-desktop-helper] focus host failed:', error && error.message);
      });

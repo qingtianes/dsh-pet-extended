@@ -97,6 +97,7 @@ const PATCHES = [
       'src/standalone/server/bridge-repair.ts',
       'src/standalone/server/bridge-handler.ts',
       'src/standalone/request-security.ts',
+      'src/standalone/request-security.test.ts',
       'src/standalone/server/respond.ts',
       'src/standalone/settings-page/script/ai.ts',
       'src/standalone/server/find-bridge.ts',
@@ -359,7 +360,7 @@ const PATCHES = [
   {
     id: '0010',
     file: '0010-renderer-chat-timeout.patch',
-    files: ['runtime/electron-helper/main/bridge.js'],
+    files: ['runtime/electron-helper/main/bridge.js', 'src/shared/chat/send.ts'],
     header: `# Patch 0010 —— 渲染端 /chat 请求超时从 45s 放宽到 185s
 #
 # 上游版本：dsh-pet 0.4.7

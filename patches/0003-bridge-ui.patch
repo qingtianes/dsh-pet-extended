@@ -29,8 +29,33 @@
 #   node probe-modes2.mjs          # 本机/内网/域名 三种模式 UI 各自正确
 #
 
+diff --git a/src/standalone/request-security.test.ts b/src/standalone/request-security.test.ts
+index e431e7f..7f7b923 100644
+--- a/src/standalone/request-security.test.ts
++++ b/src/standalone/request-security.test.ts
+@@ -169,13 +169,19 @@ test('only minimal health, settings shell and known media GET are public; public
+     );
+     assert.equal(security.authorize(request({}, path, 'POST'), response() as unknown as ServerResponse), false, path);
+   }
+   for (const path of ['/standalone-ai/settings', '/dsh-pet-7340/whisper', '/dsh-pet-7340/chat', '/shutdown']) {
+     assert.equal(security.authorize(request({}, path), response() as unknown as ServerResponse), false, path);
+   }
+-  for (const path of ['/dsh-pet-7340/config', '/dsh-pet-7340/state']) {
++  // [2026-11-22] /state、/pose、/cursor 含回复文本与鼠标位置，改为一律要求令牌；
++  // 只有纯配置读取仍免令牌。详见 request-security.ts 的 publicRead。
++  // 敏感只读路径一律要令牌（不给 token 时 authorize 返回 false）
++  for (const path of ['/dsh-pet-7340/state', '/dsh-pet-7340/pose', '/dsh-pet-7340/cursor']) {
++    assert.equal(security.authorize(request({}, path), response() as unknown as ServerResponse), false, path);
++  }
++  for (const path of ['/dsh-pet-7340/config']) {
+     assert.equal(security.authorize(request({}, path), response() as unknown as ServerResponse), true, path);
+     assert.equal(
+       security.authorize(request({ origin: 'http://evil.test' }, path), response() as unknown as ServerResponse),
+       false,
+       path,
+     );
 diff --git a/src/standalone/request-security.ts b/src/standalone/request-security.ts
-index 8edbd2a..8de222a 100644
+index 8edbd2a..7445dc9 100644
 --- a/src/standalone/request-security.ts
 +++ b/src/standalone/request-security.ts
 @@ -4,12 +4,13 @@
@@ -47,6 +72,21 @@ index 8edbd2a..8de222a 100644
  export interface RequestSecurity {
    /** 进程能力令牌，只写入本机启动清单，绝不进 HTTP 响应或日志。 */
    readonly token: string;
+@@ -29,13 +30,13 @@ export function rejectRequest(res: ServerResponse, status: number, error: string
+ /** 无需令牌的只读路径；写操作与敏感路径必须带令牌。 */
+ function publicRead(req: IncomingMessage): boolean {
+   // 插件在分发前会解码路径，鉴权必须用同一种拼写判断。
+   const path = decodeURIComponent(new URL(req.url ?? '/', 'http://127.0.0.1').pathname);
+   if (req.method !== 'GET' && req.method !== 'HEAD') return false;
+   if (['/standalone-ai/settings', '/shutdown'].includes(path)) return false;
+-  if (/^\/dsh-pet-\d+\/(?:whisper|chat)(?:\/|$)/.test(path)) return false;
++  if (/^\/dsh-pet-\d+\/(?:whisper|chat|cursor|state|pose)(?:\/|$)/.test(path)) return false;
+   return (
+     [
+       '/',
+       '/health',
+       '/standalone-ai/',
+       '/standalone-ai/settings.js',
 @@ -63,12 +64,37 @@ function readTokenCookie(req: IncomingMessage): string {
      return part.slice(separator + 1).trim();
    }
@@ -85,7 +125,7 @@ index 8edbd2a..8de222a 100644
      token,
      authenticatedUrl(baseUrl) {
        const base = new URL(baseUrl);
-@@ -82,13 +108,21 @@ export function createRequestSecurity(): RequestSecurity {
+@@ -82,13 +108,28 @@ export function createRequestSecurity(): RequestSecurity {
        }
        return `${base.origin}/standalone-ai/#token=${token}`;
      },
@@ -100,8 +140,15 @@ index 8edbd2a..8de222a 100644
 +      const rawHost = String(host ?? '');
 +      const colonAt = rawHost.lastIndexOf(':');
 +      const hostName = colonAt > 0 ? rawHost.slice(0, colonAt) : rawHost;
++      const hostPort = colonAt > 0 ? rawHost.slice(colonAt + 1) : '';
 +      const allowHost = port !== undefined && localHostNames().has(hostName);
 +      if (!port || !allowHost) {
++        return rejectRequest(res, 403, '仅允许当前本机地址');
++      }
++      // [PATCH 2026-11-22] Host 头里的端口必须与真实监听端口一致。
++      // 原来只比对主机名，`127.0.0.1:9999` 也能通过 Host 白名单（上游遗留，测试一直是红的）。
++      // 放行 80/443：标准 Web 端口，反代/隧道场景下 Host 头带的就是它们。
++      if (hostPort !== '' && hostPort !== String(port) && hostPort !== '80' && hostPort !== '443') {
          return rejectRequest(res, 403, '仅允许当前本机地址');
        }
        // 文件页渲染器也要带令牌：沙箱网页同样会发来 null 来源。
