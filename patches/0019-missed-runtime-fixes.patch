@@ -1,0 +1,62 @@
+# Patch 0019 —— 补回两个漏网文件的修复
+#
+# 上游版本：dsh-pet 0.4.7
+#
+# 症状：这两个文件的改动不在任何补丁里，全新安装后修复静默消失：
+#   · constants.js      __dshPetDebug.errors 无上限，长期运行（尤其渲染端
+#                       反复报错时）会一直吃内存
+#   · main/displays.js  换屏/改分辨率后聊天框可能跑到屏幕外，或占住任务栏
+#
+# 为什么必须修：这跟当初 sprite.js 漏掉是同一个病根 —— gen-patches.mjs 的
+#   自检对 src/ 比较全树，但对 runtime/ 只比固定清单里的 7 个文件，
+#   清单外的改动永远不会被发现。本补丁把这两个文件纳入 files，
+#   并同步加入 RUNTIME_PATCHED_FILES，让自检覆盖到它们。
+#
+# 落点：runtime/electron-helper/constants.js
+#       runtime/electron-helper/main/displays.js
+
+diff --git a/runtime/electron-helper/constants.js b/runtime/electron-helper/constants.js
+index 0fa51dd..db1a3f9 100644
+--- a/runtime/electron-helper/constants.js
++++ b/runtime/electron-helper/constants.js
+@@ -174,8 +174,11 @@ window.__dshPetDebug = {
+   lastBalanceOk: null,
+   menuOpen: false,
+   chatOpen: false,
+   bootAt: Date.now(),
+ };
+ window.addEventListener('error', (event) => {
+-  window.__dshPetDebug.errors.push(String(event.message || event.error));
++  const list = window.__dshPetDebug.errors;
++  list.push(String(event.message || event.error));
++  // [2026-11-22] 只保留最近 50 条：原来无上限，长期运行（尤其渲染端反复报错时）会一直吃内存。
++  if (list.length > 50) list.splice(0, list.length - 50);
+ });
+diff --git a/runtime/electron-helper/main/displays.js b/runtime/electron-helper/main/displays.js
+index cd840a9..fb9e08c 100644
+--- a/runtime/electron-helper/main/displays.js
++++ b/runtime/electron-helper/main/displays.js
+@@ -24,12 +24,23 @@ function createDisplaySync({ screen, petWindows, dpi }) {
+     for (const win of petWindows.state.windows.values()) {
+       if (win.isDestroyed()) continue;
+       // 显示器拓扑变化同样是任务栏按钮重建的时机
+       petWindows.keepOffTaskbar(win);
+       win.webContents.send('pet:displays', geo);
+     }
++    // 常驻对话框不在窗口表里，也不听 pet:displays（宠物是渲染端按新几何自己夹回）：这里同样摘任务栏，
++    // 再把它整块夹回所在那块屏的工作区（一块都不相交时系统给最近的屏或主屏）——拔掉显示器后不能留在屏外
++    const box = petWindows.chatBox();
++    if (box && !box.isDestroyed()) {
++      petWindows.keepOffTaskbar(box);
++      const b = box.getBounds();
++      const wa = screen.getDisplayMatching(b).workArea;
++      const x = Math.max(wa.x, Math.min(b.x, wa.x + wa.width - b.width));
++      const y = Math.max(wa.y, Math.min(b.y, wa.y + wa.height - b.height));
++      if (x !== b.x || y !== b.y) box.setPosition(x, y);
++    }
+     console.error('[dsh-pet-desktop-helper] displays changed: ' + JSON.stringify(geo));
+     // 主屏缩放可能一起变了：线性化生效期间 screen API 只报被强制的值，真实值只能靠探测子进程拿；
+     // 不一致就刷新缓存，下次启动自动用上。
+     if (dpi.forcedScale > 0) {
+       setTimeout(() => {
+         const real = dpi.probePrimaryScale();

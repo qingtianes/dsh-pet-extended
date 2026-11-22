@@ -596,6 +596,37 @@ const PATCHES = [
 # 配套：README 的安装步骤必须包含构建（npm run build 或 build:desktop-core + bundle）。
 `,
   },
+  // [漏网补丁 2026-11-22] Devin 审计发现：以下两个 runtime 文件有改动，但不在
+  //   任何补丁的 files 里，也不在 RUNTIME_PATCHED_FILES 里 —— 干净安装会静默
+  //   丢掉修复。这和当初 sprite.js 漏掉是同一个病根：自检只对 runtime/ 下
+  //   固定清单做逐字节比对，清单外的文件永远不会被发现。
+  //   · constants.js      P2-17：__dshPetDebug.errors 上限 50 条，防长期运行吃内存
+  //   · main/displays.js  P1-12：换屏/改分辨率后把聊天框挪回屏内、且不占任务栏
+  {
+    id: '0019',
+    file: '0019-missed-runtime-fixes.patch',
+    files: [
+      'runtime/electron-helper/constants.js',
+      'runtime/electron-helper/main/displays.js',
+    ],
+    header: `# Patch 0019 —— 补回两个漏网文件的修复
+#
+# 上游版本：dsh-pet 0.4.7
+#
+# 症状：这两个文件的改动不在任何补丁里，全新安装后修复静默消失：
+#   · constants.js      __dshPetDebug.errors 无上限，长期运行（尤其渲染端
+#                       反复报错时）会一直吃内存
+#   · main/displays.js  换屏/改分辨率后聊天框可能跑到屏幕外，或占住任务栏
+#
+# 为什么必须修：这跟当初 sprite.js 漏掉是同一个病根 —— gen-patches.mjs 的
+#   自检对 src/ 比较全树，但对 runtime/ 只比固定清单里的 7 个文件，
+#   清单外的改动永远不会被发现。本补丁把这两个文件纳入 files，
+#   并同步加入 RUNTIME_PATCHED_FILES，让自检覆盖到它们。
+#
+# 落点：runtime/electron-helper/constants.js
+#       runtime/electron-helper/main/displays.js
+`,
+  },
 ]
 
 const onlyIdx = process.argv.indexOf('--only')
@@ -697,6 +728,10 @@ for (const p of PATCHES) {
       // [P1-13 2026-11-22] 气泡按可用高度算最大行数（--pet-bub-lines 变量）
       'runtime/electron-helper/sprite.js',
       'runtime/electron-helper/index.html',
+      // [0019 2026-11-22] 审计发现这两个文件被改过却没进补丁/自检，
+      //   干净安装会静默丢掉修复（与当初 sprite.js 漏掉同一个病根）
+      'runtime/electron-helper/constants.js',
+      'runtime/electron-helper/main/displays.js',
     ]
     for (const rtRel of RUNTIME_PATCHED_FILES) {
       if (fs.existsSync(path.join(PRISTINE, rtRel))) {
