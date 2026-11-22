@@ -544,6 +544,8 @@ const PATCHES = [
     files: [
       'runtime/electron-helper/sprite/bubble.js',
       'runtime/electron-helper/index.html',
+      // [2026-11-22] 以前漏了：sprite.js 不在任何补丁、也不在自检里，导致它的改动进不去补丁而无人发现
+      'runtime/electron-helper/sprite.js',
     ],
     header: `# Patch 0017 —— 修长回复/长链接撑出气泡白底（上游 0.4.7 布局 bug）
 #
@@ -692,6 +694,8 @@ for (const p of PATCHES) {
       'runtime/electron-helper/preload.js',
       // [0017] 长回复/长链接折行：气泡文本行改块级
       'runtime/electron-helper/sprite/bubble.js',
+      // [P1-13 2026-11-22] 气泡按可用高度算最大行数（--pet-bub-lines 变量）
+      'runtime/electron-helper/sprite.js',
       'runtime/electron-helper/index.html',
     ]
     for (const rtRel of RUNTIME_PATCHED_FILES) {
@@ -734,6 +738,8 @@ for (const p of PATCHES) {
       'runtime/electron-helper/events.js',
       'runtime/electron-helper/sprite/bubble.js',
       'runtime/electron-helper/index.html',
+      // [2026-11-22] 以前漏了：sprite.js 不在任何补丁、也不在自检里，导致它的改动进不去补丁而无人发现
+      'runtime/electron-helper/sprite.js',
     ]) {
       const aP = path.join(PATCHED, rtRel)
       const bP = path.join(tmp, rtRel)

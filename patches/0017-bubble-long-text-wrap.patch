@@ -55,6 +55,32 @@ index 7dbfefb..4fb672e 100644
        }
        .pet-bub-sub {
          font-size: calc(var(--f) * 0.7692);
+diff --git a/runtime/electron-helper/sprite.js b/runtime/electron-helper/sprite.js
+index 0e1fb8c..1693101 100644
+--- a/runtime/electron-helper/sprite.js
++++ b/runtime/electron-helper/sprite.js
+@@ -94,12 +94,21 @@ class PetSprite {
+     this.assetBase = BASE + '/thumb/' + encodeURIComponent(this.assetRoot) + '/';
+ 
+     this.initPlayback(pet);
+     this.initMotion();
+     this.initPanels();
+     this.buildDom();
++    // [PATCH] 碎碎念/工作气泡的正文行数上限，与上面 margin.t 同一口径：气泡能用的高度 = 上边距 + 气泡底边探出
++    // 宠物盒顶边的那段，扣掉上下内边距（带配图再扣图高与图下间距），按碎碎念行高（1.6 × .is-whisper 的 0.7473 字号）
++    // 向下取整。index.html 按它截断长回复，不加高窗口：240 字约 17 行，整块白泡会盖住半个桌面。
++    const bm = S.BUBBLE_METRICS;
++    const f = S.resolveFontPx(fontConf, this.size).bubble;
++    const room = this.margin.t + this.size * S.BUBBLE_OVERLAP_RATIO - bm.padY * 2 * f;
++    const lines = (h) => String(Math.max(1, Math.floor(h / (bm.lineHeight * 0.7473 * f))));
++    this.el.style.setProperty('--pet-bub-lines', lines(room));
++    this.el.style.setProperty('--pet-bub-lines-img', lines(room - (bm.imgWidth * bm.imgMaxRatio + bm.imgMargin) * f));
+     this.bindEvents();
+   }
+ 
+   dispose() {
+     this.ac.abort();
+     this.inputRegionMutation.disconnect();
 diff --git a/runtime/electron-helper/sprite/bubble.js b/runtime/electron-helper/sprite/bubble.js
 index d09c74e..6e8c6c7 100644
 --- a/runtime/electron-helper/sprite/bubble.js
