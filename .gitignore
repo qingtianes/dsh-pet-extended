@@ -1,5 +1,6 @@
 # 上游源码与构建产物：不入库（npm pack 可取，见 patches/README.md）
 upstream/
+upstream*.bak/
 # 测试用 DSH_HOME（含 electron 200MB）
 test-home/
 # 截图与快照
@@ -14,3 +15,5 @@ node_modules/
 plugin/
 
 # 会话期临时脚本
+_work/
+

@@ -2,6 +2,6 @@
 Option Explicit
 Dim sh
 Set sh = CreateObject("WScript.Shell")
-sh.CurrentDirectory = "E:\DHS\dafeiyu-pet-047\tools"
-sh.Run "cmd /c ""E:\DHS\dafeiyu-pet-047\tools\start-pet.cmd""", 0, False
+sh.CurrentDirectory = "F:\dsh-pet-extended\tools"
+sh.Run "cmd /c ""F:\dsh-pet-extended\tools\start-pet.cmd""", 0, False
 WScript.Quit 0

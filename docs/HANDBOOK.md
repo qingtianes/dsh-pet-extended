@@ -9,15 +9,15 @@
 ## 0. 三十秒上手
 
 ```
-项目根   E:\DHS\dafeiyu-pet-047
+项目根   F:\dsh-pet-extended
 上游源码 upstream/            ← dsh-pet@0.4.7 npm 包解出来的 TS 源码
 补丁集   patches/             ← 20 个 patch，按序 git apply 到纯净 0.4.7
 桥插件   E:\DHS\dsh-pet-bridge  ← DSH 插件（工具注入 + 气泡推送 + /pet-bridge/*）
 测试家   test-home/           ← 桌宠独立模式的数据目录（DSH_HOME）
 
 桌宠启动（独立模式）：
-  cd E:\DHS\dafeiyu-pet-047\upstream
-  $env:DSH_HOME="E:\DHS\dafeiyu-pet-047\test-home"; $env:DSH_PET_PORT="18755"
+  cd F:\dsh-pet-extended\upstream
+  $env:DSH_HOME="F:\dsh-pet-extended\test-home"; $env:DSH_PET_PORT="18755"
   $env:DSH_PET_ELECTRON_DIST="E:\dsh-home\electron"
   node lib/standalone.js --port 18755
 （旧加强版 dafeiyu-pet-app 在 18740，别动它 —— 主人还在用）
@@ -42,7 +42,7 @@
 ## 2. ⚠️ 构建必须跑两个（少一个就白改）
 
 ```powershell
-cd E:\DHS\dafeiyu-pet-047\upstream
+cd F:\dsh-pet-extended\upstream
 npx tsdown                          # → lib/*.js（宿主 + 网页客户端）
 node scripts/build-desktop-core.mjs # → runtime/electron-helper/shared-core.js
 ```
@@ -88,8 +88,8 @@ node scripts/build-desktop-core.mjs # → runtime/electron-helper/shared-core.js
 ## 4. 移动验收：8 方向正方形（唯一正确的测法）
 
 ```powershell
-cd E:\DHS\dafeiyu-pet-047
-$env:DSH_HOME="E:\DHS\dafeiyu-pet-047\test-home"; $env:DSH_PET_PORT="18755"
+cd F:\dsh-pet-extended
+$env:DSH_HOME="F:\dsh-pet-extended\test-home"; $env:DSH_PET_PORT="18755"
 node tools\test-square-8dir.mjs           # 走 205px + 跑 500px
 node tools\test-square-8dir.mjs walk      # 只走
 node tools\test-square-8dir.mjs run       # 只跑

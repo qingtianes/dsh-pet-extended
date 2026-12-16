@@ -14,11 +14,11 @@ param(
   [string]$Name,
 
   # 独立模式的 DSH_HOME（默认用项目里的 test-home）
-  [string]$Home_ = "E:\DHS\dafeiyu-pet-047\test-home"
+  [string]$Home_ = "F:\dsh-pet-extended\test-home"
 )
 
 $ErrorActionPreference = 'Stop'
-$snapRoot = Join-Path "E:\DHS\dafeiyu-pet-047" "snapshots"
+$snapRoot = Join-Path "F:\dsh-pet-extended" "snapshots"
 
 # 要备份的配置（dsh-pet 目录下的全部配置文件；electron 那 200MB 不备份）
 $targets = @(
