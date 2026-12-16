@@ -1,6 +1,6 @@
-# Patch 0005 —— 设置页「语音朗读」「语音识别」：选完服务商就能用
+# Patch 0005 —— 设置页「语音朗读」「语音识别」后端接口（保存即热生效）
 #
-# 上游版本：dsh-pet 0.4.7
+# 上游版本：dsh-pet 0.4.14
 #
 # 为什么：0004 把 11 家 TTS 接进了运行时，但用户只能手写 voice.json —— 那不叫能用。
 # 这个补丁补上界面：选服务商 → 自动列该家需要的字段 → 保存 → 念一句试试（当场出声）。
@@ -25,10 +25,10 @@
 
 diff --git a/src/standalone/server/provider-settings.ts b/src/standalone/server/provider-settings.ts
 new file mode 100644
-index 0000000..edeb75e
+index 0000000..f3c88c9
 --- /dev/null
 +++ b/src/standalone/server/provider-settings.ts
-@@ -0,0 +1,159 @@
+@@ -0,0 +1,205 @@
 +/**
 + * [PATCH 0007] 通用的「服务商配置」处理器：TTS 与 STT 只是文件名不同。
 + *
@@ -61,6 +61,8 @@ index 0000000..edeb75e
 +  readonly allowed: ReadonlyArray<string>
 +  /** 保存后提示的话 */
 +  readonly savedNote: string
++  /** 保存落盘后的热同步回调（例如刷新多槽注册表与语音缓存） */
++  readonly onSaved?: () => void | Promise<void>
 +}
 +
 +/** 读请求体 */
@@ -88,8 +90,25 @@ index 0000000..edeb75e
 +  return out
 +}
 +
++function redactProfiles(
++  profiles: Record<string, Record<string, unknown>>,
++): Record<string, Record<string, unknown>> {
++  const out: Record<string, Record<string, unknown>> = {}
++  for (const [pid, f] of Object.entries(profiles)) {
++    out[pid] = redact(f)
++  }
++  return out
++}
++
++function asRecord(v: unknown): Record<string, unknown> {
++  return v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {}
++}
++
 +/**
 + * 造一个处理器：GET 读配置 / POST 保存。
++ * 按 providerId 分槽保留 profiles：
++ *   · 临时切去内置（Edge/DeepSeek）或别家时，不抹掉原服务商已保存的密钥与音色；
++ *   · 替换 __SAVED__ 时只从同一 providerId 的旧档案取值，杜绝跨服务商泄漏 API Key。
 + * @param opt - 文件与服务商表
 + */
 +export function providerSettingsHandler(
@@ -97,21 +116,31 @@ index 0000000..edeb75e
 +): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
 +  const filePath = (): string => join(petHome(), opt.fileName)
 +
-+  const readRaw = async (): Promise<{ providerId: string; fields: Record<string, unknown> }> => {
++  const readRaw = async (): Promise<{
++    providerId: string
++    fields: Record<string, unknown>
++    profiles: Record<string, Record<string, unknown>>
++  }> => {
 +    try {
 +      const json = JSON.parse(await readFile(filePath(), 'utf8')) as {
 +        providerId?: unknown
 +        fields?: unknown
++        profiles?: unknown
 +      }
 +      const providerId = typeof json.providerId === 'string' ? json.providerId : ''
-+      const rawFields = json.fields
-+      const fields =
-+        rawFields !== null && typeof rawFields === 'object' && !Array.isArray(rawFields)
-+          ? (rawFields as Record<string, unknown>)
-+          : {}
-+      return { providerId, fields }
++      const fields = asRecord(json.fields)
++      const profiles: Record<string, Record<string, unknown>> = {}
++      const rawProfiles = asRecord(json.profiles)
++      for (const [pid, pf] of Object.entries(rawProfiles)) {
++        if (pid.trim() !== '') profiles[pid] = asRecord(pf)
++      }
++      // 兼容旧版单槽文件（还没有 profiles）：把当前已存服务商的 fields 自动纳入其档案
++      if (providerId !== '' && Object.keys(fields).length > 0 && !profiles[providerId]) {
++        profiles[providerId] = { ...fields }
++      }
++      return { providerId, fields, profiles }
 +    } catch {
-+      return { providerId: '', fields: {} }
++      return { providerId: '', fields: {}, profiles: {} }
 +    }
 +  }
 +
@@ -121,6 +150,7 @@ index 0000000..edeb75e
 +      sendJson(res, 200, {
 +        providerId: cfg.providerId,
 +        fields: redact(cfg.fields),
++        profiles: redactProfiles(cfg.profiles),
 +        providers: opt.allowed,
 +        secretPlaceholder: SAVED,
 +      })
@@ -156,25 +186,40 @@ index 0000000..edeb75e
 +        ? (body.fields as Record<string, unknown>)
 +        : {}
 +
-+    // 占位符 = 沿用旧密钥
++    // 占位符 = 仅沿用**同一服务商**的旧密钥，绝不跨服务商串写；同时按 providerId 保留各家档案
 +    const old = await readRaw()
++    const profiles: Record<string, Record<string, unknown>> = { ...old.profiles }
++    if (old.providerId !== '' && Object.keys(old.fields).length > 0 && !profiles[old.providerId]) {
++      profiles[old.providerId] = { ...old.fields }
++    }
++    const prevForThis =
++      !isBuiltin
++        ? (profiles[providerId] ?? (old.providerId === providerId ? old.fields : {}))
++        : {}
++
 +    const fields: Record<string, unknown> = {}
-+    for (const [k, v] of Object.entries(incoming)) {
-+      if (typeof v === 'string' && v.trim() === '') continue
-+      if (v === SAVED) {
-+        if (typeof old.fields[k] === 'string') fields[k] = old.fields[k]
-+        continue
++    if (!isBuiltin) {
++      for (const [k, v] of Object.entries(incoming)) {
++        if (typeof v === 'string' && v.trim() === '') continue
++        if (v === SAVED) {
++          if (typeof prevForThis[k] === 'string' && prevForThis[k] !== '') fields[k] = prevForThis[k]
++          continue
++        }
++        fields[k] = v
 +      }
-+      fields[k] = v
++      if (Object.keys(fields).length > 0) {
++        profiles[providerId] = { ...fields }
++      }
 +    }
 +
 +    try {
 +      await mkdir(petHome(), { recursive: true })
 +      await writeFile(
 +        filePath(),
-+        JSON.stringify({ providerId: isBuiltin ? '' : providerId, fields }, null, 2),
++        JSON.stringify({ providerId: isBuiltin ? '' : providerId, fields, profiles }, null, 2),
 +        { encoding: 'utf8', mode: 0o600 },
 +      )
++      if (opt.onSaved) await opt.onSaved()
 +    } catch {
 +      sendJson(res, 200, { ok: false, message: '写不进配置，检查磁盘权限' })
 +      return
@@ -184,52 +229,70 @@ index 0000000..edeb75e
 +      ok: true,
 +      providerId: isBuiltin ? '' : providerId,
 +      fields: redact(fields),
++      profiles: redactProfiles(profiles),
 +      note: opt.savedNote,
 +    })
 +  }
 +}
 diff --git a/src/standalone/server/speech-handler.ts b/src/standalone/server/speech-handler.ts
 new file mode 100644
-index 0000000..af69657
+index 0000000..5708457
 --- /dev/null
 +++ b/src/standalone/server/speech-handler.ts
-@@ -0,0 +1,20 @@
+@@ -0,0 +1,35 @@
 +/**
-+ * [PATCH 0007] 「语音识别」配置：读写 <DSH_HOME>/dsh-pet/speech.json。
++ * [PATCH 0005] 「语音识别」配置：读写 <DSH_HOME>/dsh-pet/speech.json，并热同步到 0.4.14 多槽注册表。
 + *
-+ * 支持列表必须与 host/voice/http-stt-impl.ts 的 IMPL 对齐。
-+ * 本地那两家（whisper_local / sensevoice_local）要跑 Python 进程，不在这里。
++ * 支持列表：
++ *   · dsh_local  — 走桥使用所连 DSH 的识别（bridge-dsh）
++ *   · deepseek   — 上游内置 DeepSeek 官方 ASR（复用模型连接里的 DeepSeek 语音密钥）
++ *   · whisper / xinference_stt / mimo_stt — 3 家远端 HTTP STT
++ *   · none       — 明确关闭语音识别
 + * @module dsh-pet/src/standalone/server/speech-handler
 + */
-+import { providerSettingsHandler } from './provider-settings.ts'
++import { syncHttpSttProvider } from '../../host/voice/http-stt.ts';
++import { petHome } from './bridge-repair.ts';
++import { providerSettingsHandler } from './provider-settings.ts';
 +
-+/** 允许的 STT 服务商（空串 = 不启用） */
-+export const SPEECH_PROVIDERS = ['dsh_local', 'whisper', 'xinference_stt', 'mimo_stt'] as const
++/** 允许的 STT 服务商（空串 = 跟随默认 dsh_local） */
++export const SPEECH_PROVIDERS = [
++  'dsh_local',
++  'deepseek',
++  'whisper',
++  'xinference_stt',
++  'mimo_stt',
++  'none',
++] as const;
 +
 +/** 「语音识别」的处理器 */
 +export function speechSettingsHandler() {
 +  return providerSettingsHandler({
 +    fileName: 'speech.json',
 +    allowed: SPEECH_PROVIDERS,
-+    savedNote: '改完要重启桌宠才生效（识别实现是启动时注册的）',
-+  })
++    savedNote: '已保存并立即生效',
++    onSaved() {
++      syncHttpSttProvider(petHome());
++    },
++  });
 +}
 diff --git a/src/standalone/server/voice-handler.ts b/src/standalone/server/voice-handler.ts
 new file mode 100644
-index 0000000..a1da7d5
+index 0000000..cd086ef
 --- /dev/null
 +++ b/src/standalone/server/voice-handler.ts
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,39 @@
 +/**
-+ * [PATCH 0005] 「语音朗读」配置：读写 <DSH_HOME>/dsh-pet/voice.json。
++ * [PATCH 0005] 「语音朗读」配置：读写 <DSH_HOME>/dsh-pet/voice.json，并热同步到 0.4.14 多槽注册表。
 + *
 + * 逻辑本体在 provider-settings.ts（与「语音识别」共用），这里只声明文件名与服务商表。
 + * 支持列表必须与 host/voice/http-tts-impl.ts 的 IMPL 对齐，写错了那边拿不到值。
 + * @module dsh-pet/src/standalone/server/voice-handler
 + */
-+import { providerSettingsHandler } from './provider-settings.ts'
++import { clearVoiceCache, syncHttpTtsProvider } from '../../host/voice/http-tts.ts';
++import { petHome } from './bridge-repair.ts';
++import { providerSettingsHandler } from './provider-settings.ts';
 +
-+/** 允许的 TTS 服务商（与 http-tts-impl.ts 的 IMPL 对齐；空串 = 内置 edge） */
++/** 允许的 TTS 服务商（与 http-tts-impl.ts 的 IMPL 对齐；空串 = 上游内置 Edge / DeepSeek） */
 +export const VOICE_PROVIDERS = [
 +  'openai_tts',
 +  'mimo_tts',
@@ -242,13 +305,18 @@ index 0000000..a1da7d5
 +  'gsv_tts',
 +  'gsvi_tts',
 +  'dashscope_tts',
-+] as const
++] as const;
 +
 +/** 「语音朗读」的处理器 */
 +export function voiceSettingsHandler() {
 +  return providerSettingsHandler({
 +    fileName: 'voice.json',
 +    allowed: VOICE_PROVIDERS,
-+    savedNote: '改完要重启桌宠才生效（语音实现是启动时注册的）',
-+  })
++    savedNote: '已保存并立即生效',
++    async onSaved() {
++      const home = petHome();
++      syncHttpTtsProvider(home);
++      await clearVoiceCache(home);
++    },
++  });
 +}

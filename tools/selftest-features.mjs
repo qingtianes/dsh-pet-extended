@@ -8,7 +8,7 @@ import { readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { chromium } from 'playwright'
 
 const PET = 'http://127.0.0.1:18755'
-const HOME = 'E:/DHS/dafeiyu-pet-047/test-home'
+const HOME = 'F:/dsh-pet-extended/test-home'
 const rt = JSON.parse(readFileSync(`${HOME}/dsh-pet/standalone-runtime.json`, 'utf8'))
 const TOKEN = rt.token
 
@@ -68,7 +68,7 @@ await page.waitForTimeout(6000)
     volRange: !!document.getElementById('g-voice-volume'),
     warnLine: [...document.querySelectorAll('.status')].some((e) => e.textContent.includes('未做测试')),
   }))
-  ok('结构', '10 张卡片、顺序与上游一致', d.cards.length === 10, d.cards.join('/'))
+  ok('结构', '13 张卡片、顺序与上游 0.4.14 一致', d.cards.length === 13, d.cards.join('/'))
   ok('结构', '桥插件卡存在且标题正确', d.bridgeTitle === '连接 DSH 桥插件', d.bridgeTitle)
   ok('结构', '状态灯是绿灯', (d.dot || '').includes('isOk'), d.dot)
   ok('结构', '默认对话是两个单选', d.dialogRadios === 2, String(d.dialogRadios))
@@ -125,49 +125,76 @@ await page.waitForTimeout(6000)
   ok('对话方式', 'own 模式能自己回（配了模型）或明确报未配置', typeof ownChat.json?.ok === 'boolean', why(ownChat.json).slice(0, 90))
 }
 
-/* ───────── 6. TTS（默认免费 edge）───────── */
+/* ───────── 6. TTS（不破坏用户现有配置：先备份 voice.json，测完原样恢复）───────── */
 {
-  const v = await api('/standalone-ai/voice')
-  ok('TTS', '当前服务商=内置 edge', (v.json?.providerId || '') === '', why(v.json?.providerId))
-  const sp = await fetch(PET + '/dsh-pet-7340/voice/speak?pet=main&surface=any', {
-    method: 'POST',
-    headers: { 'X-DSH-Pet-Token': TOKEN, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text: '自检的一句话', pet: 'main', surface: 'any' }),
-  })
-  const bytes = (await sp.arrayBuffer()).byteLength
-  ok('TTS', 'edge 合成返回音频', sp.status === 200 && bytes > 3000, `${sp.status} · ${bytes}B · ${sp.headers.get('content-type')}`)
+  const voiceFile = `${HOME}/dsh-pet/voice.json`
+  const origVoiceRaw = existsSync(voiceFile) ? readFileSync(voiceFile, 'utf8') : null
+  try {
+    const v = await api('/standalone-ai/voice')
+    ok('TTS', '语音配置接口可读', typeof v.json?.providerId === 'string', why(v.json?.providerId))
+    const sp = await fetch(PET + '/dsh-pet-7340/voice/speak?pet=main&surface=any', {
+      method: 'POST',
+      headers: { 'X-DSH-Pet-Token': TOKEN, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: '自检的一句话', pet: 'main', surface: 'any' }),
+    })
+    const bytes = (await sp.arrayBuffer()).byteLength
+    ok('TTS', '当前服务商合成返回音频', sp.status === 200 && bytes > 3000, `${sp.status} · ${bytes}B · ${sp.headers.get('content-type')}`)
 
-  const sw = await api('/standalone-ai/voice', 'POST', { providerId: 'openai_tts', fields: { apiKey: 'sk-test', model: 'tts-1', voice: 'alloy' } })
-  const v2 = await api('/standalone-ai/voice')
-  ok('TTS', '切第三方后落盘且密钥打码', v2.json?.providerId === 'openai_tts' && v2.json?.fields?.apiKey === '__SAVED__', why(v2.json))
-  void sw
-  await api('/standalone-ai/voice', 'POST', { providerId: '', fields: {} })
-  const v3 = await api('/standalone-ai/voice')
-  ok('TTS', '切回内置后配置清空', (v3.json?.providerId || '') === '', why(v3.json))
+    const sw = await api('/standalone-ai/voice', 'POST', { providerId: 'openai_tts', fields: { apiKey: 'sk-test', model: 'tts-1', voice: 'alloy' } })
+    const v2 = await api('/standalone-ai/voice')
+    ok('TTS', '切第三方后落盘且密钥打码', v2.json?.providerId === 'openai_tts' && v2.json?.fields?.apiKey === '__SAVED__', why(v2.json))
+    void sw
+    await api('/standalone-ai/voice', 'POST', { providerId: '', fields: {} })
+    const v3 = await api('/standalone-ai/voice')
+    ok('TTS', '切回内置后 providerId 清空且保留分槽档案', (v3.json?.providerId || '') === '' && !!v3.json?.profiles?.openai_tts, why(v3.json))
+  } finally {
+    if (origVoiceRaw !== null) {
+      writeFileSync(voiceFile, origVoiceRaw, 'utf8')
+      const orig = JSON.parse(origVoiceRaw)
+      await api('/standalone-ai/voice', 'POST', {
+        providerId: orig.providerId || '',
+        fields: Object.fromEntries(Object.entries(orig.fields || {}).map(([k, v]) => [k, k === 'apiKey' || k === 'subscriptionKey' ? '__SAVED__' : v])),
+      })
+    }
+  }
 }
 
-/* ───────── 7. STT（默认用 DSH 的识别）───────── */
+/* ───────── 7. STT（不破坏用户现有配置：先备份 speech.json，测完原样恢复）───────── */
 {
-  const s = await api('/standalone-ai/speech')
-  ok('STT', '当前识别=本机 DSH', (s.json?.providerId || 'dsh_local') === 'dsh_local', why(s.json?.providerId))
-  // 造一段静音 WAV
-  const sr = 16000
-  const n = 8000
-  const data = Buffer.alloc(n * 2)
-  const h = Buffer.alloc(44)
-  h.write('RIFF', 0); h.writeUInt32LE(36 + data.length, 4); h.write('WAVE', 8)
-  h.write('fmt ', 12); h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22)
-  h.writeUInt32LE(sr, 24); h.writeUInt32LE(sr * 2, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34)
-  h.write('data', 36); h.writeUInt32LE(data.length, 40)
-  const b64 = Buffer.concat([h, data]).toString('base64')
-  const hear = await api('/dsh-pet-7340/voice/hear', 'POST', { audio: b64, format: 'wav', language: 'zh' })
-  ok('STT', '走 DSH 识别返回 ok', hear.json?.ok === true, why(hear.json))
-  ok('STT', '静音得到空文本（正确结果）', String(hear.json?.text || '') === '', why(hear.json?.text))
-  const sw2 = await api('/standalone-ai/speech', 'POST', { providerId: 'whisper', fields: { apiKey: 'sk-test', model: 'whisper-1' } })
-  const s2 = await api('/standalone-ai/speech')
-  ok('STT', '切 whisper 后落盘且密钥打码', s2.json?.providerId === 'whisper' && s2.json?.fields?.apiKey === '__SAVED__', why(s2.json))
-  void sw2
-  await api('/standalone-ai/speech', 'POST', { providerId: 'dsh_local', fields: {} })
+  const speechFile = `${HOME}/dsh-pet/speech.json`
+  const origSpeechRaw = existsSync(speechFile) ? readFileSync(speechFile, 'utf8') : null
+  try {
+    const s = await api('/standalone-ai/speech')
+    ok('STT', '当前识别=本机 DSH', (s.json?.providerId || 'dsh_local') === 'dsh_local', why(s.json?.providerId))
+    // 造一段静音 WAV
+    const sr = 16000
+    const n = 8000
+    const data = Buffer.alloc(n * 2)
+    const h = Buffer.alloc(44)
+    h.write('RIFF', 0); h.writeUInt32LE(36 + data.length, 4); h.write('WAVE', 8)
+    h.write('fmt ', 12); h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22)
+    h.writeUInt32LE(sr, 24); h.writeUInt32LE(sr * 2, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34)
+    h.write('data', 36); h.writeUInt32LE(data.length, 40)
+    const b64 = Buffer.concat([h, data]).toString('base64')
+    const hear = await api('/dsh-pet-7340/voice/hear', 'POST', { audio: b64, format: 'wav', language: 'zh' })
+    ok('STT', '走 DSH 识别返回 ok', hear.json?.ok === true, why(hear.json))
+    ok('STT', '静音得到空文本（正确结果）', String(hear.json?.text || '') === '', why(hear.json?.text))
+    const sw2 = await api('/standalone-ai/speech', 'POST', { providerId: 'whisper', fields: { apiKey: 'sk-test', model: 'whisper-1' } })
+    const s2 = await api('/standalone-ai/speech')
+    ok('STT', '切 whisper 后落盘且密钥打码', s2.json?.providerId === 'whisper' && s2.json?.fields?.apiKey === '__SAVED__', why(s2.json))
+    void sw2
+  } finally {
+    if (origSpeechRaw !== null) {
+      writeFileSync(speechFile, origSpeechRaw, 'utf8')
+      const orig = JSON.parse(origSpeechRaw)
+      await api('/standalone-ai/speech', 'POST', {
+        providerId: orig.providerId || 'dsh_local',
+        fields: Object.fromEntries(Object.entries(orig.fields || {}).map(([k, v]) => [k, k === 'apiKey' || k === 'subscriptionKey' ? '__SAVED__' : v])),
+      })
+    } else {
+      await api('/standalone-ai/speech', 'POST', { providerId: 'dsh_local', fields: {} })
+    }
+  }
 }
 
 /* ───────── 8. 音量（滑条 → PUT /config）───────── */

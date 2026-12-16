@@ -1,6 +1,6 @@
 # Patch 0003 —— 设置页「连接 DSH」：人能一键连上自己的小鱼
 #
-# 上游版本：dsh-pet 0.4.7
+# 上游版本：dsh-pet 0.4.14
 #
 # 落点：
 #   src/standalone/server/bridge-handler.ts   （新增）保存/读取桥连接
@@ -55,7 +55,7 @@ index e431e7f..7f7b923 100644
        path,
      );
 diff --git a/src/standalone/request-security.ts b/src/standalone/request-security.ts
-index 8edbd2a..7445dc9 100644
+index 8edbd2a..cf4ab85 100644
 --- a/src/standalone/request-security.ts
 +++ b/src/standalone/request-security.ts
 @@ -4,12 +4,13 @@
@@ -80,7 +80,7 @@ index 8edbd2a..7445dc9 100644
    if (req.method !== 'GET' && req.method !== 'HEAD') return false;
    if (['/standalone-ai/settings', '/shutdown'].includes(path)) return false;
 -  if (/^\/dsh-pet-\d+\/(?:whisper|chat)(?:\/|$)/.test(path)) return false;
-+  if (/^\/dsh-pet-\d+\/(?:whisper|chat|cursor|state|pose)(?:\/|$)/.test(path)) return false;
++  if (/^\/dsh-pet-\d+\/(?:whisper|chat|cursor|state|pose|notes|todos|attachment|menu\/events|config\/meta)(?:\/|$)/.test(path)) return false;
    return (
      [
        '/',
@@ -157,10 +157,10 @@ index 8edbd2a..7445dc9 100644
        // 既不是 null 也不是省略，漏掉它会让打包应用的字体一律 403。
 diff --git a/src/standalone/server/bridge-handler.ts b/src/standalone/server/bridge-handler.ts
 new file mode 100644
-index 0000000..ead593f
+index 0000000..9c218c4
 --- /dev/null
 +++ b/src/standalone/server/bridge-handler.ts
-@@ -0,0 +1,398 @@
+@@ -0,0 +1,401 @@
 +/**
 + * 「连接 DSH」的服务端处理器：把设置页填的地址 + 6 位配对码变成一条可用的桥连接。
 + *
@@ -177,15 +177,16 @@ index 0000000..ead593f
 + */
 +import { type IncomingMessage, type ServerResponse } from 'node:http'
 +import { readFile, writeFile, mkdir, rm } from 'node:fs/promises'
-+import { homedir } from 'node:os'
 +import { join } from 'node:path'
 +import { rejectRequest } from '../request-security.ts'
 +import { sendJson } from './respond.ts'
 +// [PATCH 0006] 连接自愈：DSH 端口每次重启都变，保存的地址会悄悄失效
 +import { repairBridge, checkBridge } from './bridge-repair.ts'
++import { notifyBridgeReadyIfAlive, resetBridgeReady } from '../../host/bridge-ready.ts'
 +import { dialogModePath, type DialogMode } from '../../host/dialog-mode.ts'
-+// [PATCH] dshHomeDir：`<DSH_HOME>/dsh-pet` 的唯一来源（与 cli.ts / app/main.ts 同口径）
-+import { dshHomeDir } from '../../host/helper-process.ts'
++// [PATCH] dshHomeDir + currentPetDataDir：与 0.4.14 宿主及便携目录同口径
++import { dshHomeDir } from '../../host/dsh-home.ts'
++import { currentPetDataDir } from '../../host/pet-data-location.ts'
 +
 +/**
 + * [PATCH] 工具通道自检：**桥 → 桌宠的写接口**需要 x-dsh-pet-token。
@@ -232,7 +233,7 @@ index 0000000..ead593f
 + * 口径与 cli.ts、app/main.ts 一致：都在 dshHomeDir() 下的 `dsh-pet/`。
 + */
 +function petHome(): string {
-+  return join(dshHomeDir(), 'dsh-pet')
++  return currentPetDataDir(dshHomeDir())
 +}
 +
 +/** 桥连接配置（`<DSH_HOME>/dsh-pet/bridge.json`），被 host/bridge-client 读。 */
@@ -553,18 +554,20 @@ index 0000000..ead593f
 +      return
 +    }
 +
-+    // 配对即授权：把本机令牌一起交上去，两个通道同时通（失败不影响连接成功）
++    // 配对即授权：把本机令牌一起交上去，并清掉就绪报到退避锁立即补报 /ready
 +    await registerToken(base, secret, security)
++    resetBridgeReady()
++    void notifyBridgeReadyIfAlive(petHome()).catch(() => {})
 +
 +    sendJson(res, 200, { ok: true, url: base })
 +  }
 +}
 diff --git a/src/standalone/server/bridge-repair.ts b/src/standalone/server/bridge-repair.ts
 new file mode 100644
-index 0000000..a2363f5
+index 0000000..f9103d3
 --- /dev/null
 +++ b/src/standalone/server/bridge-repair.ts
-@@ -0,0 +1,186 @@
+@@ -0,0 +1,173 @@
 +/**
 + * 桥连接的自愈：验证 + 自动重新发现端口。
 + *
@@ -582,8 +585,9 @@ index 0000000..a2363f5
 + * @module dsh-pet/src/standalone/server/bridge-repair
 + */
 +import { readFile, writeFile, mkdir } from 'node:fs/promises'
-+import { homedir } from 'node:os'
 +import { join } from 'node:path'
++import { dshHomeDir } from '../../host/dsh-home.ts'
++import { currentPetDataDir } from '../../host/pet-data-location.ts'
 +
 +/** 探测超时：本机回环，给 1.2 秒足够 */
 +const PROBE_TIMEOUT_MS = 1200
@@ -593,10 +597,9 @@ index 0000000..a2363f5
 +/** 扫描单次超时 */
 +const SCAN_TIMEOUT_MS = 800
 +
-+/** dsh-pet 用户数据目录 */
++/** dsh-pet 用户数据目录（与 0.4.14 宿主同口径，兼容 DSH_PET_DATA_DIR 便携模式） */
 +export function petHome(): string {
-+  const root = process.env.DSH_HOME?.trim() || join(homedir(), '.dsh')
-+  return join(root, 'dsh-pet')
++  return currentPetDataDir(dshHomeDir())
 +}
 +
 +/** bridge.json 路径 */
@@ -640,19 +643,6 @@ index 0000000..a2363f5
 +  } catch {
 +    return false
 +  }
-+}
-+
-+/** 按批扫一段端口 */
-+async function scanRange(from: number, to: number): Promise<number> {
-+  for (let start = from; start <= to; start += SCAN_BATCH) {
-+    const end = Math.min(start + SCAN_BATCH - 1, to)
-+    const ports: number[] = []
-+    for (let p = start; p <= end; p += 1) ports.push(p)
-+    const hits = await Promise.all(ports.map((p) => portHasBridge(p)))
-+    const idx = hits.findIndex((v) => v)
-+    if (idx >= 0) return ports[idx]
-+  }
-+  return 0
 +}
 +
 +/**
@@ -987,10 +977,10 @@ index 1c37acd..42462f1 100644
    else sendJson(res, 500, { error: '本机服务暂时无法处理请求' });
  }
 diff --git a/src/standalone/settings-page.ts b/src/standalone/settings-page.ts
-index f18b1b1..35bc01b 100644
+index eff13ef..1f5bff8 100644
 --- a/src/standalone/settings-page.ts
 +++ b/src/standalone/settings-page.ts
-@@ -3,23 +3,28 @@
+@@ -3,12 +3,16 @@
   *
   * 只在本机回环上由 ./server 提供；不包含构建步骤，也不依赖外部 CDN。
   * 必须始终成立：脚本从地址片段读一次令牌后立刻清掉片段；页面不内联脚本与样式，
@@ -999,13 +989,16 @@ index f18b1b1..35bc01b 100644
   */
 +import { readFileSync } from 'node:fs';
 +import { join } from 'node:path';
-+import { dshHomeDir } from '../host/helper-process.ts';
++import { dshHomeDir } from '../host/dsh-home.ts';
++import { currentPetDataDir } from '../host/pet-data-location.ts';
  import { CORNER_SET } from '../host/config/constants.ts';
- import { VOICES } from '../host/voice/voices.ts';
+ import { EDGE_PROVIDER, EDGE_PROVIDER_ID } from '../host/voice/builtin-edge.ts';
+ import { limitedVoiceId } from '../host/voice/types.ts';
+ import { VOICES, DEFAULT_VOICE } from '../host/voice/voices.ts';
  import { LOGO_URL } from '../shared/avatar.ts';
  import { PET_DISPLAYS } from '../shared/config.ts';
- import { ROUTE_SEGMENT } from '../shared/constants.ts';
- import { DEFAULT_FONT, FONT_PRESETS } from '../shared/fonts.ts';
+@@ -17,12 +21,14 @@ import { DEFAULT_FONT, FONT_PRESETS } from '../shared/fonts.ts';
+ import { POWERCONTEXT_MEMORY_ID } from '../shared/memory.ts';
  import { DEFAULT_PHYSICS } from '../shared/physics.ts';
  import { DEFAULT_WEIGHTS } from '../shared/weights.ts';
  import { aiScript } from './settings-page/script/ai.ts';
@@ -1019,7 +1012,7 @@ index f18b1b1..35bc01b 100644
  import { overlayScript } from './settings-page/script/overlay.ts';
  import { petCardScript } from './settings-page/script/pet-card.ts';
  import { petsScript } from './settings-page/script/pets.ts';
-@@ -29,12 +34,39 @@ import { settingsStyle } from './settings-page/style.ts';
+@@ -32,12 +38,39 @@ import { settingsStyle } from './settings-page/style.ts';
  
  export { settingsPage, settingsStyle };
  
@@ -1033,9 +1026,9 @@ index f18b1b1..35bc01b 100644
 + * 地址在**渲染脚本时**就拼好（读 bridge.json），前端不用再动态改 DOM。
 + * 没配对就不加括号 —— 不显示假地址。
 + */
-+/** dsh-pet 的用户数据目录（与 bridge-handler 同口径） */
++/** dsh-pet 的用户数据目录（与 0.4.14 宿主及 bridge-handler 同口径） */
 +function petHomeDir(): string {
-+  return join(dshHomeDir(), 'dsh-pet');
++  return currentPetDataDir(dshHomeDir());
 +}
 +
 +function sttProvidersWithConnectedDsh(): ReadonlyArray<(typeof STT_PROVIDERS)[number]> {
@@ -1057,9 +1050,9 @@ index f18b1b1..35bc01b 100644
  export const settingsScript = [
    '(function () {',
    coreScript(ROUTE_SEGMENT, {
-     voices: VOICES.map((voice) => ({ id: voice.id, name: voice.name, tag: voice.tag })),
-     fonts: FONT_PRESETS.map((preset) => preset.id),
-@@ -46,13 +78,14 @@ export const settingsScript = [
+     voices: VOICES.map((voice) => ({
+       id: limitedVoiceId(EDGE_PROVIDER_ID, voice.id),
+@@ -56,13 +89,14 @@ export const settingsScript = [
    }),
    widgetsScript(),
    overlayScript(),
@@ -1076,10 +1069,10 @@ index f18b1b1..35bc01b 100644
    '})();',
  ].join('\n');
 diff --git a/src/standalone/settings-page/chrome.ts b/src/standalone/settings-page/chrome.ts
-index 8e00556..92c89fb 100644
+index 2e5e1e1..345c89b 100644
 --- a/src/standalone/settings-page/chrome.ts
 +++ b/src/standalone/settings-page/chrome.ts
-@@ -27,24 +27,34 @@ export const settingsPage = `<!doctype html>
+@@ -27,12 +27,22 @@ export const settingsPage = `<!doctype html>
  <div class="topbar"><h1 class="pageTitle" id="page-title">对话</h1><span class="dirty" id="dirty" hidden>有未保存的改动</span></div>
  <div class="options">
  <section class="panel" id="panel-config" role="tabpanel" aria-labelledby="tab-config" hidden>
@@ -1099,11 +1092,13 @@ index 8e00556..92c89fb 100644
  <form id="settings" aria-describedby="privacy">
  <div class="card"><div class="cardHead"><h2 class="cardTitle">模型连接</h2></div>
  <p class="cardHint">独立模式自己连服务商，不经过 DSH；所有配置只保存在当前机器。</p>
+ <div class="field"><span class="fieldLabel" id="service-label">服务商</span><div id="service-host"></div><p class="fieldHint" id="service-note">选定后自动填好协议与地址，密钥和模型按服务分开保存，换服务不会互相覆盖。自定义服务商没有余额接口。</p></div>
  <div class="field"><span class="fieldLabel" id="protocol-label">接口协议</span><div id="protocol-host"></div></div>
  <div class="field"><label for="baseUrl">接口地址（Base URL）</label><input id="baseUrl" name="baseUrl" type="url" placeholder="https://example.com/v1" maxlength="2048" spellcheck="false" aria-describedby="endpoint-note"><p class="fieldHint" id="endpoint-note">服务商提供的基础接口地址，支持 HTTP 与 HTTPS，通常以 /v1 结尾。不要把密钥放进地址。</p></div>
- <div class="field"><label for="model">模型名称</label><div class="combo" id="model-combo"><input id="model" name="model" type="text" maxlength="200" placeholder="填写或拉取服务商的模型 ID，例如 deepseek-chat" spellcheck="false" aria-describedby="model-note"><button id="model-toggle" class="comboToggle" type="button" aria-label="拉取并选择模型" aria-haspopup="listbox" aria-expanded="false"></button></div><p class="fieldHint" id="model-note">可以直接手填；点右侧箭头向端点拉取可用列表后选择。拉取只用本次填写的地址与密钥，不会保存。</p><p class="status" id="model-result" role="status" aria-live="polite"></p></div>
- <div class="field"><label for="apiKey">API 密钥 <span class="hintInline" id="key-state">尚未读取</span></label><input id="apiKey" name="apiKey" type="password" autocomplete="new-password" maxlength="8192" placeholder="留空保留已保存的密钥" aria-describedby="key-note"><div class="keyActions" id="key-actions" hidden><button id="key-delete" class="btn ghost" type="button">删除已保存的密钥</button></div><p id="key-note" class="fieldHint">密钥只写入本机配置，不会回显。留空会保留旧密钥，要彻底删除请点上面的按钮。</p></div>
- <div class="field"><span class="fieldLabel" id="balance-provider-label">余额查询服务商</span><div id="balance-provider-host"></div><p class="fieldHint" id="balance-provider-note">可选：选定后可用上面保存的密钥查询余额，不选则不查询。余额接口只有 DeepSeek 官方、opencode Go 与 commandcode 提供，且密钥必须属于所选服务商。</p><div class="testRow"><button id="balance-btn" class="btn ghost" type="button" disabled>查询余额</button><span id="balance-result" class="status" role="status" aria-live="polite"></span></div></div>
+@@ -40,13 +50,13 @@ export const settingsPage = `<!doctype html>
+ <div class="field"><label for="apiKey"><span id="key-label">API 密钥</span> <span class="hintInline" id="key-state">尚未读取</span></label><input id="apiKey" name="apiKey" type="password" autocomplete="new-password" maxlength="8192" placeholder="留空保留已保存的密钥" aria-describedby="key-note"><div class="keyActions" id="key-actions" hidden><button id="key-delete" class="btn ghost" type="button">删除已保存的密钥</button></div><p id="key-note" class="fieldHint">密钥只写入本机配置，不会回显。留空会保留这个服务商已保存的那把；要彻底删除请点上面的按钮。</p></div>
+ <div class="field"><label for="deepseekApiKey">DeepSeek 语音密钥 <span class="hintInline" id="deepseek-key-state">尚未读取</span></label><input id="deepseekApiKey" name="deepseekApiKey" type="password" autocomplete="new-password" maxlength="4096" placeholder="留空保留已保存的密钥" aria-describedby="deepseek-key-note"><div class="keyActions" id="deepseek-key-actions" hidden><button id="deepseek-key-delete" class="btn ghost" type="button">删除已保存的语音密钥</button></div><p id="deepseek-key-note" class="fieldHint">只给 DeepSeek 语音合成与识别用，和上面的对话密钥分开存——对话走别家服务商时也能单独用 DeepSeek 语音。留空则依次沿用「服务商选 DeepSeek 官方时的那把密钥」，最后才回落 DSH 凭据。</p></div>
+ <div class="field"><p class="fieldHint" id="balance-note">余额查询默认跟随上方服务商，用的就是这家已保存的那把密钥；想单独指定别家，在「余额」卡里选（即配置 <code>main.balanceProvider</code>）。自定义服务商没有余额接口。</p><div class="testRow"><button id="balance-btn" class="btn ghost" type="button" disabled>查询余额</button><span id="balance-result" class="status" role="status" aria-live="polite"></span></div></div>
  <div class="testRow"><button id="test-btn" class="btn" type="button">测试连接</button><span id="test-result" class="status" role="status" aria-live="polite"></span></div>
  </div>
  <p id="privacy" class="fineprint">所有配置与密钥仅保存在当前机器。</p>
@@ -1116,10 +1111,10 @@ index 8e00556..92c89fb 100644
  <div class="pet-chat-host" id="pet-chat-root"></div>
  </section>
 diff --git a/src/standalone/settings-page/script/ai.ts b/src/standalone/settings-page/script/ai.ts
-index a7c8915..88e26c1 100644
+index 68c6976..a20eaf0 100644
 --- a/src/standalone/settings-page/script/ai.ts
 +++ b/src/standalone/settings-page/script/ai.ts
-@@ -156,13 +156,14 @@ function wireTest(testBtn, testResult) {
+@@ -267,13 +267,14 @@ function wireTest(testBtn, testResult) {
  }
  
  function wireSave(form, save, status) {
@@ -1130,12 +1125,12 @@ index a7c8915..88e26c1 100644
 +    // 按钮可能已被移除（统一成一个保存按钮）：所有访问都容忍 null
 +    if (save) save.disabled = true;
      setStatus(status, '正在保存到本机…');
-     const input = {
-       protocol: protocolSelect ? protocolSelect.getValue() : 'openai-compatible',
-       baseUrl: byId('baseUrl').value.trim(),
-       model: byId('model').value.trim(),
-       balanceProvider: balanceSelect ? balanceSelect.getValue() : '',
-@@ -172,13 +173,13 @@ function wireSave(form, save, status) {
+     // 只提交当前服务商这一栏：别家的密钥与 profile 原样留在配置里。
+     const keys = {};
+     const typed = byId('apiKey').value;
+     if (typed) keys[serviceInfo(currentService).keyName] = typed;
+     const profiles = {};
+@@ -293,13 +294,13 @@ function wireSave(form, save, status) {
      try {
        populateAi(await aiRequest('POST', input));
        setStatus(status, '已保存到本机。', 'ok');
@@ -1152,10 +1147,10 @@ index a7c8915..88e26c1 100644
    wireModelPicker();
 diff --git a/src/standalone/settings-page/script/bridge.ts b/src/standalone/settings-page/script/bridge.ts
 new file mode 100644
-index 0000000..d127169
+index 0000000..488431b
 --- /dev/null
 +++ b/src/standalone/settings-page/script/bridge.ts
-@@ -0,0 +1,460 @@
+@@ -0,0 +1,436 @@
 +/**
 + * 设置页「连接 DSH」卡片的前端脚本。
 + *
@@ -1188,7 +1183,6 @@ index 0000000..d127169
 +    var codeEl = document.getElementById('bridge-code');
 +    var codeField = document.getElementById('bridge-code-field');
 +
-+    var dialogModeEl = document.getElementById('dialog-mode');
 +    var codeLink = document.getElementById('bridge-code-link');
 +    var pairUrlEl = document.getElementById('bridge-pair-url');
 +    var connectBtn = document.getElementById('bridge-connect');
@@ -1257,32 +1251,6 @@ index 0000000..d127169
 +      });
 +    }
 +
-+    var dialogMode = 'bridge';
-+    function paintDialogMode() {
-+      if (!dialogModeEl) return;
-+      var bs = dialogModeEl.querySelectorAll('button');
-+      for (var i = 0; i < bs.length; i += 1) {
-+        var on = bs[i].getAttribute('data-mode') === dialogMode;
-+        bs[i].setAttribute('aria-pressed', on ? 'true' : 'false');
-+      }
-+    }
-+
-+    if (dialogModeEl) {
-+      var mbs = dialogModeEl.querySelectorAll('button');
-+      for (var mi = 0; mi < mbs.length; mi += 1) {
-+        (function (btn) {
-+          btn.addEventListener('click', function () {
-+            var next = btn.getAttribute('data-mode') === 'own' ? 'own' : 'bridge';
-+            api('POST', { mode: next }).then(function (d) {
-+              if (d && d.ok) { dialogMode = next; paintDialogMode(); say('对话方式已改成：' + (next === 'own' ? '桌宠自己的 AI' : '跟她聊（DSH 会话）'), 'ok'); }
-+              else say((d && d.message) || '切换失败', 'err');
-+            }).catch(function (e) { say('切换失败：' + (e && e.message ? e.message : ''), 'err'); });
-+          });
-+        })(mbs[mi]);
-+      }
-+      paintDialogMode();
-+    }
-+
 +    function render(state) {
 +      if (state && state.connected) {
 +        setDot('ok');
@@ -1331,7 +1299,9 @@ index 0000000..d127169
 +      var was = where;
 +      where = next === 'remote' ? 'remote' : 'local';
 +      if (fromUser === true) userTouchedWhere = true;
-+      const dots = whereHost.querySelectorAll('input[name="bridge-where"]');
++      const dots = typeof whereHost.querySelectorAll === 'function'
++        ? whereHost.querySelectorAll('input[name="bridge-where"]')
++        : [];
 +      for (let i = 0; i < dots.length; i += 1) dots[i].checked = dots[i].value === where;
 +      hostField.hidden = where !== 'remote';
 +      // 从「这台电脑」切到「另一台电脑」时，端口要重置成桥的默认端口。
@@ -1463,7 +1433,7 @@ index 0000000..d127169
 +      if (document.hidden) return false;
 +      var panel = document.getElementById('panel-config');
 +      if (panel && panel.hidden) return false;       // 在「对话」页就完全不查
-+      if (document.querySelector('.selectMenu')) return false; // 有下拉展开着
++      if (typeof document.querySelector === 'function' && document.querySelector('.selectMenu')) return false; // 有下拉展开着
 +      if (isEditingBridgeInputs()) return false;     // 有人正在填东西
 +      return true;
 +    }
@@ -1490,7 +1460,6 @@ index 0000000..d127169
 +              return;
 +            }
 +          }
-+          if (state && (state.mode === 'own' || state.mode === 'bridge')) { dialogMode = state.mode; paintDialogMode(); }
 +          // 回填「DSH 在哪台机器」与端口。
 +          //
 +          // ⚠️ 只在**用户还没手动切过**时回填（2026-11-12 用户实测踩到）：
@@ -1532,8 +1501,10 @@ index 0000000..d127169
 +    document.addEventListener('visibilitychange', function () {
 +      if (!document.hidden) refreshBridgeStatus(false);
 +    });
-+    // 兜底定时复查（30 秒一次；查询本身有 checking 互斥，不会叠加）
-+    setInterval(function () { refreshBridgeStatus(false); }, 4000);
++    // 兜底定时复查（查询本身有 checking 互斥，不会叠加）
++    if (typeof setInterval === 'function') {
++      setInterval(function () { refreshBridgeStatus(false); }, 4000);
++    }
 +
 +    hostEl.addEventListener('input', function () { syncCodeVisibility(); });
 +

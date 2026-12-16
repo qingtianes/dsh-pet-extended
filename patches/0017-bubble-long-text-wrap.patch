@@ -1,6 +1,6 @@
-# Patch 0017 —— 修长回复/长链接撑出气泡白底（上游 0.4.7 布局 bug）
+# Patch 0017 —— 气泡按可用高度动态限行（--pet-bub-lines）+ 长文本折行保护
 #
-# 上游版本：dsh-pet 0.4.7
+# 上游版本：dsh-pet 0.4.14
 # 症状（主人 2026-11-17 截图）：她说的话一多、尤其带一条长 URL 时，整段文字
 #   比气泡白底还宽，一行行「跑出对话框」，链接那行最严重。短句不带长链接就正常。
 # 根因：对话回复/碎碎念/工作状态文本被塞进 .pet-bub-row（display:flex）。
@@ -18,10 +18,10 @@
 #   URL 折成两行（2026-11-17 实测通过）。
 
 diff --git a/runtime/electron-helper/index.html b/runtime/electron-helper/index.html
-index 7dbfefb..4fb672e 100644
+index 85d8a80..def4b75 100644
 --- a/runtime/electron-helper/index.html
 +++ b/runtime/electron-helper/index.html
-@@ -142,12 +142,33 @@
+@@ -179,12 +179,33 @@
        .pet-bub-row {
          display: flex;
          justify-content: space-between;
@@ -53,13 +53,13 @@ index 7dbfefb..4fb672e 100644
        .pet-bub-row > span {
          white-space: nowrap;
        }
-       .pet-bub-sub {
-         font-size: calc(var(--f) * 0.7692);
+       /* 档位行是连成一句的三段：space-between 只服务「标签 + 数值」两端对齐的行，
+          用在句子上会把换行后的首行顶成两段，中间空出一片。 */
 diff --git a/runtime/electron-helper/sprite.js b/runtime/electron-helper/sprite.js
-index 0e1fb8c..1693101 100644
+index e2c99ef..d88c0d5 100644
 --- a/runtime/electron-helper/sprite.js
 +++ b/runtime/electron-helper/sprite.js
-@@ -94,12 +94,21 @@ class PetSprite {
+@@ -100,12 +100,21 @@ class PetSprite {
      this.assetBase = BASE + '/thumb/' + encodeURIComponent(this.assetRoot) + '/';
  
      this.initPlayback(pet);
@@ -82,21 +82,17 @@ index 0e1fb8c..1693101 100644
      this.ac.abort();
      this.inputRegionMutation.disconnect();
 diff --git a/runtime/electron-helper/sprite/bubble.js b/runtime/electron-helper/sprite/bubble.js
-index d09c74e..6e8c6c7 100644
+index 791ce91..46074d3 100644
 --- a/runtime/electron-helper/sprite/bubble.js
 +++ b/runtime/electron-helper/sprite/bubble.js
-@@ -100,20 +100,25 @@ Object.assign(PetSprite.prototype, {
-       this.syncInputBusy(); // 气泡没了 → 撤销它的控件矩形与 busy 标记（否则整窗还留着可点区域）
-       return;
+@@ -141,18 +141,22 @@ Object.assign(PetSprite.prototype, {
      }
      this.bubble.innerHTML = '';
+     // 档位气泡的宽度开关只属于本次渲染：先清掉，避免从余额切到其它 slot 时残留
+     this.bubble.classList.remove('is-tier');
      if (slot === 'work') {
        const line = document.createElement('div');
--      line.className = 'pet-bub-row';
-+      // [PATCH 0017] 纯文本行必须是块级，不能套 .pet-bub-row（flex）：
-+      // flex 的匿名文本项最小宽度=最长不可断词（如一条 URL），缩不下去会把整段文字
-+      // 撑得比气泡白底还宽（表现为「话多了跑出对话框」）。块级按气泡宽度自然折行，
-+      // 配合 .pet-bubble 的 overflow-wrap:break-word 断长链接。余额行才需要 flex。
++      // [PATCH 0017] 挂 .pet-bub-line 供 index.html 做长回复行数钳制（--pet-bub-lines）
 +      line.className = 'pet-bub-line';
        line.textContent = this.workText;
        this.bubble.appendChild(line);
@@ -104,8 +100,7 @@ index d09c74e..6e8c6c7 100644
        // 配图（shared 生成的 <img> + 共用样式）：先看图再读话
        if (whisperImg) this.bubble.appendChild(whisperImg);
        const line = document.createElement('div');
--      line.className = 'pet-bub-row';
-+      // [PATCH 0017] 同 work：对话回复/碎碎念走这里，长文本+链接必须块级折行
++      // [PATCH 0017] 同 work：挂 .pet-bub-line 供 index.html 做长回复行数钳制（--pet-bub-lines）
 +      line.className = 'pet-bub-line';
        line.textContent = this.whisperView[0]?.text ?? '';
        this.bubble.appendChild(line);
@@ -113,24 +108,3 @@ index d09c74e..6e8c6c7 100644
        const voice = S.getVoiceState();
        if (voice !== 'idle') {
          S.injectMemeBubbleCss(); // 角标样式与配图同一份 CSS，两端共用
-@@ -217,15 +222,18 @@ Object.assign(PetSprite.prototype, {
-               ]),
-             );
-             this.bubble.appendChild(box);
-             continue;
-           }
-           const div = document.createElement('div');
-+          // [PATCH 0017 补漏 2026-11-22] r.text 是纯文本，同样不能用 .pet-bub-row（flex）：
-+          // flex 的匿名文本项最小宽度 = 最长不可断词（一条 URL），会顶破气泡白底。
-+          // 这是 0017 只改了 work/whisper 两个槽、漏掉这里造成的同类问题。
-           if (r.role === 'error') div.className = 'pet-bub-err';
--          else if (r.role === 'sub') div.className = 'pet-bub-row pet-bub-sub';
--          else div.className = 'pet-bub-row';
-+          else if (r.role === 'sub') div.className = 'pet-bub-line pet-bub-sub';
-+          else div.className = 'pet-bub-line';
-           div.textContent = r.text;
-           this.bubble.appendChild(div);
-         }
-       }
-     }
-     this.bubble.classList.add('is-on');

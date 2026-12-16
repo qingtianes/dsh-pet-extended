@@ -4,37 +4,36 @@
 
 ---
 
-## 现有补丁（18 个，按序 apply）
+## 现有补丁（19 个，适配 `dsh-pet@0.4.14`，按序 apply）
 
 | 文件 | 内容 |
 |---|---|
-| `0001-chat-panel-missing-t.patch` | 修「对话」面板空白（漏注入 `t`） |
-| `0002-bridge-chat.patch` | 把对话交给「绑定的那个会话」（桥） |
-| `0003-bridge-ui.patch` | 设置页「连接 DSH」：本机一键 / 内网自动 / 公网填码 + 端口自愈 |
-| `0004-http-tts.patch` | 11 家第三方 TTS（含 `setup.ts` 接线、`ws` 依赖） |
-| `0005-voice-ui.patch` | 设置页「语音朗读」「语音识别」：选服务商→填字段→保存→试一下 |
-| `0006-http-stt.patch` | 3 家第三方 STT（whisper / xinference / mimo） |
-| `0007-bridge-stt-and-dialog-mode.patch` | 桥 STT + 对话框模式选择 |
-| `0008-settings-integration.patch` | 把语音/对话选项并入上游既有设置卡片 |
-| `0009-ready-beacon.patch` | 渲染端就绪信号 + 启动时自动修桥 |
+| `0002-bridge-chat.patch` | 把对话交给「绑定的那个会话」（桥），桥接模式下跳过本地记忆召回 |
+| `0003-bridge-ui.patch` | 设置页「连接 DSH」：本机一键 / 内网自动 / 公网填码 + 端口自愈 + 局域网安全边界 |
+| `0004-http-tts.patch` | 11 家第三方 TTS（含阿里云百炼克隆音色、`setup.ts` 接线、`ws` 依赖），融合 0.4.14 多槽注册表 |
+| `0005-voice-ui.patch` | 设置页「语音朗读」「语音识别」后端接口（按服务商分槽存盘、防串 Key、保存即热生效） |
+| `0006-http-stt.patch` | 3 家第三方 STT（whisper / xinference / mimo），融合 0.4.14 多槽注册表 |
+| `0007-bridge-stt-and-dialog-mode.patch` | 桥 STT（`bridge-dsh` 多槽实现）+ 对话方式选择 |
+| `0008-settings-integration.patch` | 把语音/对话选项并入上游既有设置卡片，保留 0.4.14 余额/环境/长期记忆卡 |
+| `0009-ready-beacon.patch` | 渲染端就绪信号 + 启动自愈连桥 + 多槽语音/识别路由接线 |
 | `0010-renderer-chat-timeout.patch` | 提高渲染端 `/chat` 超时（60s → 185s） |
-| `0012-poke.patch` | 三连戳 + `/poke` 代理 |
-| `0013-move-anim-timeline.patch` | 移动改由动画时间轴驱动（不再按速度估时） |
-| `0014-shot-cache-storage.patch` | 截图缓存在存储页可见 |
-| `0015-screenshot-scope.patch` | 新增 `screenshotScope` 设置 |
-| `0016-persistent-chat-box.patch` | 常驻聊天框窗口 + STT 走桥 |
-| `0017-bubble-long-text-wrap.patch` | 长回复/长链接折行 + 行数钳制（含 `sprite.js`） |
+| `0012-poke.patch` | 三连戳 + `/poke` 代理 + 异步跨机 `/cursor` 与 `/screenshot` |
+| `0013-move-anim-timeline.patch` | 移动改由动画时间轴驱动 + 右键对话发完即收窗 |
+| `0014-shot-cache-storage.patch` | 截图缓存在「卸载与存储」页可见 |
+| `0015-screenshot-scope.patch` | 新增 `screenshotScope` 与 `alwaysShowChatBox` 全局配置项 |
+| `0016-persistent-chat-box.patch` | 常驻聊天框独立窗口 + DSH 插件设置页多语言开关（不再侵入修改 `hear.ts`） |
+| `0017-bubble-long-text-wrap.patch` | 长回复/长链接折行 + 按可用高度限行（`--pet-bub-lines`） |
 | `0018-build-desktop-core-script.patch` | 补齐上游缺失的 `scripts/build-desktop-core.mjs` |
-| `0019-missed-runtime-fixes.patch` | 补回漏网两个文件：`constants.js`（错误日志上限 50）+ `main/displays.js`（换屏后聊天框挪回屏内） |
+| `0019-missed-runtime-fixes.patch` | 补回 `constants.js`（错误日志上限 50）+ `main/displays.js`（换屏后聊天框挪回屏内） |
 | `0020-missing-build-configs.patch` | 补齐上游 tarball 漏发的 `tsdown.config.mjs` + `tsconfig.json` |
 | `0021-shared-core-bundle.patch` | 把 `shared-core.js`（Electron 实际加载的打包产物）纳入补丁 |
 
-> **编号说明**：`0011` 不存在，它的内容已合并进 `0013`（见 `docs/HANDBOOK.md`）。
+> **编号说明**：`0001` 已由上游 `0.4.14` 修复并移除；`0011` 不存在，其内容已合并进 `0013`（见 `docs/HANDBOOK.md`）。
 >
 > **规则**：同一个文件只出现在最早那个补丁里（如 `setup.ts` 在 0004、`listener.ts` 在 0003），
 > 后面新增功能的补丁只带新文件。这样按序 `git apply` 才不会冲突。
 >
-> **当前覆盖**：20 个补丁共 87 个文件条目，与上游源码逐字一致。
+> **当前覆盖**：19 个补丁覆盖全部 86 个改动/新增文件，整树自检校验 `src/`、`runtime/`、`scripts/` 与顶层配置 0 差异。
 
 ---
 
@@ -42,13 +41,13 @@
 
 ```powershell
 # 1. 取上游源码（npm 包自带 src/，不用 clone 仓库）
-npm pack dsh-pet@0.4.7 --registry=https://registry.npmmirror.com
-tar -xzf dsh-pet-0.4.7.tgz            # 得到 package/
+npm pack dsh-pet@0.4.14 --registry=https://registry.npmmirror.com
+tar -xzf dsh-pet-0.4.14.tgz            # 得到 package/
 
 # 2. 进源码目录
 cd package
 
-# 3. 按顺序打补丁（18 个）
+# 3. 按顺序打补丁（19 个）
 Get-ChildItem ..\patches\*.patch | Sort-Object Name | ForEach-Object {
   git apply --check $_.FullName
   if ($LASTEXITCODE -eq 0) { git apply $_.FullName } else { Write-Host "冲突: $($_.Name)" -ForegroundColor Red }
@@ -74,13 +73,13 @@ node lib/standalone.js --port 18755
 
 ```powershell
 cd package
-git apply --check ..\patches\0001-chat-panel-missing-t.patch
+git apply --check ..\patches\0002-bridge-chat.patch
 ```
 
 - **exit 0** → 直接打
-- **失败** → 上游动过这个文件，看 `.rej` 或手动比对：
+- **失败** → 上游动过这个文件，用 `pwsh -File tools\check-upstream-rebase.ps1 -NewVersion <新版本>` 摸底，或看 `.rej` 手工合：
   ```powershell
-  git apply --reject ..\patches\0001-chat-panel-missing-t.patch
+  git apply --reject ..\patches\0002-bridge-chat.patch
   # 生成 *.rej，按里面的 hunk 手工合
   ```
 
@@ -89,7 +88,7 @@ git apply --check ..\patches\0001-chat-panel-missing-t.patch
 ```powershell
 # 在本项目根目录（不是 package/）
 node tools\gen-patches.mjs
-# 会做：逐补丁生成 + 逐文件一致性检查 + 整树自检（打完补丁的结果 vs 我们的 src）
+# 会做：逐补丁生成 + 重复归属校验 + 全目录整树自检（src/、runtime/、scripts/ 与顶层配置）
 # 全部通过会打印「✓ 完全一致（能 apply 就等于能用）」
 ```
 
@@ -103,9 +102,8 @@ node tools\gen-patches.mjs
    trailing whitespace 甚至打不上
 4. **头部写清**：上游版本、现象、原因、修法、应用命令、验证方法
 5. **必须实测**：构建通过 + 运行时行为验证（截图/日志），把结论写进头部
-6. **新增文件必须同时进 `RUNTIME_PATCHED_FILES`**（`tools/gen-patches.mjs`），
-   否则自检不会覆盖它 —— 历史上 `sprite.js`、`constants.js`、`main/displays.js`
-   都是这样漏掉的
+6. **全树自检自动覆盖 `src/`、`runtime/`、`scripts/` 与顶层配置**（`tools/gen-patches.mjs`），
+   任意改动只要没归属进某个补丁就会立刻报错退出，不会再出现历史上的漏网文件。
 
 ---
 

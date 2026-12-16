@@ -15,54 +15,34 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, cpSync, writeFileSync, mkdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 
-const PRISTINE = 'E:/DHS/_ref/dsh-pet-npm/package'
-const PATCHED = 'E:/DHS/dafeiyu-pet-047/upstream'
-const OUT_DIR = 'E:/DHS/dafeiyu-pet-047/patches'
+const REPO_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)))
 
-/** 补丁定义：一个补丁 = 一组文件 + 头部说明 */
+function argValue(flag, fallback) {
+  const idx = process.argv.indexOf(flag)
+  return idx >= 0 && process.argv[idx + 1] ? process.argv[idx + 1] : fallback
+}
+
+const PRISTINE = argValue('--pristine', process.env.DSH_PET_PRISTINE || path.join(REPO_ROOT, '_work', 'pristine-0.4.14'))
+const PATCHED = argValue('--patched', process.env.DSH_PET_PATCHED || path.join(REPO_ROOT, 'upstream'))
+const OUT_DIR = argValue('--out', path.join(REPO_ROOT, 'patches'))
+
+/** 补丁定义：一个补丁 = 一组文件 + 头部说明（0001 已由上游 0.4.14 修复并移除） */
 const PATCHES = [
-  {
-    id: '0001',
-    file: '0001-chat-panel-missing-t.patch',
-    files: ['src/standalone/settings-page/chat-mount.ts'],
-    header: `# Patch 0001 —— 独立模式「对话」面板空白（上游 bug）
-#
-# 上游版本：dsh-pet 0.4.7
-# 落点：src/standalone/settings-page/chat-mount.ts
-#
-# 现象：设置页「对话」整块空白。消息其实都写进了 <DSH_HOME>/dsh-pet/memory.json，
-#       GET /dsh-pet-7340/chat?pet=main 也能读到，只是界面渲染不出来。
-#
-# 原因：client/chat/runtime.ts 的 ChatPanelRuntime 要求 h / useState / useEffect /
-#       useRef / t 五个成员，而 chat-mount.ts 只注入了前四个（少 t = 文案翻译函数），
-#       又用 as unknown as 把类型检查绕过去了。面板首次渲染调 rt.t() 抛
-#       TypeError: t is not a function → React 整棵树崩 → #pet-chat-root 里空无一人。
-#
-# 修法：从 client/chat/locales 取字典（按浏览器语言挑一份），实现最小 t 并注入。
-#
-# 应用（在 dsh-pet 源码根目录）：
-#   git apply 0001-chat-panel-missing-t.patch
-#   npx tsdown
-#
-# 验证：重启独立模式，打开设置页「对话」，应看到标签、工具条与底部输入框
-#       （没有历史时显示「还没有聊过天」）；控制台不应再有 t is not a function。
-#
-# 已实测：git apply --check 干净、tsdown 构建通过、Playwright 确认渲染。
-`,
-  },
   {
     id: '0002',
     file: '0002-bridge-chat.patch',
     files: ['src/host/bridge-client.ts', 'src/host/plugin/chat-memory.ts', 'src/host/routes/chat.ts'],
     header: `# Patch 0002 —— 把对话交给「绑定的那个会话」（桥）
 #
-# 上游版本：dsh-pet 0.4.7
+# 上游版本：dsh-pet 0.4.14
 # 落点：src/host/bridge-client.ts（新增）
-#       src/host/plugin/chat-memory.ts（改 generateChat 那一段）
+#       src/host/plugin/chat-memory.ts（改对话生成分支，兼容 0.4.14 读写拆锁与长期记忆召回）
+#       src/host/routes/chat.ts（透传原始图片 rawImage）
 #
 # 为什么：独立模式自己存 memory.json、自己调模型 —— 那是一只全新的角色，
 #         不是用户养的那条有记忆的鱼。用户要「桌面上的她就是 QQ/DSH 里那个她」，
@@ -108,7 +88,7 @@ const PATCHES = [
     ],
     header: `# Patch 0003 —— 设置页「连接 DSH」：人能一键连上自己的小鱼
 #
-# 上游版本：dsh-pet 0.4.7
+# 上游版本：dsh-pet 0.4.14
 #
 # 落点：
 #   src/standalone/server/bridge-handler.ts   （新增）保存/读取桥连接
@@ -149,41 +129,29 @@ const PATCHES = [
       // 干净安装不会有 → 必须由我们在 package.json 里显式声明
       'package.json',
     ],
-    header: `# Patch 0004 —— 独立模式接上 11 家第三方 TTS
+    header: `# Patch 0004 —— 独立模式接上 11 家第三方 TTS（含阿里云百炼克隆音色，融合 0.4.14 多槽注册表）
 #
-# 上游版本：dsh-pet 0.4.7
+# 上游版本：dsh-pet 0.4.14
 #
-# 为什么：上游只内置微软 edge 一家。独立模式**不加载第三方插件**，
-# 插件里 voice.register 那条路在这里走不通 —— 想换嗓子只能自己挂。
+# 为什么：上游 0.4.14 内置了 Edge 与 DeepSeek 两家，但仍没有阿里云百炼克隆音色与
+# 其余第三方 HTTP TTS；独立模式不加载外部插件，需将自定义 TTS 同步进多槽注册表。
 #
 # 落点：
-#   src/host/voice/http-tts-impl.ts  （新增）通用 HTTP TTS：各家请求/响应差异在这里
-#   src/host/voice/http-tts.ts       （新增）读配置 + 包成上游认的 VoiceProvider
-#   src/host/plugin/setup.ts         （改）启动时看 <userRoot>/voice.json，有配置就挂上
+#   src/host/voice/http-tts-impl.ts  （新增）11 家第三方 HTTP / 百炼 WS 合成实现
+#   src/host/voice/http-tts.ts       （新增）读 voice.json + 同步/热切换多槽 VoiceProvider
+#   src/host/plugin/setup.ts         （改）启动时注册桥 STT 并同步 voice.json / speech.json
+#   package.json                     （改）显式声明 ws 依赖供阿里云百炼 WebSocket 使用
 #
 # 已接（11 家）：
-#   openai_tts / mimo_tts / minimax_tts / volcengine_tts / fishaudio_tts /
-#   elevenlabs_tts / azure_tts / gemini_tts / gsv_tts / gsvi_tts / edge_tts（转交内置）
-#
-# 未接（2 家）：
-#   dashscope_tts（阿里云百炼）—— WebSocket 协议，不在 HTTP 适配层
-#   genie_tts   —— 需要用户自己跑本地 onnx 模型服务
+#   dashscope_tts（阿里云百炼 WS 克隆音色）/ openai_tts / mimo_tts / minimax_tts /
+#   volcengine_tts / fishaudio_tts / elevenlabs_tts / azure_tts / gemini_tts /
+#   gsv_tts / gsvi_tts（内置留空时原生支持上游 Edge + DeepSeek 多音色）
 #
 # 配置：<DSH_HOME>/dsh-pet/voice.json
-#   { "providerId": "openai_tts",
-#     "fields": { "apiBase": "https://api.openai.com/v1", "apiKey": "sk-...", "voice": "alloy" } }
-#   文件不存在 / 坏了 / 字段缺 → 当作没配，照旧走内置 edge（未配置用户零影响）
-#
-# 坑（踩过）：各家适配器返回的是 { buffer, ext }，不是裸字节。
-# 按裸字节处理会得到长度 0，上游报 voice provider returned empty audio。
+#   文件不存在 / providerId 为空 → 原样走上游 Edge / DeepSeek（零影响）
+#   修改配置后通过 syncHttpTtsProvider + 清缓存热生效，不必重启。
 #
 # 应用：git apply 0004-http-tts.patch && npx tsdown
-#
-# 验证（不需要真 Key）：
-#   node mock-tts.mjs 18799        # 假 TTS 服务
-#   写 voice.json 指向它 → POST /dsh-pet-7340/voice/speak
-#   实测：HTTP 200、content-type audio/mpeg、1644 字节
-#
 `,
   },
   {
@@ -194,9 +162,9 @@ const PATCHES = [
       'src/standalone/server/voice-handler.ts',
       'src/standalone/server/speech-handler.ts',
     ],
-    header: `# Patch 0005 —— 设置页「语音朗读」「语音识别」：选完服务商就能用
+    header: `# Patch 0005 —— 设置页「语音朗读」「语音识别」后端接口（保存即热生效）
 #
-# 上游版本：dsh-pet 0.4.7
+# 上游版本：dsh-pet 0.4.14
 #
 # 为什么：0004 把 11 家 TTS 接进了运行时，但用户只能手写 voice.json —— 那不叫能用。
 # 这个补丁补上界面：选服务商 → 自动列该家需要的字段 → 保存 → 念一句试试（当场出声）。
@@ -227,9 +195,9 @@ const PATCHES = [
       'src/host/voice/http-stt-impl.ts',
       'src/host/voice/http-stt.ts',
     ],
-    header: `# Patch 0006 —— 独立模式接上 3 家第三方语音识别（STT）
+    header: `# Patch 0006 —— 独立模式接上 3 家第三方语音识别（STT，融合 0.4.14 多槽注册表）
 #
-# 上游版本：dsh-pet 0.4.7
+# 上游版本：dsh-pet 0.4.14
 #
 # 为什么必须打补丁：上游的识别来自「宿主自带的 speechToText」，而那只有 DSH 插件模式才有。
 # 独立模式里 BUILTIN_SPEECH_ID='dsh' 实际上不存在 —— 录音识别完全不通；
@@ -265,9 +233,9 @@ const PATCHES = [
       'src/host/voice/bridge-stt.ts',
       'src/host/dialog-mode.ts',
     ],
-    header: `# Patch 0007 —— 用「本机 DSH 的识别」当 STT + 对话方式可选
+    header: `# Patch 0007 —— 用「所连 DSH 的识别」当桥 STT（bridge-dsh 多槽实现）+ 对话方式可选
 #
-# 上游版本：dsh-pet 0.4.7
+# 上游版本：dsh-pet 0.4.14
 #
 # 两件事：
 #
@@ -299,9 +267,9 @@ const PATCHES = [
       'src/standalone/settings-page/script/boot.ts',
       'src/standalone/settings-page/style.ts',
     ],
-    header: `# Patch 0008 —— 把语音与对话开关并进上游原本的设置卡片
+    header: `# Patch 0008 —— 把语音与对话开关并进上游设置卡片（保留 0.4.14 余额/环境/记忆/DeepSeek 音色）
 #
-# 上游版本：dsh-pet 0.4.7
+# 上游版本：dsh-pet 0.4.14
 #
 # 之前的做法是另开「语音朗读」「语音识别」两张独立卡片 —— 结构是错的：
 # 上游**本来就有**「语音」卡片（globals.ts 的 voiceCard），那才是补语音输出的地方。
@@ -330,9 +298,9 @@ const PATCHES = [
       'src/host/routes/state.ts',
       'src/host/index.ts',
     ],
-    header: `# Patch 0009 —— 渲染端就绪报到 + 启动即自愈连桥
+    header: `# Patch 0009 —— 渲染端就绪报到 + 启动即自愈连桥 + 语音/识别多槽路由接线
 #
-# 上游版本：dsh-pet 0.4.7
+# 上游版本：dsh-pet 0.4.14
 #
 # 解决的现象：桌宠刚启动那十几秒，桥推来的气泡看不到。
 #   原因不是丢包 —— HTTP 能回 200，但 Electron 窗口还在加载、渲染端画不出来，
@@ -363,7 +331,7 @@ const PATCHES = [
     files: ['runtime/electron-helper/main/bridge.js', 'src/shared/chat/send.ts'],
     header: `# Patch 0010 —— 渲染端 /chat 请求超时从 45s 放宽到 185s
 #
-# 上游版本：dsh-pet 0.4.7
+# 上游版本：dsh-pet 0.4.14
 #
 # 现象：从桌宠对话框发消息，界面报「出错」（日志 'bridge request timeout'），
 #       但实际对话已经通了、气泡随后也出来了 —— 看起来自相矛盾。
@@ -382,9 +350,9 @@ const PATCHES = [
     id: '0012',
     file: '0012-poke.patch',
     files: ['src/host/routes/poke.ts', 'src/host/routes/index.ts', 'src/host/routes/local-resources.ts', 'runtime/electron-helper/sprite/input.js'],
-    header: `# Patch 0012 —— 戳一下（三连戳）+ 宿主 /poke 代理
+    header: `# Patch 0012 —— 戳一下（三连戳）+ 宿主 /poke 与本地资源代理
 #
-# 上游版本：dsh-pet 0.4.7
+# 上游版本：dsh-pet 0.4.14
 # 行为（复刻旧加强版）：
 #   · 5 秒内连戳 3 次才算"被戳了"（单击/双击只播点击回应动画）
 #   · 触发 → 渲染端 POST 宿主 /poke → 宿主转发 DSH 桥 POST /pet-bridge/poke
@@ -411,11 +379,10 @@ const PATCHES = [
       'runtime/electron-helper/sprite/playback.js',
       'runtime/electron-helper/sprite/menu.js',
       'runtime/electron-helper/events.js',
-      'src/host/anim.ts',
     ],
     header: `# Patch 0013 —— 移动按动画时间轴驱动（复刻 2026-11-09 定稿的移动系统）
 #
-# 上游版本：dsh-pet 0.4.7
+# 上游版本：dsh-pet 0.4.14
 # 背景：上游走路系统只插值 X（walk.ts 里 Y 恒取起始值），竖向/斜向只能"漂移"。
 #       旧加强版的做法是 moveByAnimation：位移按【动画元素的时间轴】推进，
 #       起手原地 → 迈步段推进 → 收势到位，两者同时结束。
@@ -463,7 +430,7 @@ const PATCHES = [
     files: ['src/host/storage-paths.ts', 'src/client/settings/locales/zh.ts', 'src/client/settings/locales/en.ts'],
     header: `# Patch 0014 —— 「卸载与存储」里显示读图截图缓存
 #
-# 上游版本：dsh-pet 0.4.7
+# 上游版本：dsh-pet 0.4.14
 # 背景：读图能力（pet_screenshot）会把整屏截图落在 %TEMP%\\dsh-pet-shots，
 #       虽然已按「保留最近 3 张 + 1 小时过期」自动清理，但用户在本机的
 #       「设置 → 卸载与存储」里应能看到这条路径、也能手动删。
@@ -482,9 +449,9 @@ const PATCHES = [
       'src/host/config/validate.ts',
       'src/standalone/settings-page/script/pets.ts',
     ],
-    header: `# Patch 0015 —— 聊天弹窗「截取屏幕」范围做成全局开关（所有屏 / 当前屏）
+    header: `# Patch 0015 —— 聊天弹窗「截取屏幕」范围与常驻对话框做成全局开关
 #
-# 上游版本：dsh-pet 0.4.7
+# 上游版本：dsh-pet 0.4.14
 # 需求（主人 2026-11-12）：桌宠设置 →「全局开关」卡片里加一项，跟「默认对话对象」同一张卡；
 #   多屏用户截全桌面，单屏/低配用户可切回只截当前屏。
 # 落点：
@@ -508,9 +475,8 @@ const PATCHES = [
       'runtime/electron-helper/main.js',
       'runtime/electron-helper/main/windows.js',
       'runtime/electron-helper/preload.js',
-      // —— 语音识别跟着桥走（这几个文件原本没有归属）——
-      'src/host/voice/hear.ts',
-      // —— DSH 插件设置页那个开关（原有文件里没有归属的部分）——
+      // —— DSH 插件设置页那个开关（原有文件里没有归属的部分；0.4.14 不再改 hear.ts）——
+      'src/client/settings.ts',
       'src/client/settings/config/http.ts',
       'src/client/settings/config/read.ts',
       'src/client/settings/global-card.ts',
@@ -521,9 +487,9 @@ const PATCHES = [
       'src/client/settings/locales/pt.ts',
       'src/client/settings/locales/ru.ts',
     ],
-    header: `# Patch 0016 —— 桌面常驻对话框（独立窗口）+ 语音识别跟着桥走
+    header: `# Patch 0016 —— 桌面常驻对话框（独立窗口）
 #
-# 上游版本：dsh-pet 0.4.7
+# 上游版本：dsh-pet 0.4.14
 # 需求（主人 2026-11-13）：
 #   1. 桌面上常驻一个对话输入框：可拖动、可关闭、外观与右键「对话」那个弹窗一致。
 #      它是**独立窗口**（不是挂在宠物窗口里的 DOM）—— 挂宠物身上会跟着宠物跑。
@@ -567,9 +533,9 @@ const PATCHES = [
       // [2026-11-22] 以前漏了：sprite.js 不在任何补丁、也不在自检里，导致它的改动进不去补丁而无人发现
       'runtime/electron-helper/sprite.js',
     ],
-    header: `# Patch 0017 —— 修长回复/长链接撑出气泡白底（上游 0.4.7 布局 bug）
+    header: `# Patch 0017 —— 气泡按可用高度动态限行（--pet-bub-lines）+ 长文本折行保护
 #
-# 上游版本：dsh-pet 0.4.7
+# 上游版本：dsh-pet 0.4.14
 # 症状（主人 2026-11-17 截图）：她说的话一多、尤其带一条长 URL 时，整段文字
 #   比气泡白底还宽，一行行「跑出对话框」，链接那行最严重。短句不带长链接就正常。
 # 根因：对话回复/碎碎念/工作状态文本被塞进 .pet-bub-row（display:flex）。
@@ -600,7 +566,7 @@ const PATCHES = [
     files: ['scripts/build-desktop-core.mjs'],
     header: `# Patch 0018 —— 补齐上游缺失的 build-desktop-core 脚本
 #
-# 上游版本：dsh-pet 0.4.7
+# 上游版本：dsh-pet 0.4.14
 #
 # 症状：npm 包里 package.json 有 "build:desktop-core": "node scripts/build-desktop-core.mjs"，
 #   但 scripts 目录只有 ensure-electron.mjs，没有 build-desktop-core.mjs。
@@ -631,7 +597,7 @@ const PATCHES = [
     ],
     header: `# Patch 0019 —— 补回两个漏网文件的修复
 #
-# 上游版本：dsh-pet 0.4.7
+# 上游版本：dsh-pet 0.4.14
 #
 # 症状：这两个文件的改动不在任何补丁里，全新安装后修复静默消失：
 #   · constants.js      __dshPetDebug.errors 无上限，长期运行（尤其渲染端
@@ -658,7 +624,7 @@ const PATCHES = [
     files: ['tsdown.config.mjs', 'tsconfig.json'],
     header: `# Patch 0020 —— 补齐上游 tarball 漏发的构建配置
 #
-# 上游版本：dsh-pet 0.4.7
+# 上游版本：dsh-pet 0.4.14
 #
 # 症状：npm pack 出来的 tarball 顶层只有 LICENSE / package.json / README.md /
 #   cordis.patch.yml，没有任何构建配置。按 README 执行 npx tsdown 会直接报：
@@ -686,9 +652,9 @@ const PATCHES = [
     id: '0021',
     file: '0021-shared-core-bundle.patch',
     files: ['runtime/electron-helper/shared-core.js'],
-    header: `# Patch 0021 —— 修「右键『对话』发送后输入框不关」（+ 把构建产物纳入补丁）
+    header: `# Patch 0021 —— 打包产物 runtime/electron-helper/shared-core.js（含右键对话收窗与 185s 超时）
 #
-# 上游版本：dsh-pet 0.4.7
+# 上游版本：dsh-pet 0.4.14
 # 落点：runtime/electron-helper/shared-core.js
 #       （由 src/shared 打包出的 classic script，Electron 直接加载它；
 #         源码侧改动在补丁 0013 的 src/shared/chat/dialog.ts + sprite/menu.js）
@@ -815,48 +781,32 @@ for (const p of PATCHES) {
 // ── 整树自检 ─────────────────────────────────────────────────────────────
 // 为什么必须有：补丁只按"我列的文件"生成，我改过但忘了列的文件就不会进补丁 ——
 // 结果是能 apply、但装上就崩（radioRow 未定义、样式类不存在这种事）。
-// 这里把全部补丁按序打到干净源码上，再与我们的 src 做**整树逐文件对比**，一个字节都不能差。
+// 这里把全部补丁按序打到干净源码上，再与我们的 patched 树做**全树逐文件对比**
+// （覆盖 src/、runtime/、scripts/、package.json、tsdown.config.mjs、tsconfig.json），一个字节都不能差。
 {
+  // 顺便检查补丁清单里是否有重复归属的文件
+  const seen = new Map()
+  for (const p of PATCHES) {
+    for (const rel of p.files) {
+      if (seen.has(rel)) {
+        console.error(`  ✗ 文件 ${rel} 同时出现在 ${seen.get(rel)} 与 ${p.id}！`)
+        process.exitCode = 1
+      }
+      seen.set(rel, p.id)
+    }
+  }
+
   const { execFileSync: run } = await import('node:child_process')
   const tmp = mkdtempSync(path.join(tmpdir(), 'patch-selfcheck-'))
   try {
-    cpSync(path.join(PRISTINE, 'src'), path.join(tmp, 'src'), { recursive: true })
-    // package.json 也在补丁范围内（ws 依赖），自检必须一起比
-    if (fs.existsSync(path.join(PRISTINE, 'package.json'))) {
-      cpSync(path.join(PRISTINE, 'package.json'), path.join(tmp, 'package.json'))
+    for (const dir of ['src', 'runtime', 'scripts']) {
+      if (fs.existsSync(path.join(PRISTINE, dir))) {
+        cpSync(path.join(PRISTINE, dir), path.join(tmp, dir), { recursive: true })
+      }
     }
-    // runtime/ 下的渲染端文件也在补丁范围内
-    const RUNTIME_PATCHED_FILES = [
-      'runtime/electron-helper/main/bridge.js',
-      'runtime/electron-helper/main/ipc.js',
-      'runtime/electron-helper/sprite/motion.js',
-      'runtime/electron-helper/sprite/init.js',
-      'runtime/electron-helper/sprite/playback.js',
-      'runtime/electron-helper/sprite/input.js',
-      'runtime/electron-helper/sprite/menu.js',
-      'runtime/electron-helper/events.js',
-      // [0016] 常驻对话框用到：主进程建窗口 / 配置轮询 / 麦克风权限 / preload 的 petChat
-      'runtime/electron-helper/main.js',
-      'runtime/electron-helper/main/windows.js',
-      'runtime/electron-helper/preload.js',
-      // [0017] 长回复/长链接折行：气泡文本行改块级
-      'runtime/electron-helper/sprite/bubble.js',
-      // [P1-13 2026-11-22] 气泡按可用高度算最大行数（--pet-bub-lines 变量）
-      'runtime/electron-helper/sprite.js',
-      'runtime/electron-helper/index.html',
-      // [0019 2026-11-22] 审计发现这两个文件被改过却没进补丁/自检，
-      //   干净安装会静默丢掉修复（与当初 sprite.js 漏掉同一个病根）
-      'runtime/electron-helper/constants.js',
-      'runtime/electron-helper/main/displays.js',
-      // [0021 2026-11-22] src/shared 打包出的 classic script：Electron 直接加载它，
-      //   以前不进补丁 → 干净安装跑的是上游旧产物（对话超时 60s、没有 closeOnSend）。
-      //   加了它，补丁里的「发送后收窗」才真的能在装出来就生效。
-      'runtime/electron-helper/shared-core.js',
-    ]
-    for (const rtRel of RUNTIME_PATCHED_FILES) {
-      if (fs.existsSync(path.join(PRISTINE, rtRel))) {
-        mkdirSync(path.dirname(path.join(tmp, rtRel)), { recursive: true })
-        cpSync(path.join(PRISTINE, rtRel), path.join(tmp, rtRel))
+    for (const topFile of ['package.json', 'tsdown.config.mjs', 'tsconfig.json']) {
+      if (fs.existsSync(path.join(PRISTINE, topFile))) {
+        cpSync(path.join(PRISTINE, topFile), path.join(tmp, topFile))
       }
     }
     run('git', ['init', '-q'], { cwd: tmp })
@@ -867,62 +817,53 @@ for (const p of PATCHES) {
     for (const f of files) {
       run('git', ['apply', path.join(OUT_DIR, f)], { cwd: tmp })
     }
-    // 对比
+    // 全树对比（src / runtime / scripts / 顶层配置文件）
     const walk = (root) => {
+      if (!fs.existsSync(root)) return []
       const out = []
       const dfs = (dir) => {
         for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
           const full = path.join(dir, entry.name)
           if (entry.isDirectory()) dfs(full)
-          else out.push(full.slice(root.length + 1))
+          else out.push(full.slice(root.length + 1).replace(/\\/g, '/'))
         }
       }
       dfs(root)
       return out.sort()
     }
-    if (fs.existsSync(path.join(PATCHED, 'package.json')) && fs.existsSync(path.join(tmp, 'package.json'))) {
-      const a = fs.readFileSync(path.join(PATCHED, 'package.json'), 'utf8').replace(/\r\n/g, '\n')
-      const b = fs.readFileSync(path.join(tmp, 'package.json'), 'utf8').replace(/\r\n/g, '\n')
-      console.log(a === b ? '  ✓ package.json 一致（含 ws 依赖）' : '  ✗ package.json 不一致！')
-      if (a !== b) process.exitCode = 1
-    }
-    // [2026-11-22 自检加固] 以前这里是**硬编码的 8 项**，与上面 RUNTIME_PATCHED_FILES
-    //   （17 项）分离：9 个文件只被复制进自检树、从未逐字节比对过 ——
-    //   包括 sprite/menu.js（「右键对话」收窗就在其中）、main/ipc.js、sprite/init.js、
-    //   sprite/playback.js、main.js、main/windows.js、preload.js、constants.js、
-    //   main/displays.js。这个洞就是 sprite.js / constants.js / displays.js /
-    //   shared-core.js 一次次"改了没进补丁却没人发现"的根源。
-    //   现在直接遍历同一份清单：复制什么就比什么，不可能再漏。
-    for (const rtRel of RUNTIME_PATCHED_FILES) {
-      const aP = path.join(PATCHED, rtRel)
-      const bP = path.join(tmp, rtRel)
-      if (!fs.existsSync(aP) || !fs.existsSync(bP)) continue
+    const compareText = (aP, bP) => {
       const a = fs.readFileSync(aP, 'utf8').replace(/\r\n/g, '\n')
       const b = fs.readFileSync(bP, 'utf8').replace(/\r\n/g, '\n')
-      console.log(a === b ? '  ✓ ' + rtRel.replace('runtime/electron-helper/', '') + ' 一致' : '  ✗ ' + rtRel + ' 不一致！')
-      if (a !== b) process.exitCode = 1
-    }
-    const mine = walk(path.join(PATCHED, 'src'))
-    const theirs = walk(path.join(tmp, 'src'))
-    const missing = mine.filter((f) => !theirs.includes(f))
-    const same = mine.every((f) => {
-      const a = fs.readFileSync(path.join(PATCHED, 'src', f), 'utf8').replace(/\r\n/g, '\n')
-      const b = fs.readFileSync(path.join(tmp, 'src', f), 'utf8').replace(/\r\n/g, '\n')
       return a === b
-    })
-    console.log('\n【整树自检】打完补丁的结果 vs 我们的 src：')
-    console.log('  文件数', mine.length, '/', theirs.length, '缺失', missing.length)
-    if (!same || missing.length > 0) {
-      console.log('  ✗ 不一致！下面这些文件我改了但没进任何补丁：')
-      const diffs = mine.filter((f) => {
-        const a = fs.readFileSync(path.join(PATCHED, 'src', f), 'utf8').replace(/\r\n/g, '\n')
-        const b = fs.readFileSync(path.join(tmp, 'src', f), 'utf8').replace(/\r\n/g, '\n')
-        return a !== b
-      })
-      for (const f of diffs.slice(0, 20)) console.log('    ≠', f)
-      process.exitCode = 1
-    } else {
-      console.log('  ✓ 完全一致（能 apply 就等于能用）')
+    }
+    for (const topFile of ['package.json', 'tsdown.config.mjs', 'tsconfig.json']) {
+      const aP = path.join(PATCHED, topFile)
+      const bP = path.join(tmp, topFile)
+      if (!fs.existsSync(aP) && !fs.existsSync(bP)) continue
+      const ok = fs.existsSync(aP) && fs.existsSync(bP) && compareText(aP, bP)
+      console.log(ok ? `  ✓ ${topFile} 一致` : `  ✗ ${topFile} 不一致！`)
+      if (!ok) process.exitCode = 1
+    }
+    for (const dir of ['runtime', 'scripts', 'src']) {
+      const mine = walk(path.join(PATCHED, dir))
+      const theirs = walk(path.join(tmp, dir))
+      const missing = mine.filter((f) => !theirs.includes(f))
+      const extra = theirs.filter((f) => !mine.includes(f))
+      const diffs = mine.filter((f) => theirs.includes(f) && !compareText(path.join(PATCHED, dir, f), path.join(tmp, dir, f)))
+      if (dir === 'src') {
+        console.log(`\n【整树自检】打完补丁的结果 vs 我们的 ${dir}/：`)
+      } else {
+        console.log(`【目录自检】${dir}/：`)
+      }
+      console.log(`  文件数 ${mine.length} / ${theirs.length}，缺失 ${missing.length}，多余 ${extra.length}，差异 ${diffs.length}`)
+      if (missing.length > 0 || extra.length > 0 || diffs.length > 0) {
+        for (const f of missing.slice(0, 20)) console.log('    - 缺失:', f)
+        for (const f of extra.slice(0, 20)) console.log('    + 多余:', f)
+        for (const f of diffs.slice(0, 20)) console.log('    ≠ 差异:', f)
+        process.exitCode = 1
+      } else {
+        console.log('  ✓ 完全一致（能 apply 就等于能用）')
+      }
     }
   } finally {
     rmSync(tmp, { recursive: true, force: true })

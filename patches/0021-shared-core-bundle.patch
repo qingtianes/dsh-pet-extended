@@ -1,6 +1,6 @@
-# Patch 0021 —— 修「右键『对话』发送后输入框不关」（+ 把构建产物纳入补丁）
+# Patch 0021 —— 打包产物 runtime/electron-helper/shared-core.js（含右键对话收窗与 185s 超时）
 #
-# 上游版本：dsh-pet 0.4.7
+# 上游版本：dsh-pet 0.4.14
 # 落点：runtime/electron-helper/shared-core.js
 #       （由 src/shared 打包出的 classic script，Electron 直接加载它；
 #         源码侧改动在补丁 0013 的 src/shared/chat/dialog.ts + sprite/menu.js）
@@ -55,26 +55,10 @@
 #   · 网页端桌宠卡片的对话弹窗行为不变（仍等回执成功才关）
 
 diff --git a/runtime/electron-helper/shared-core.js b/runtime/electron-helper/shared-core.js
-index 198888d..87594e0 100644
+index e1d3698..5e18eb2 100644
 --- a/runtime/electron-helper/shared-core.js
 +++ b/runtime/electron-helper/shared-core.js
-@@ -1186,13 +1186,15 @@ function displayOfHotkey(e) {
- 	return void 0;
- }
- 
- //#endregion
- //#region src/shared/menu/tree.ts
- /** 睡着时仍然放行的菜单动作：维护类、「叫醒它」本身，以及第三方菜单项。
-+
- *  第三方要做什么由它自己决定——真去驱动宠物时会带占用锁调接口，宿主闸门在那一层再判
-+
- *  （锁优先）。在渲染端先拦掉，等于让「更多」里的第三方入口在睡觉时整体失效。 */
- const SLEEP_ALLOWED_ACTIONS = [
- 	"sleep",
- 	"wake",
- 	"home",
- 	"set-display",
-@@ -1285,13 +1287,14 @@ function buildMenuTree(animations) {
+@@ -1549,13 +1549,14 @@ function buildMenuTree(animations) {
  	const groups = [];
  	const pools = [
  		["待机", animations.idle],
@@ -90,9 +74,9 @@ index 198888d..87594e0 100644
  		children: pool.map(leaf)
  	});
  	const cats = (animations.categories ?? []).filter((c) => c.actions.length > 0);
-@@ -2429,23 +2432,22 @@ function decideEnter(event, watch, now) {
- 	if (watch.endedWithin(now)) return "swallow";
- 	return "send";
+@@ -2775,23 +2776,22 @@ function chatDialogPosition(bounds, anchor, width, height) {
+ 		y: Math.max(bounds.y, Math.min(anchor.y, bounds.y + bounds.h - height))
+ 	};
  }
  
  //#endregion
@@ -116,12 +100,12 @@ index 198888d..87594e0 100644
  	const o = raw;
  	if (o.ok !== true) return {
  		ok: false,
-@@ -2482,25 +2484,42 @@ function bindSend(binding) {
- 			binding.notify("图片还在处理，稍等一下");
+@@ -2829,25 +2829,42 @@ function bindSend(binding) {
  			return;
  		}
  		const text = binding.input.value.trim();
- 		if (!text) return;
+ 		if (!text || !binding.validateLength()) return;
+ 		binding.err.style.display = "none";
  		sending = true;
 -		binding.input.disabled = true;
 -		sendChat(binding.url, text, binding.attachment()).then((state) => {
@@ -139,12 +123,12 @@ index 198888d..87594e0 100644
 +			if (state.ok) {
 +				if (!binding.closeOnSend) binding.onSent();
 +				return;
- 			}
++			}
 +			const why = "对话失败：" + (state.message ?? state.reason);
 +			if (binding.closeOnSend) {
 +				binding.onFail(why);
 +				return;
-+			}
+ 			}
 +			binding.err.textContent = why;
 +			binding.err.style.display = "block";
 +			if (binding.input.value === "") binding.input.value = text;
@@ -167,31 +151,12 @@ index 198888d..87594e0 100644
  	const ime = createCompositionWatch();
  	binding.input.addEventListener("compositionstart", ime.start);
  	binding.input.addEventListener("compositionend", () => ime.end(performance.now()));
-@@ -2533,42 +2552,56 @@ function mountChatDialog(opts) {
- 	};
- 	const dom = createChatDom({
- 		capture: opts.capture,
- 		hearUrl: opts.hearUrl ?? hearUrlOf(baseUrl)
- 	});
- 	const { root, input, err } = dom;
--	/** 以 (x,y) 落点，超出 clamp 矩形夹回。 */
-+	/** 落点（常驻模式可被拖动改写），始终夹在 clamp 矩形内。 */
-+	let posX = x;
-+	let posY = y;
- 	const place = () => {
- 		const r = root.getBoundingClientRect();
--		root.style.left = Math.max(c.x + 4, Math.min(x, c.x + c.w - r.width - 4)) + "px";
--		root.style.top = Math.max(c.y + 4, Math.min(y, c.y + c.h - r.height - 4)) + "px";
-+		posX = Math.max(c.x + 4, Math.min(posX, c.x + c.w - r.width - 4));
-+		posY = Math.max(c.y + 4, Math.min(posY, c.y + c.h - r.height - 4));
-+		root.style.left = posX + "px";
-+		root.style.top = posY + "px";
- 	};
- 	let closed = false;
- 	let unbindDismiss = () => {};
+@@ -2905,31 +2922,41 @@ function mountChatDialog(opts) {
  	const close = () => {
  		if (closed) return;
  		closed = true;
+ 		observer.disconnect();
+ 		window.removeEventListener("resize", refreshLayout);
  		unbindDismiss();
 -		dom.dispose();
 -		dom.clearAttach();
@@ -222,16 +187,17 @@ index 198888d..87594e0 100644
 +		closeOnSend: opts.closeOnSend === true,
  		attachment: () => dom.getAttachment(),
  		isEncoding: () => dom.isEncoding(),
+ 		validateLength: dom.validateLength,
 -		notify: (text) => dom.flash(text)
 +		notify: (text) => dom.flash(text),
 +		clearAttachment: () => dom.clearAttach()
  	});
- 	dom.resizeInput();
- 	place();
+ 	refreshLayout();
+ 	observer.observe(root);
+ 	window.addEventListener("resize", refreshLayout);
  	if (opts.initialImage) dom.setImageFile(opts.initialImage);
  	if (opts.initialEncoded) dom.setEncoded(opts.initialEncoded);
- 	input.focus();
-@@ -3445,13 +3478,14 @@ function readAnim(leaf$1) {
+@@ -3925,13 +3952,14 @@ function readAnim(leaf$1) {
  	const url = typeof d.url === "string" && d.url ? d.url : void 0;
  	if (name === void 0 && url === void 0) return null;
  	return {
@@ -240,14 +206,14 @@ index 198888d..87594e0 100644
  		playbackId: typeof d.playbackId === "string" && d.playbackId ? d.playbackId : void 0,
 -		facing: d.facing === "left" || d.facing === "right" ? d.facing : void 0
 +		facing: d.facing === "left" || d.facing === "right" ? d.facing : void 0,
-+		noMove: d.noMove === true ? true : void 0
++		...d.noMove === true ? { noMove: true } : {}
  	};
  }
  function readLock(leaf$1) {
  	if (!leaf$1.data || typeof leaf$1.data !== "object") return null;
  	const d = leaf$1.data;
  	if (d.locked === false) return { locked: false };
-@@ -3479,29 +3513,66 @@ function readSleep(leaf$1) {
+@@ -3959,29 +3987,66 @@ function readSleep(leaf$1) {
  		end: d.end
  	};
  }

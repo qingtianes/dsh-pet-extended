@@ -1,6 +1,6 @@
-# Patch 0015 —— 聊天弹窗「截取屏幕」范围做成全局开关（所有屏 / 当前屏）
+# Patch 0015 —— 聊天弹窗「截取屏幕」范围与常驻对话框做成全局开关
 #
-# 上游版本：dsh-pet 0.4.7
+# 上游版本：dsh-pet 0.4.14
 # 需求（主人 2026-11-12）：桌宠设置 →「全局开关」卡片里加一项，跟「默认对话对象」同一张卡；
 #   多屏用户截全桌面，单屏/低配用户可切回只截当前屏。
 # 落点：
@@ -13,13 +13,13 @@
 #   （设置界面那一行在 0008 的 globals.ts 里，见 g-shot-scope）
 
 diff --git a/src/host/config/constants.ts b/src/host/config/constants.ts
-index 140b291..a737886 100644
+index 4897fe0..598e949 100644
 --- a/src/host/config/constants.ts
 +++ b/src/host/config/constants.ts
-@@ -64,12 +64,15 @@ export const GLOBAL_DEFAULT_KEYS = [
-   'chatAnimationEnabled',
-   'chatImageLimit',
+@@ -68,12 +68,15 @@ export const GLOBAL_DEFAULT_KEYS = [
+   'notePanelScale',
    'chatMemoryRounds',
+   'memory',
    'whisperModel',
    'chatModel',
    'eventsRefreshSec',
@@ -73,10 +73,10 @@ index fb3c7f0..4b62d49 100644
  function mergePets(
    basePets: Record<string, unknown>[],
 diff --git a/src/host/config/save.ts b/src/host/config/save.ts
-index d8d9122..59192a9 100644
+index 3a8ce93..47d9865 100644
 --- a/src/host/config/save.ts
 +++ b/src/host/config/save.ts
-@@ -85,12 +85,17 @@ export function saveUserConfig(
+@@ -86,12 +86,17 @@ export function saveUserConfig(
        position: { corner, marginX, marginY },
      };
      if (persona) pet.whisperPrompt = persona;
@@ -90,27 +90,27 @@ index d8d9122..59192a9 100644
 +  if (ascb !== undefined && typeof ascb !== 'boolean') return null;
    const ne = o.notificationsEnabled;
    if (ne !== undefined && typeof ne !== 'boolean') return null;
+   // 前台聚焦时也提醒（全局布尔，与 notificationsEnabled 同语义）：传了必须是布尔，没传走透传保留
+   const nwf = o.notifyWhenFocused;
+   if (nwf !== undefined && typeof nwf !== 'boolean') return null;
    // 点击音效开关（全局布尔，与 notificationsEnabled 同语义）：传了必须是布尔，没传走透传保留
-   const cse = o.clickSoundEnabled;
-   if (cse !== undefined && typeof cse !== 'boolean') return null;
-   const wie = o.whisperImageEnabled;
-@@ -162,12 +167,14 @@ export function saveUserConfig(
-     turn: Number(v.turn),
-     move: Number(v.move),
-   });
+@@ -205,12 +210,14 @@ export function saveUserConfig(
+       },
+     };
+   };
    // 白名单可编辑字段：pets 来自请求体，其余（四个全局开关 / physics / 两个模型 /
    // 对话历史条数）同样只在请求体真的传了时才写（未传则走下面的透传保留，不凭空造值）
    const outConfig: { pets: unknown[]; [key: string]: unknown } = { pets: out };
 +  if (ssc !== undefined) outConfig.screenshotScope = ssc;
 +  if (ascb !== undefined) outConfig.alwaysShowChatBox = ascb;
    if (ne !== undefined) outConfig.notificationsEnabled = ne;
+   if (nwf !== undefined) outConfig.notifyWhenFocused = nwf;
    if (cse !== undefined) outConfig.clickSoundEnabled = cse;
-   if (wie !== undefined) outConfig.whisperImageEnabled = wie;
-   if (cie !== undefined) outConfig.chatImageEnabled = cie;
-   if (cae !== undefined) outConfig.chatAnimationEnabled = cae;
-   if (cts !== undefined) outConfig.confineToScreen = cts;
-@@ -188,12 +195,14 @@ export function saveUserConfig(
-   if (cil !== undefined) outConfig.chatImageLimit = Number(cil);
+   if (nte !== undefined) outConfig.nameTooltipEnabled = nte;
+   if (aus !== undefined) outConfig.automationSilent = aus;
+   if (mn !== undefined) outConfig.menu = mn;
+@@ -240,12 +247,14 @@ export function saveUserConfig(
+   if (nps !== undefined) outConfig.notePanelScale = Number(nps);
    // 透传保留：请求体未携带的顶层字段，从 existing（磁盘现有用户文件）原样带回——
    // 设置页只提交 pets(+全局开关+physics+模型+对话历史条数)，手改的 whisperPrompt/memes/... 借此保住。
    // 白名单字段只在「请求体传了」时才算白名单（已由上方写入）；未传时走这里透传磁盘旧值——
@@ -119,21 +119,21 @@ index d8d9122..59192a9 100644
 +  if (ssc !== undefined) bodyOwned.add('screenshotScope');
 +  if (ascb !== undefined) bodyOwned.add('alwaysShowChatBox');
    if (ne !== undefined) bodyOwned.add('notificationsEnabled');
+   if (nwf !== undefined) bodyOwned.add('notifyWhenFocused');
    if (cse !== undefined) bodyOwned.add('clickSoundEnabled');
-   if (wie !== undefined) bodyOwned.add('whisperImageEnabled');
-   if (cie !== undefined) bodyOwned.add('chatImageEnabled');
-   if (cae !== undefined) bodyOwned.add('chatAnimationEnabled');
-   if (cts !== undefined) bodyOwned.add('confineToScreen');
+   if (nte !== undefined) bodyOwned.add('nameTooltipEnabled');
+   if (aus !== undefined) bodyOwned.add('automationSilent');
+   if (mn !== undefined) bodyOwned.add('menu');
 diff --git a/src/host/config/validate.ts b/src/host/config/validate.ts
-index a733304..93ef824 100644
+index f1b114e..2b58f37 100644
 --- a/src/host/config/validate.ts
 +++ b/src/host/config/validate.ts
-@@ -171,12 +171,18 @@ export function topFieldValid(key: string, value: unknown): boolean {
-     }
-     case 'chatImageLimit': {
-       // 对话配图张数上限：非负数字（0 = 不限制）；小数按消费者 Math.floor 取整
+@@ -212,12 +212,18 @@ export function topFieldValid(key: string, value: unknown): boolean {
+       // 笔记面板缩放倍率：只接受有限正数。不在这里夹到 0.8~1.5——那是消费者的事
+       // （shared/note/styles 的 clampNotePanelScale），这里拒收会让「手写了 2 倍」变成保存失败，
+       // 而夹回来的行为对用户更友好。
        const n = Number(value);
-       return Number.isFinite(n) && n >= 0;
+       return Number.isFinite(n) && n > 0;
      }
 +    case 'screenshotScope':
 +      // 聊天弹窗截图范围：只认 current / all（全局偏好）
@@ -143,15 +143,15 @@ index a733304..93ef824 100644
 +      return typeof value === 'boolean';
      case 'notificationsEnabled':
        return typeof value === 'boolean';
-     case 'clickSoundEnabled':
-       // 点击音效开关（全局布尔，只读 main 条目）：与 notificationsEnabled 同一套校验
+     case 'notifyWhenFocused':
+       // 前台聚焦时也提醒（全局布尔，只读 main 条目）：只在 main 顶层生效，缺键按 false 处理
        return typeof value === 'boolean';
-     case 'whisperImageEnabled':
+     case 'clickSoundEnabled':
 diff --git a/src/shared/types.ts b/src/shared/types.ts
-index ca09a7f..902dee0 100644
+index ab82e03..7c6dae7 100644
 --- a/src/shared/types.ts
 +++ b/src/shared/types.ts
-@@ -106,12 +106,14 @@ export interface Pet {
+@@ -109,12 +109,14 @@ export interface Pet {
    /** 宠物固定：true = 随机链不抽转向与移动两档（权重按 0 算，份额并入原地小动作），只影响随机链——
     *  右键点播、/anim 接口、事件动画、点击回应与拖拽一律照常。缺失默认 false。 */
    fixedEnabled: boolean;
@@ -167,11 +167,11 @@ index ca09a7f..902dee0 100644
    animations?: Animations;
    animationWeights?: Weights;
 diff --git a/src/standalone/settings-page/script/pets.ts b/src/standalone/settings-page/script/pets.ts
-index 067c9aa..b396ad1 100644
+index ed8b5ab..0095af6 100644
 --- a/src/standalone/settings-page/script/pets.ts
 +++ b/src/standalone/settings-page/script/pets.ts
-@@ -36,12 +36,14 @@ function pickGlobals(main) {
-     clickSoundEnabled: source.clickSoundEnabled !== false,
+@@ -55,12 +55,14 @@ function pickGlobals(main) {
+     automationSilent: source.automationSilent === true,
      whisperImageEnabled: source.whisperImageEnabled === true,
      chatImageEnabled: source.chatImageEnabled === true,
      chatAnimationEnabled: source.chatAnimationEnabled === true,
@@ -180,17 +180,17 @@ index 067c9aa..b396ad1 100644
 +    // 桌面常驻对话框（2026-11-13）：关掉时桌面上不显示那个常驻输入框
 +    alwaysShowChatBox: source.alwaysShowChatBox === true,
      voiceEnabled: source.voiceEnabled === true,
-     voiceName: typeof source.voiceName === 'string' && source.voiceName ? source.voiceName : (VOICES[1] ? VOICES[1].id : ''),
-     voiceVolume: typeof source.voiceVolume === 'number' ? source.voiceVolume : 1,
-     voiceWhisperEnabled: source.voiceWhisperEnabled !== false,
-     voiceTodoEnabled: source.voiceTodoEnabled !== false,
-     // 与 voiceTodo/voiceWhisper 的 !== false 写法不同：本项默认关，字段缺失时不能显示成已勾选，
-@@ -49,12 +51,13 @@ function pickGlobals(main) {
-     voiceNotifyEnabled: source.voiceNotifyEnabled === true,
-     physics: Object.assign({}, FALLBACK_PHYSICS, source.physics || {}),
-     font: Object.assign({}, FALLBACK_FONT, source.font || {}),
-     chatMemoryRounds: Number.isFinite(Number(source.chatMemoryRounds)) ? Number(source.chatMemoryRounds) : 0,
-     chatImageLimit: Number.isFinite(Number(source.chatImageLimit)) ? Number(source.chatImageLimit) : 0,
+     voiceName: typeof source.voiceName === 'string' && source.voiceName ? source.voiceName : DEFAULT_VOICE_ID,
+     // 识别实现：独立模式只有内置几家，缺值时留空——空值不提交，服务端保留原值
+     speechProvider: typeof source.speechProvider === 'string' ? source.speechProvider : '',
+     // 余额服务商：空串是有效值（= 跟随当前对话服务商），与上面 speechProvider 的空值语义不同，照常提交
+     balanceProvider: typeof source.balanceProvider === 'string' ? source.balanceProvider : '',
+@@ -81,12 +83,13 @@ function pickGlobals(main) {
+     // 笔记面板缩放：0/缺失都不可用（会被夹到下限），所以只认正数，其余回落到 1。
+     notePanelScale:
+       Number.isFinite(Number(source.notePanelScale)) && Number(source.notePanelScale) > 0
+         ? Number(source.notePanelScale)
+         : 1,
      animationWeights: pickWeights(source.animationWeights),
 +    screenshotScope: source.screenshotScope === 'current' ? 'current' : 'all',
    };
@@ -199,8 +199,8 @@ index 067c9aa..b396ad1 100644
  function initDrafts(config) {
    state.config = config;
    state.globals = pickGlobals(config.main);
-@@ -122,23 +125,25 @@ function petsBody() {
-     clickSoundEnabled: state.globals.clickSoundEnabled,
+@@ -157,12 +160,13 @@ function petsBody() {
+     automationSilent: state.globals.automationSilent,
      whisperImageEnabled: state.globals.whisperImageEnabled,
      chatImageEnabled: state.globals.chatImageEnabled,
      chatAnimationEnabled: state.globals.chatAnimationEnabled,
@@ -213,10 +213,12 @@ index 067c9aa..b396ad1 100644
      voiceWhisperEnabled: state.globals.voiceWhisperEnabled,
      voiceTodoEnabled: state.globals.voiceTodoEnabled,
      voiceNotifyEnabled: state.globals.voiceNotifyEnabled,
+@@ -177,12 +181,13 @@ function petsBody() {
      physics: physicsBody(),
      font: state.globals.font,
      chatMemoryRounds: state.globals.chatMemoryRounds,
      chatImageLimit: state.globals.chatImageLimit,
+     notePanelScale: state.globals.notePanelScale,
      animationWeights: state.globals.animationWeights,
 +    screenshotScope: state.globals.screenshotScope,
    });

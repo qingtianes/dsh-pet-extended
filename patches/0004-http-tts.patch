@@ -1,44 +1,32 @@
-# Patch 0004 —— 独立模式接上 11 家第三方 TTS
+# Patch 0004 —— 独立模式接上 11 家第三方 TTS（含阿里云百炼克隆音色，融合 0.4.14 多槽注册表）
 #
-# 上游版本：dsh-pet 0.4.7
+# 上游版本：dsh-pet 0.4.14
 #
-# 为什么：上游只内置微软 edge 一家。独立模式**不加载第三方插件**，
-# 插件里 voice.register 那条路在这里走不通 —— 想换嗓子只能自己挂。
+# 为什么：上游 0.4.14 内置了 Edge 与 DeepSeek 两家，但仍没有阿里云百炼克隆音色与
+# 其余第三方 HTTP TTS；独立模式不加载外部插件，需将自定义 TTS 同步进多槽注册表。
 #
 # 落点：
-#   src/host/voice/http-tts-impl.ts  （新增）通用 HTTP TTS：各家请求/响应差异在这里
-#   src/host/voice/http-tts.ts       （新增）读配置 + 包成上游认的 VoiceProvider
-#   src/host/plugin/setup.ts         （改）启动时看 <userRoot>/voice.json，有配置就挂上
+#   src/host/voice/http-tts-impl.ts  （新增）11 家第三方 HTTP / 百炼 WS 合成实现
+#   src/host/voice/http-tts.ts       （新增）读 voice.json + 同步/热切换多槽 VoiceProvider
+#   src/host/plugin/setup.ts         （改）启动时注册桥 STT 并同步 voice.json / speech.json
+#   package.json                     （改）显式声明 ws 依赖供阿里云百炼 WebSocket 使用
 #
 # 已接（11 家）：
-#   openai_tts / mimo_tts / minimax_tts / volcengine_tts / fishaudio_tts /
-#   elevenlabs_tts / azure_tts / gemini_tts / gsv_tts / gsvi_tts / edge_tts（转交内置）
-#
-# 未接（2 家）：
-#   dashscope_tts（阿里云百炼）—— WebSocket 协议，不在 HTTP 适配层
-#   genie_tts   —— 需要用户自己跑本地 onnx 模型服务
+#   dashscope_tts（阿里云百炼 WS 克隆音色）/ openai_tts / mimo_tts / minimax_tts /
+#   volcengine_tts / fishaudio_tts / elevenlabs_tts / azure_tts / gemini_tts /
+#   gsv_tts / gsvi_tts（内置留空时原生支持上游 Edge + DeepSeek 多音色）
 #
 # 配置：<DSH_HOME>/dsh-pet/voice.json
-#   { "providerId": "openai_tts",
-#     "fields": { "apiBase": "https://api.openai.com/v1", "apiKey": "sk-...", "voice": "alloy" } }
-#   文件不存在 / 坏了 / 字段缺 → 当作没配，照旧走内置 edge（未配置用户零影响）
-#
-# 坑（踩过）：各家适配器返回的是 { buffer, ext }，不是裸字节。
-# 按裸字节处理会得到长度 0，上游报 voice provider returned empty audio。
+#   文件不存在 / providerId 为空 → 原样走上游 Edge / DeepSeek（零影响）
+#   修改配置后通过 syncHttpTtsProvider + 清缓存热生效，不必重启。
 #
 # 应用：git apply 0004-http-tts.patch && npx tsdown
-#
-# 验证（不需要真 Key）：
-#   node mock-tts.mjs 18799        # 假 TTS 服务
-#   写 voice.json 指向它 → POST /dsh-pet-7340/voice/speak
-#   实测：HTTP 200、content-type audio/mpeg、1644 字节
-#
 
 diff --git a/package.json b/package.json
-index 378ee6e..31d88fc 100644
+index cf899c2..65ef6e0 100644
 --- a/package.json
 +++ b/package.json
-@@ -104,12 +104,13 @@
+@@ -106,12 +106,13 @@
    "dependencies": {
      "@andresaya/edge-tts": "^1.9.1",
      "@anthropic-ai/sdk": "0.135.0",
@@ -53,46 +41,41 @@ index 378ee6e..31d88fc 100644
        "patch": "./cordis.patch.yml"
      },
 diff --git a/src/host/plugin/setup.ts b/src/host/plugin/setup.ts
-index d64aa71..e9966d0 100644
+index 96a6b0b..3df58ee 100644
 --- a/src/host/plugin/setup.ts
 +++ b/src/host/plugin/setup.ts
-@@ -7,13 +7,15 @@
-  * @module dsh-pet/src/host/plugin/setup
-  */
- import { existsSync } from 'node:fs';
+@@ -10,12 +10,15 @@ import { existsSync } from 'node:fs';
  import { join } from 'node:path';
  import { resolveDshHome } from '@deepseek-ai/dsh-home-paths';
+ import { currentPetDataDir } from '../pet-data-location.ts';
  import { listBalanceProviders, registerBalanceProvider } from '../balance/index.ts';
--import { listVoiceProviders, registerVoiceProvider } from '../voice/registry.ts';
-+import { listVoiceProviders, registerVoiceProvider } from '../voice/registry.ts'
-+import { autoRegisterHttpTts } from '../voice/http-tts.ts'
-+import { autoRegisterHttpStt } from '../voice/http-stt.ts';
- import { listSpeechProviders, registerSpeechProvider } from '../voice/speech-registry.ts';
- import { listChatMemoryProviders, registerChatMemoryProvider } from '../chat-memory-provider.ts';
+ import { listCatalog, registerVoiceProvider } from '../voice/registry.ts';
+ import { listSpeechCatalog, registerSpeechProvider } from '../voice/speech-registry.ts';
++import { syncHttpTtsProvider } from '../voice/http-tts.ts';
++import { syncHttpSttProvider } from '../voice/http-stt.ts';
++import { ensureBridgeSttProvider } from '../voice/bridge-stt.ts';
+ import {
+   listChatMemoryProviders,
+   registerChatMemoryProvider,
+   resolveChatMemoryProvider,
+ } from '../chat-memory-provider.ts';
  import { migrateUserConfig, type ConfigPaths } from '../config.ts';
- import { createFileLogger, isFileLogger, setDefaultLogger, type FileLogger, type LoggerLike } from '../log-file.ts';
- import { MenuRegistry } from '../menu.ts';
- import { PACKAGE_MEMES_DIR, PACKAGE_ROOT } from '../paths.ts';
-@@ -185,12 +187,22 @@ export function createHostSetup(ctx: HostSetupContext): HostSetup {
+@@ -204,12 +207,18 @@ export function createHostSetup(ctx: HostSetupContext): HostSetup {
    const state = new PollStateStore();
  
    // 第三方右键菜单注册表：进程内存态，不落盘，重启即空。
    // 注册表写进 S 的 sections.menu；点击事件不进 S——它是触发不是状态，走 /menu/events 读取即消费。
    const menuRegistry = new MenuRegistry();
  
-+  // [PATCH 0005] 独立模式不加载第三方插件，voice.register 那条路走不通 ——
-+  // 这里自己看 <userRoot>/voice.json，有配置就挂上 HTTP TTS，没配就照旧走内置 edge。
-+  // [PATCH 0006] 识别同理：独立模式没有宿主自带 speechToText，有配置就自己挂
-+  void autoRegisterHttpStt(userRoot).catch(() => {
-+    /* 配置存在但注册失败：忽略，行为与未配置一致 */
-+  })
-+  void autoRegisterHttpTts(userRoot).catch(() => {
-+    /* 配置存在但注册失败：退回内置，不打扰用户 */
-+  })
++  // [PATCH 0004/0006/0007] 独立模式不加载第三方插件，把自定义语音/识别和桥接识别
++  // 按 0.4.14 多槽注册表契约同步注册进来；设置页改完配置也会触发同步，热生效无需重启。
++  ensureBridgeSttProvider(userRoot);
++  syncHttpSttProvider(userRoot);
++  syncHttpTtsProvider(userRoot);
 +
    // 对外 Cordis 服务（宿主半侧）：与页面侧的 petApi7340 同名，但分属两个容器，互不可见也互不覆盖。
-   // 只暴露 register（返回注销函数，配合 ctx.effect 在卸载时自动清理）与 list（排障用）；
-   // 不暴露 unregister：注销走返回值，避免任何插件都能注销别人的 provider。
+   // 只暴露 register（返回注销函数，配合 ctx.effect 在卸载时自动清理）与 list（服务商目录：
+   // 设置页下拉与排障共用），不暴露 unregister：注销走返回值，避免任何插件都能注销别人的 provider。
    ctx.provide('petApi7340', {
      balance: {
        register: registerBalanceProvider,
@@ -661,104 +644,180 @@ index 0000000..f08735c
 +export const IMPL_IDS = Object.keys(IMPL);
 diff --git a/src/host/voice/http-tts.ts b/src/host/voice/http-tts.ts
 new file mode 100644
-index 0000000..25403da
+index 0000000..57ebbbe
 --- /dev/null
 +++ b/src/host/voice/http-tts.ts
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,173 @@
 +/**
-+ * [PATCH 0005] 独立模式的第三方语音（TTS）：配置读取 + 注册。
++ * [PATCH 0004] 独立模式的第三方语音（TTS）：配置读取 + 0.4.14 多槽注册表同步。
 + *
-+ * 为什么需要：上游只内置了微软 edge 一家。独立模式**不加载第三方插件**，
-+ * 所以插件里 `voice.register` 那条路在这里根本走不通 —— 想换嗓子只能自己挂。
++ * 为什么仍需要：0.4.14 上游内置了 Edge 与 DeepSeek 两家，但仍没有阿里云百炼
++ * （dashscope_tts，大王唯一的克隆音色）以及 OpenAI / MiMo / MiniMax / 火山 /
++ * FishAudio / ElevenLabs / Azure / Gemini / GPT-SoVITS 等 11 家。
 + *
-+ * 配置位置：`<DSH_HOME>/dsh-pet/voice.json`
-+ *   {
-+ *     "providerId": "openai_tts",
-+ *     "fields": { "apiBase": "https://api.openai.com/v1", "apiKey": "sk-...", "voice": "alloy" }
-+ *   }
-+ *
-+ * 支持的 providerId 见 http-tts-impl.ts 的 IMPL（openai/mimo/minimax/volcengine/
-+ * fishaudio/elevenlabs/azure/gemini/gsv/gsvi 等）。
-+ * 文件不存在 / 解析失败 / 字段不全 → **当作没配**，照旧走内置 edge，绝不打扰既有行为。
++ * 架构融合（0.4.14）：
++ *   · 保留 `<DSH_HOME>/dsh-pet/voice.json` 格式向后兼容（providerId 沿用 dashscope_tts 等）；
++ *   · 注册进 0.4.14 多槽注册表时转成合法 kebab-case id（如 dashscope-tts），音色槽固定为
++ *     `custom`（限定 id 形如 `dashscope-tts/custom`），并精确声明 mp3 / wav 格式；
++ *   · 未配置第三方（providerId 为空）时，注册表只留上游 Edge + DeepSeek，configuredVoice
++ *     走 main.voiceName，用户可原生在 Edge 4 音色与 DeepSeek 2 音色间自由切换；
++ *   · 支持热切换：保存 voice.json 后调用 syncHttpTtsProvider + 清缓存，无需重启桌宠。
 + *
 + * @module dsh-pet/src/host/voice/http-tts
 + */
-+import { readFile } from 'node:fs/promises'
-+import { join } from 'node:path'
-+import { registerVoiceProvider, type VoiceProvider } from './registry.ts'
-+import { synthesizeHttp } from './http-tts-impl.ts'
++import { existsSync, readFileSync } from 'node:fs';
++import { readdir, readFile, rm } from 'node:fs/promises';
++import { join } from 'node:path';
++import { registerVoiceProvider } from './registry.ts';
++import { limitedVoiceId, type VoiceFormat, type VoiceProvider } from './types.ts';
++import { synthesizeHttp } from './http-tts-impl.ts';
 +
 +/** voice.json 的结构 */
 +export interface HttpTtsConfig {
-+  readonly providerId: string
-+  readonly fields: Record<string, unknown>
++  readonly providerId: string;
++  readonly fields: Record<string, unknown>;
++}
++
++/** 第三方自定义 TTS 在多槽目录里固定的音色子 id（便于设置页识别并避免混入内置音色下拉）。 */
++export const CUSTOM_VOICE_SLOT = 'custom';
++
++/** 各家适配器实际输出的音频容器格式（须与 http-tts-impl.ts 的 ext 一致）。 */
++const FORMAT_BY_PROVIDER: Readonly<Record<string, VoiceFormat>> = {
++  dashscope_tts: 'mp3',
++  volcengine_tts: 'mp3',
++  fishaudio_tts: 'mp3',
++  elevenlabs_tts: 'mp3',
++  openai_tts: 'wav',
++  mimo_tts: 'wav',
++  minimax_tts: 'wav',
++  azure_tts: 'wav',
++  gemini_tts: 'wav',
++  gsv_tts: 'wav',
++  gsvi_tts: 'wav',
++};
++
++/** 把 voice.json 的 providerId 转成 0.4.14 合法 kebab-case id（如 dashscope_tts → dashscope-tts）。 */
++export function toVoiceRegistryId(providerId: string): string {
++  return providerId.trim().toLowerCase().replace(/_/g, '-');
++}
++
++/** 第三方配置对应的限定音色 id（`provider-id/custom`）。 */
++export function customLimitedVoiceId(providerId: string): string {
++  return limitedVoiceId(toVoiceRegistryId(providerId), CUSTOM_VOICE_SLOT);
 +}
 +
 +/** 配置文件路径 */
 +export function httpTtsConfigPath(userRoot: string): string {
-+  return join(userRoot, 'voice.json')
++  return join(userRoot, 'voice.json');
 +}
 +
-+/**
-+ * 读配置；没有/坏了都返回 null（= 没配，走内置）。
-+ * @param userRoot - dsh-pet 用户数据目录
-+ */
++function parseTtsJson(text: string): HttpTtsConfig | null {
++  const json: unknown = JSON.parse(text);
++  if (json === null || typeof json !== 'object' || Array.isArray(json)) return null;
++  const providerId = (json as { providerId?: unknown }).providerId;
++  if (typeof providerId !== 'string' || providerId.trim() === '') return null;
++  const rawFields = (json as { fields?: unknown }).fields;
++  const fields =
++    rawFields !== null && typeof rawFields === 'object' && !Array.isArray(rawFields)
++      ? (rawFields as Record<string, unknown>)
++      : {};
++  return { providerId: providerId.trim(), fields };
++}
++
++/** 读配置（异步）；没有/坏了都返回 null（= 走上游内置）。 */
 +export async function readHttpTtsConfig(userRoot: string): Promise<HttpTtsConfig | null> {
 +  try {
-+    const text = await readFile(httpTtsConfigPath(userRoot), 'utf8')
-+    const json: unknown = JSON.parse(text)
-+    if (json === null || typeof json !== 'object' || Array.isArray(json)) return null
-+    const providerId = (json as { providerId?: unknown }).providerId
-+    if (typeof providerId !== 'string' || providerId.trim() === '') return null
-+    const rawFields = (json as { fields?: unknown }).fields
-+    const fields =
-+      rawFields !== null && typeof rawFields === 'object' && !Array.isArray(rawFields)
-+        ? (rawFields as Record<string, unknown>)
-+        : {}
-+    return { providerId: providerId.trim(), fields }
++    return parseTtsJson(await readFile(httpTtsConfigPath(userRoot), 'utf8'));
 +  } catch {
-+    return null
++    return null;
++  }
++}
++
++/** 读配置（同步，供 configuredVoice 实时判定）；没有/坏了都返回 null。 */
++export function readHttpTtsConfigSync(userRoot: string): HttpTtsConfig | null {
++  try {
++    const file = httpTtsConfigPath(userRoot);
++    if (!existsSync(file)) return null;
++    return parseTtsJson(readFileSync(file, 'utf8'));
++  } catch {
++    return null;
 +  }
 +}
 +
 +/**
-+ * 把通用 HTTP TTS 包成上游认的 VoiceProvider。
++ * 把通用 HTTP/WS TTS 包成 0.4.14 标准 VoiceProvider。
 + * 失败必须抛错（上游会归一成 generate-error 并记日志）。
 + */
 +export function createHttpTtsProvider(cfg: HttpTtsConfig): VoiceProvider {
++  const id = toVoiceRegistryId(cfg.providerId);
++  const format: VoiceFormat = FORMAT_BY_PROVIDER[cfg.providerId] ?? 'mp3';
 +  return {
-+    id: `http:${cfg.providerId}`,
-+    name: `HTTP TTS (${cfg.providerId})`,
-+    async synthesize(input: { readonly text: string; readonly rate: string }): Promise<Uint8Array> {
++    id,
++    name: `自定义语音 (${cfg.providerId})`,
++    voices: [{ id: CUSTOM_VOICE_SLOT, name: cfg.providerId }],
++    format,
++    timeoutMs: 60_000,
++    async synthesize({ text, signal }): Promise<Uint8Array> {
++      if (signal?.aborted === true) throw new Error('合成已取消');
 +      // rate 在这里不参与：各家的语速字段不一样，统一由 fields 里的配置决定
-+      const out = await synthesizeHttp(cfg.providerId, cfg.fields, input.text)
-+      // 各家适配器统一返回 { buffer, ext }（空 buffer 说明这家这次没给音频）
-+      const buf: unknown = out !== null && typeof out === 'object' && 'buffer' in (out as object)
-+        ? (out as { buffer: unknown }).buffer
-+        : out
++      const out = await synthesizeHttp(cfg.providerId, cfg.fields, text);
++      // 各家适配器统一返回 { buffer, ext }
++      const buf: unknown =
++        out !== null && typeof out === 'object' && 'buffer' in (out as object)
++          ? (out as { buffer: unknown }).buffer
++          : out;
 +      const bytes =
 +        buf instanceof Uint8Array
 +          ? buf
 +          : buf instanceof ArrayBuffer
 +            ? new Uint8Array(buf)
-+            : new Uint8Array(0)
-+      if (bytes.length === 0) throw new Error('TTS 返回了空音频')
-+      return bytes
++            : new Uint8Array(0);
++      if (bytes.length === 0) throw new Error('TTS 返回了空音频');
++      return bytes;
 +    },
++  };
++}
++
++/** 当前由本模块注册的第三方 TTS 注销句柄（支持热切换）。 */
++let disposeCurrentTts: (() => void) | null = null;
++
++/**
++ * 同步第三方 TTS 到 0.4.14 多槽注册表：先注销旧槽，再按 voice.json 注册新槽。
++ * 改完 voice.json 后调用即可热生效，不必重启桌宠。
++ */
++export function syncHttpTtsProvider(userRoot: string): boolean {
++  if (disposeCurrentTts !== null) {
++    try {
++      disposeCurrentTts();
++    } catch {
++      /* ignore */
++    }
++    disposeCurrentTts = null;
++  }
++  const cfg = readHttpTtsConfigSync(userRoot);
++  if (cfg === null || cfg.providerId === 'edge_tts') return false;
++  try {
++    disposeCurrentTts = registerVoiceProvider(createHttpTtsProvider(cfg));
++    return true;
++  } catch {
++    return false;
 +  }
 +}
 +
 +/**
-+ * 启动时调用：有配置就注册，没有就什么都不做。
-+ * @returns 是否注册成功
++ * 修改第三方 TTS 配置（如更换百炼克隆音色 ID）后清理语音缓存，
++ * 避免同一句话命中旧音色留下的缓存文件。只删 voice-cache 下缓存文件，不动其他数据。
 + */
-+export async function autoRegisterHttpTts(userRoot: string): Promise<boolean> {
-+  const cfg = await readHttpTtsConfig(userRoot)
-+  if (cfg === null) return false
++export async function clearVoiceCache(userRoot: string): Promise<void> {
++  const dir = join(userRoot, 'voice-cache');
 +  try {
-+    registerVoiceProvider(createHttpTtsProvider(cfg))
-+    return true
++    const entries = await readdir(dir);
++    await Promise.all(
++      entries
++        .filter((name) => /\.(?:mp3|wav|part)$/i.test(name))
++        .map((name) => rm(join(dir, name), { force: true }).catch(() => undefined)),
++    );
 +  } catch {
-+    return false
++    /* 缓存目录尚未创建时忽略 */
 +  }
 +}

@@ -1,6 +1,6 @@
-# Patch 0006 —— 独立模式接上 3 家第三方语音识别（STT）
+# Patch 0006 —— 独立模式接上 3 家第三方语音识别（STT，融合 0.4.14 多槽注册表）
 #
-# 上游版本：dsh-pet 0.4.7
+# 上游版本：dsh-pet 0.4.14
 #
 # 为什么必须打补丁：上游的识别来自「宿主自带的 speechToText」，而那只有 DSH 插件模式才有。
 # 独立模式里 BUILTIN_SPEECH_ID='dsh' 实际上不存在 —— 录音识别完全不通；
@@ -30,7 +30,7 @@
 
 diff --git a/src/host/voice/http-stt-impl.ts b/src/host/voice/http-stt-impl.ts
 new file mode 100644
-index 0000000..4fb53a8
+index 0000000..0472192
 --- /dev/null
 +++ b/src/host/voice/http-stt-impl.ts
 @@ -0,0 +1,137 @@
@@ -57,7 +57,7 @@ index 0000000..4fb53a8
 +
 +const DEFAULTS = {
 +  whisper: 'https://api.openai.com/v1',
-+  xinference_stt: 'http://127.0.0.1:9997',
++  xinference_stt: 'http://127.0.0.1:9997/v1',
 +  mimo_stt: 'https://api.xiaomimimo.com/v1',
 +};
 +
@@ -88,8 +88,8 @@ index 0000000..4fb53a8
 +}
 +
 +/** OpenAI 标准：multipart 上传 wav，回 {text} */
-+async function whisper(fields, wav) {
-+  const base = baseOf(fields, fields._providerId || 'whisper');
++async function whisper(fields, wav, providerId) {
++  const base = baseOf(fields, providerId || 'whisper');
 +  const form = new FormData();
 +  form.append('file', new Blob([wav], { type: 'audio/wav' }), 'speech.wav');
 +  form.append('model', str(fields.model) || 'whisper-1');
@@ -164,7 +164,7 @@ index 0000000..4fb53a8
 +    const why = NOT_YET[providerId];
 +    throw new Error(why ? why : '这家识别还没接：' + providerId);
 +  }
-+  const r = await fn(fields || {}, wav);
++  const r = await fn(fields || {}, wav, providerId);
 +  void opt;
 +  return r;
 +}
@@ -173,16 +173,12 @@ index 0000000..4fb53a8
 +export const IMPL_IDS = Object.keys(IMPL);
 diff --git a/src/host/voice/http-stt.ts b/src/host/voice/http-stt.ts
 new file mode 100644
-index 0000000..fc1b929
+index 0000000..bde29f5
 --- /dev/null
 +++ b/src/host/voice/http-stt.ts
-@@ -0,0 +1,103 @@
+@@ -0,0 +1,128 @@
 +/**
-+ * [PATCH 0006] 独立模式的第三方语音识别（STT）：配置读取 + 注册。
-+ *
-+ * 为什么需要：上游的识别能力来自「宿主自带的 speechToText」——那只有 DSH 插件模式才有。
-+ * 独立模式里 `BUILTIN_SPEECH_ID = 'dsh'` 实际上不存在，所以「说话给她听」完全不通。
-+ * 独立模式又不加载第三方插件，插件里 `speech.register` 那条路也走不通 —— 只能自己挂。
++ * [PATCH 0006] 独立模式的第三方语音识别（STT）：配置读取 + 0.4.14 多槽注册表同步。
 + *
 + * 配置位置：`<DSH_HOME>/dsh-pet/speech.json`
 + *   {
@@ -190,93 +186,122 @@ index 0000000..fc1b929
 + *     "fields": { "apiBase": "https://api.openai.com/v1", "apiKey": "sk-...", "model": "whisper-1" }
 + *   }
 + *
-+ * 已接：whisper（OpenAI 标准 multipart）/ xinference_stt（同 whisper）/ mimo_stt（音频塞 messages）
-+ * 未接：whisper_local / sensevoice_local —— 那两个要跑本地 Python 进程，不在 HTTP 这一层。
++ * 已接远端（3 家）：whisper / xinference_stt / mimo_stt。
++ * 特殊取值（不在本模块注册）：
++ *   · 'dsh_local' — 走 bridge-dsh（桥接所连 DSH 的识别）
++ *   · 'deepseek'  — 走上游内置 builtin-deepseek-asr（DeepSeek 官方 ASR）
++ *   · 'none'      — 明确关闭语音识别
 + *
-+ * 文件不存在 / 坏了 / 字段缺 → 当作没配，识别照旧走宿主自带（独立模式下就是不可用），
-+ * 绝不打扰既有行为。
++ * 热切换：启动时与设置页保存 speech.json 后均调用 syncHttpSttProvider，
++ * 注销旧槽并按最新配置注册，改完立即生效、不必重启桌宠。
 + *
 + * @module dsh-pet/src/host/voice/http-stt
 + */
-+import { readFile } from 'node:fs/promises'
-+import { join } from 'node:path'
-+import { registerSpeechProvider, type SpeechProvider } from './speech-registry.ts'
-+import { autoRegisterBridgeStt } from './bridge-stt.ts'
-+import { transcribeHttp } from './http-stt-impl.ts'
++import { existsSync, readFileSync } from 'node:fs';
++import { readFile } from 'node:fs/promises';
++import { join } from 'node:path';
++import { registerSpeechProvider } from './speech-registry.ts';
++import type { SpeechProvider } from './speech-types.ts';
++import { transcribeHttp, IMPL_IDS } from './http-stt-impl.ts';
 +
 +/** speech.json 的结构 */
 +export interface HttpSttConfig {
-+  readonly providerId: string
-+  readonly fields: Record<string, unknown>
++  readonly providerId: string;
++  readonly fields: Record<string, unknown>;
++}
++
++/** speech.json 允许的远端 HTTP STT 集合（对应 http-stt-impl.ts） */
++const HTTP_STT_SET = new Set<string>(IMPL_IDS);
++
++/** 把 speech.json 里的 providerId 转成 0.4.14 合法 kebab-case 注册 id（如 xinference_stt → xinference-stt）。 */
++export function toSpeechRegistryId(providerId: string): string {
++  return providerId.trim().toLowerCase().replace(/_/g, '-');
 +}
 +
 +/** 配置文件路径 */
 +export function httpSttConfigPath(userRoot: string): string {
-+  return join(userRoot, 'speech.json')
++  return join(userRoot, 'speech.json');
 +}
 +
-+/**
-+ * 读配置；没有/坏了都返回 null（= 没配）。
-+ * @param userRoot - dsh-pet 用户数据目录
-+ */
++function parseSttJson(text: string): HttpSttConfig | null {
++  const json: unknown = JSON.parse(text);
++  if (json === null || typeof json !== 'object' || Array.isArray(json)) return null;
++  const providerId = (json as { providerId?: unknown }).providerId;
++  if (typeof providerId !== 'string' || providerId.trim() === '') return null;
++  const rawFields = (json as { fields?: unknown }).fields;
++  const fields =
++    rawFields !== null && typeof rawFields === 'object' && !Array.isArray(rawFields)
++      ? (rawFields as Record<string, unknown>)
++      : {};
++  return { providerId: providerId.trim(), fields };
++}
++
++/** 读配置（异步）；没有/坏了都返回 null。 */
 +export async function readHttpSttConfig(userRoot: string): Promise<HttpSttConfig | null> {
 +  try {
-+    const text = await readFile(httpSttConfigPath(userRoot), 'utf8')
-+    const json: unknown = JSON.parse(text)
-+    if (json === null || typeof json !== 'object' || Array.isArray(json)) return null
-+    const providerId = (json as { providerId?: unknown }).providerId
-+    if (typeof providerId !== 'string' || providerId.trim() === '') return null
-+    const rawFields = (json as { fields?: unknown }).fields
-+    const fields =
-+      rawFields !== null && typeof rawFields === 'object' && !Array.isArray(rawFields)
-+        ? (rawFields as Record<string, unknown>)
-+        : {}
-+    return { providerId: providerId.trim(), fields }
++    return parseSttJson(await readFile(httpSttConfigPath(userRoot), 'utf8'));
 +  } catch {
-+    return null
++    return null;
 +  }
 +}
 +
-+/**
-+ * 把通用 HTTP STT 包成上游认的 SpeechProvider。
-+ * 失败必须抛错（上游会归一成 generate-error 并记日志）；空串是合法的「这段没人说话」。
-+ */
++/** 读配置（同步，供 configuredProvider 实时判定）；没有/坏了都返回 null。 */
++export function readHttpSttConfigSync(userRoot: string): HttpSttConfig | null {
++  try {
++    const file = httpSttConfigPath(userRoot);
++    if (!existsSync(file)) return null;
++    return parseSttJson(readFileSync(file, 'utf8'));
++  } catch {
++    return null;
++  }
++}
++
++/** 是否属于本模块负责的 3 家远端 HTTP STT。 */
++export function isHttpSttProvider(providerId: string): boolean {
++  return HTTP_STT_SET.has(providerId);
++}
++
++/** 把通用 HTTP STT 包成 0.4.14 标准 SpeechProvider。 */
 +export function createHttpSttProvider(cfg: HttpSttConfig): SpeechProvider {
++  const id = toSpeechRegistryId(cfg.providerId);
 +  return {
-+    id: `http:${cfg.providerId}`,
++    id,
 +    name: `HTTP STT (${cfg.providerId})`,
-+    async transcribe(
-+      input: { readonly audio: Uint8Array; readonly language?: string },
-+      signal?: AbortSignal,
-+    ): Promise<string> {
-+      if (signal?.aborted === true) throw new Error('识别已取消')
-+      const r = await transcribeHttp(cfg.providerId, cfg.fields, input.audio, {
-+        language: input.language,
-+      })
-+      const text = r !== null && typeof r === 'object' && 'text' in (r as object)
-+        ? String((r as { text: unknown }).text ?? '')
-+        : ''
-+      return text.trim()
++    timeoutMs: 65_000,
++    async transcribe({ audio, signal }): Promise<string> {
++      if (signal?.aborted === true) throw new Error('识别已取消');
++      const r = await transcribeHttp(cfg.providerId, cfg.fields, audio, { language: 'zh' });
++      const text =
++        r !== null && typeof r === 'object' && 'text' in (r as object)
++          ? String((r as { text: unknown }).text ?? '')
++          : '';
++      return text.trim();
 +    },
-+  }
++  };
 +}
 +
++/** 当前由本模块注册的第三方 STT 注销句柄（支持热切换）。 */
++let disposeCurrentStt: (() => void) | null = null;
++
 +/**
-+ * 启动时调用：有配置就注册，没有就什么都不做。
-+ * @returns 是否注册成功
++ * 同步第三方 HTTP STT 到 0.4.14 多槽注册表：先注销旧槽，再按 speech.json 注册新槽。
++ * 可在启动时与设置页保存 speech.json 后重复调用。
 + */
-+export async function autoRegisterHttpStt(userRoot: string): Promise<boolean> {
-+  // ① 用户明确在设置里选了云端识别（speech.json）→ 用它
-+  //    但 'dsh_local' 是"用本机 DSH 的识别"，不是云端，走下面桥那条
-+  const cfg = await readHttpSttConfig(userRoot)
-+  if (cfg !== null && cfg.providerId !== 'dsh_local') {
++export function syncHttpSttProvider(userRoot: string): boolean {
++  if (disposeCurrentStt !== null) {
 +    try {
-+      registerSpeechProvider(createHttpSttProvider(cfg))
-+      return true
++      disposeCurrentStt();
 +    } catch {
-+      /* 配了但注册失败：落到桥那条 */
++      /* ignore */
 +    }
++    disposeCurrentStt = null;
 +  }
-+  // ② 没专门配 → 用本机 DSH 的识别（本地用户必然开着 DSH，零配置）
-+  return autoRegisterBridgeStt(userRoot, registerSpeechProvider)
++  const cfg = readHttpSttConfigSync(userRoot);
++  if (cfg === null || !isHttpSttProvider(cfg.providerId)) return false;
++  try {
++    disposeCurrentStt = registerSpeechProvider(createHttpSttProvider(cfg));
++    return true;
++  } catch {
++    return false;
++  }
 +}

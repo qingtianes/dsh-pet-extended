@@ -1,6 +1,6 @@
-# Patch 0007 —— 用「本机 DSH 的识别」当 STT + 对话方式可选
+# Patch 0007 —— 用「所连 DSH 的识别」当桥 STT（bridge-dsh 多槽实现）+ 对话方式可选
 #
-# 上游版本：dsh-pet 0.4.7
+# 上游版本：dsh-pet 0.4.14
 #
 # 两件事：
 #
@@ -70,103 +70,121 @@ index 0000000..00cc1b9
 +}
 diff --git a/src/host/voice/bridge-stt.ts b/src/host/voice/bridge-stt.ts
 new file mode 100644
-index 0000000..c1966e0
+index 0000000..4db2be3
 --- /dev/null
 +++ b/src/host/voice/bridge-stt.ts
-@@ -0,0 +1,96 @@
+@@ -0,0 +1,114 @@
 +/**
-+ * [PATCH 0007] 用「本机 DSH 已经开好的识别」当桌宠的 STT。
++ * [PATCH 0007] 用「所连 DSH 已经开好的识别」当桌宠的 STT（适配 0.4.14 多槽注册表）。
 + *
-+ * 为什么这是首选（而不是让用户在桌宠里再配一家云端 Key）：
-+ *   本地用户必然开着 DSH —— QQBot 就跑在里面，关了连会话都没有。
-+ *   而 DSH 本来就带识别能力（SenseVoice 等），用户很可能已经启用并装好依赖。
-+ *   那桌宠就不该再让他买一份 Key、再装一份引擎：
-+ *   把音频递给桥，桥用 DSH 的 speechToText 转成文字还回来。
++ * 为什么不能用上游内置的 builtin-dsh：
++ *   上游 builtin-dsh 只认**同进程 DSH 插件宿主**的 `ctx.get('speechToText')`，
++ *   独立模式下必然抛 SpeechUnavailableError。
++ *   我们的用户跑独立模式 + HTTP 桥（连本机或远程 NAS 上的 DSH），音频需经桥的
++ *   `/pet-bridge/hear` 转发给那台 DSH 的 speechToText 转写。
 + *
-+ * 与云端 STT 的关系：这是"零配置默认"，云端那 3 家是"想换更好的/想离线"时的可选项。
-+ * 桥没连上或 DSH 没启用识别时，失败信息会明确告诉用户该去 DSH 开哪一项。
++ * 架构融合（0.4.14）：
++ *   作为标准多槽 SpeechProvider 注册（id = 'bridge-dsh'），每次调用现读 bridge.json
++ *   （设置页连/断桥立即生效，无需重启）；未连桥或远端未开启识别时抛 SpeechUnavailableError，
++ *   由 hear.ts 准确映射成 unsupported（常驻框启动探测据此自动隐藏麦克风按钮）。
 + *
 + * @module dsh-pet/src/host/voice/bridge-stt
 + */
-+import { readBridgeConfig, type BridgeConfig } from '../bridge-client.ts'
-+import type { SpeechProvider } from './speech-registry.ts'
++import { existsSync, readFileSync } from 'node:fs';
++import { bridgeConfigPath, normalizeBridgeBase, readBridgeConfig } from '../bridge-client.ts';
++import { registerSpeechProvider, resolveSpeechProvider } from './speech-registry.ts';
++import { SpeechUnavailableError, type SpeechProvider } from './speech-types.ts';
 +
-+/** 识别超时：DSH 那边是本地 CPU 推理，一句话正常几秒内 */
-+const HEAR_TIMEOUT_MS = 60_000
++/** 多槽注册表里的桥接识别 id（小写 kebab-case，符合 speech-types.ts 校验）。 */
++export const BRIDGE_SPEECH_PROVIDER_ID = 'bridge-dsh';
 +
-+/** 把 `<base>/pet-bridge` 拼成 `<base>/pet-bridge/hear` */
++/** 识别超时：DSH 那边可能是本地 CPU 推理或远程 NAS，留足 120s。 */
++const HEAR_TIMEOUT_MS = 120_000;
++
++/** 把桥地址统一拼成 `<base>/pet-bridge/hear`（兼容含 `/chat` 或裸源） */
 +export function hearUrlOf(url: string): string {
-+  const base = String(url || '').trim().replace(/\/+$/, '')
-+  if (base === '') return ''
-+  if (/\/hear$/.test(base)) return base
-+  if (/\/pet-bridge$/.test(base)) return `${base}/hear`
-+  return `${base}/pet-bridge/hear`
++  const raw = String(url || '').trim().replace(/\/+$/, '');
++  if (raw === '') return '';
++  if (/\/hear$/.test(raw)) return raw;
++  const base = normalizeBridgeBase(raw);
++  return base === '' ? '' : `${base}/hear`;
++}
++
++/** 同步检查是否已配置桥（供 configuredProvider 快速判定，不阻塞事件循环）。 */
++export function hasBridgeConfigSync(userRoot: string): boolean {
++  try {
++    const file = bridgeConfigPath(userRoot);
++    if (!existsSync(file)) return false;
++    const json = JSON.parse(readFileSync(file, 'utf8')) as { url?: unknown };
++    return typeof json?.url === 'string' && json.url.trim() !== '';
++  } catch {
++    return false;
++  }
 +}
 +
 +/**
-+ * 造一个「走桥、用 DSH 识别」的 SpeechProvider。
-+ * @param cfg - 桥连接配置（url + 配对码）
++ * 造一个「走桥、用所连 DSH 识别」的 0.4.14 标准 SpeechProvider。
++ * 惰性读 bridge.json：连桥、换桥或断桥后下一次识别立刻生效，不必重启桌宠。
 + */
-+export function createBridgeSttProvider(cfg: BridgeConfig): SpeechProvider {
++export function createBridgeSttProvider(userRoot: string): SpeechProvider {
 +  return {
-+    id: 'bridge:dsh',
-+    name: '本机 DSH 的语音识别',
-+    async transcribe(
-+      input: { readonly audio: Uint8Array; readonly language?: string },
-+      signal?: AbortSignal,
-+    ): Promise<string> {
-+      const url = hearUrlOf(cfg.url)
-+      if (url === '') throw new Error('桥地址为空')
-+      const headers: Record<string, string> = { 'content-type': 'application/json' }
-+      if (cfg.pairingCode !== '') headers.authorization = `Bearer ${cfg.pairingCode}`
++    id: BRIDGE_SPEECH_PROVIDER_ID,
++    name: '所连 DSH 的语音识别（经桥）',
++    timeoutMs: HEAR_TIMEOUT_MS,
++    async transcribe({ audio, signal }): Promise<string> {
++      const cfg = await readBridgeConfig(userRoot);
++      if (cfg === null) {
++        throw new SpeechUnavailableError('桌宠尚未连接 DSH 桥，无法使用所连 DSH 的语音识别');
++      }
++      const url = hearUrlOf(cfg.url);
++      if (url === '') {
++        throw new SpeechUnavailableError('桥地址为空');
++      }
++      const headers: Record<string, string> = { 'content-type': 'application/json' };
++      if (cfg.pairingCode !== '') headers.authorization = `Bearer ${cfg.pairingCode}`;
 +
-+      const ctrl = new AbortController()
-+      const timer = setTimeout(() => ctrl.abort(), HEAR_TIMEOUT_MS)
-+      // 调用方的中止信号也要能打断
-+      if (signal !== undefined) signal.addEventListener('abort', () => ctrl.abort(), { once: true })
++      if (signal?.aborted === true) {
++        throw new Error('语音识别已取消');
++      }
++      const ctrl = new AbortController();
++      const timer = setTimeout(() => ctrl.abort(), HEAR_TIMEOUT_MS);
++      timer.unref?.();
++      const onAbort = (): void => ctrl.abort();
++      signal?.addEventListener('abort', onAbort, { once: true });
 +      try {
 +        const r = await fetch(url, {
 +          method: 'POST',
 +          headers,
 +          body: JSON.stringify({
-+            audio: Buffer.from(input.audio).toString('base64'),
-+            language: input.language ?? '',
++            audio: Buffer.from(audio).toString('base64'),
++            language: 'zh',
 +          }),
 +          signal: ctrl.signal,
-+        })
++        });
 +        if (!r.ok) {
-+          if (r.status === 401) throw new Error('桥要求配对码：回设置页重新连接一次 DSH')
-+          throw new Error(`桥返回 HTTP ${r.status}`)
++          if (r.status === 401) throw new Error('桥要求配对码：回设置页重新连接一次 DSH');
++          throw new Error(`桥返回 HTTP ${r.status}`);
 +        }
-+        const json = (await r.json()) as { ok?: unknown; text?: unknown; message?: unknown }
++        const json = (await r.json()) as { ok?: unknown; text?: unknown; reason?: unknown; message?: unknown };
 +        if (json.ok !== true) {
-+          throw new Error(
-+            typeof json.message === 'string' ? json.message : 'DSH 那边识别失败（没给出原因）',
-+          )
++          const msg = typeof json.message === 'string' && json.message ? json.message : 'DSH 那边识别失败（没给出原因）';
++          if (json.reason === 'unsupported') throw new SpeechUnavailableError(msg);
++          throw new Error(msg);
 +        }
-+        return typeof json.text === 'string' ? json.text.trim() : ''
++        return typeof json.text === 'string' ? json.text.trim() : '';
 +      } finally {
-+        clearTimeout(timer)
++        clearTimeout(timer);
++        signal?.removeEventListener('abort', onAbort);
 +      }
 +    },
-+  }
++  };
 +}
 +
 +/**
-+ * 桥连上了就注册「用 DSH 识别」这个 provider。
++ * 确保桥接识别实现已在注册表里；重复调用无副作用（热重载安全）。
 + * @param userRoot - dsh-pet 用户数据目录
-+ * @returns 是否注册成功
 + */
-+export async function autoRegisterBridgeStt(
-+  userRoot: string,
-+  register: (p: SpeechProvider) => void,
-+): Promise<boolean> {
-+  const cfg = await readBridgeConfig(userRoot)
-+  if (cfg === null) return false
-+  try {
-+    register(createBridgeSttProvider(cfg))
-+    return true
-+  } catch {
-+    return false
-+  }
++export function ensureBridgeSttProvider(userRoot: string): void {
++  if (resolveSpeechProvider(BRIDGE_SPEECH_PROVIDER_ID)) return;
++  registerSpeechProvider(createBridgeSttProvider(userRoot));
 +}

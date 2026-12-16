@@ -1,6 +1,6 @@
 # Patch 0010 —— 渲染端 /chat 请求超时从 45s 放宽到 185s
 #
-# 上游版本：dsh-pet 0.4.7
+# 上游版本：dsh-pet 0.4.14
 #
 # 现象：从桌宠对话框发消息，界面报「出错」（日志 'bridge request timeout'），
 #       但实际对话已经通了、气泡随后也出来了 —— 看起来自相矛盾。
@@ -15,15 +15,15 @@
 # 应用：git apply 0001..0010（按序）
 
 diff --git a/runtime/electron-helper/main/bridge.js b/runtime/electron-helper/main/bridge.js
-index cdcde90..f446786 100644
+index 1786d2d..6484368 100644
 --- a/runtime/electron-helper/main/bridge.js
 +++ b/runtime/electron-helper/main/bridge.js
-@@ -7,12 +7,15 @@
-  * @module dsh-pet/runtime/electron-helper/main/bridge
-  */
- 
- const fsPromises = require('node:fs/promises');
- const { parseRange } = require('../range.js');
+@@ -19,12 +19,15 @@ function tokenMatches(header, expected) {
+   if (!expected) return false;
+   const got = Buffer.from(String(header ?? ''), 'utf8');
+   const want = Buffer.from(expected, 'utf8');
+   return got.length === want.length && timingSafeEqual(got, want);
+ }
  
 +/** /chat 请求的等待上限（ms）：必须与 src/shared/chat/send.ts 的 CHAT_TIMEOUT_MS 保持相等（不同构建单元，无法 import）。 */
 +const CHAT_TIMEOUT_MS = 185000;
@@ -34,7 +34,7 @@ index cdcde90..f446786 100644
   * @param deps.isBridge - 是否由宿主以 bridge 模式拉起。
   * @param deps.prefix - 协议行前缀（与宿主 helper-process 的 prefix 一致）。
   * @param deps.origin - 非 bridge 模式下的宿主 HTTP 源。
-@@ -28,18 +31,26 @@ function createBridge({ isBridge, prefix, origin, token }) {
+@@ -42,18 +45,26 @@ function createBridge({ isBridge, prefix, origin, token, callbackToken, onQuit }
    function bridgeRequest(method, url, body) {
      return new Promise((resolve, reject) => {
        const id = ++bridgeSeq;

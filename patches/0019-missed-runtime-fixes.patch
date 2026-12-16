@@ -1,6 +1,6 @@
 # Patch 0019 —— 补回两个漏网文件的修复
 #
-# 上游版本：dsh-pet 0.4.7
+# 上游版本：dsh-pet 0.4.14
 #
 # 症状：这两个文件的改动不在任何补丁里，全新安装后修复静默消失：
 #   · constants.js      __dshPetDebug.errors 无上限，长期运行（尤其渲染端
@@ -16,10 +16,10 @@
 #       runtime/electron-helper/main/displays.js
 
 diff --git a/runtime/electron-helper/constants.js b/runtime/electron-helper/constants.js
-index 0fa51dd..db1a3f9 100644
+index 37d6cd5..2269615 100644
 --- a/runtime/electron-helper/constants.js
 +++ b/runtime/electron-helper/constants.js
-@@ -174,8 +174,11 @@ window.__dshPetDebug = {
+@@ -208,8 +208,11 @@ window.__dshPetDebug = {
    lastBalanceOk: null,
    menuOpen: false,
    chatOpen: false,
@@ -33,10 +33,10 @@ index 0fa51dd..db1a3f9 100644
 +  if (list.length > 50) list.splice(0, list.length - 50);
  });
 diff --git a/runtime/electron-helper/main/displays.js b/runtime/electron-helper/main/displays.js
-index cd840a9..fb9e08c 100644
+index 2620aee..d12e6b8 100644
 --- a/runtime/electron-helper/main/displays.js
 +++ b/runtime/electron-helper/main/displays.js
-@@ -24,12 +24,23 @@ function createDisplaySync({ screen, petWindows, dpi }) {
+@@ -60,12 +60,23 @@ function createDisplaySync({ screen, petWindows, dpi }) {
      for (const win of petWindows.state.windows.values()) {
        if (win.isDestroyed()) continue;
        // 显示器拓扑变化同样是任务栏按钮重建的时机
@@ -55,8 +55,8 @@ index cd840a9..fb9e08c 100644
 +      if (x !== b.x || y !== b.y) box.setPosition(x, y);
 +    }
      console.error('[dsh-pet-desktop-helper] displays changed: ' + JSON.stringify(geo));
-     // 主屏缩放可能一起变了：线性化生效期间 screen API 只报被强制的值，真实值只能靠探测子进程拿；
-     // 不一致就刷新缓存，下次启动自动用上。
-     if (dpi.forcedScale > 0) {
-       setTimeout(() => {
-         const real = dpi.probePrimaryScale();
+     // 主屏缩放可能一起变了：交给同一套自查，不一致就重建窗口
+     setTimeout(verifyPrimaryScale, SCALE_VERIFY_EVENT_DELAY_MS).unref?.();
+   };
+   /** 显示器事件会连发（一次改动能来好几条），去抖后只重算一次 */
+   const scheduleDisplays = () => {

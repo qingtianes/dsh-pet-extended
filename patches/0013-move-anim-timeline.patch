@@ -1,6 +1,6 @@
 # Patch 0013 —— 移动按动画时间轴驱动（复刻 2026-11-09 定稿的移动系统）
 #
-# 上游版本：dsh-pet 0.4.7
+# 上游版本：dsh-pet 0.4.14
 # 背景：上游走路系统只插值 X（walk.ts 里 Y 恒取起始值），竖向/斜向只能"漂移"。
 #       旧加强版的做法是 moveByAnimation：位移按【动画元素的时间轴】推进，
 #       起手原地 → 迈步段推进 → 收势到位，两者同时结束。
@@ -42,10 +42,10 @@
 #   随后回复气泡 + 说话动画照旧；桥超时的话会弹一条气泡说明原因（不再无声）。
 
 diff --git a/runtime/electron-helper/events.js b/runtime/electron-helper/events.js
-index 8a74dd7..60dc08a 100644
+index c2b0d97..754b0f1 100644
 --- a/runtime/electron-helper/events.js
 +++ b/runtime/electron-helper/events.js
-@@ -353,26 +353,41 @@ function applyWorkStatusLeaf(leaf) {
+@@ -401,26 +401,41 @@ function applyWorkStatusLeaf(leaf) {
   *  没给 facing 就保持宠物当前朝向；给了则跳过「文字类动画点播前强制朝左」的修正。 */
  function applyAnimLeaf(petId, leaf) {
    const hit = S.readAnim(leaf);
@@ -89,7 +89,7 @@ index 8a74dd7..60dc08a 100644
  /** 抛掷指令叶子 → 按角度/力度飞出去；初速换算在 shared，下游全是既有抛掷物理。 */
  function applyThrowLeaf(petId, leaf) {
    const hit = S.readThrow(leaf);
-@@ -443,33 +458,38 @@ async function pollStateOnce() {
+@@ -491,34 +506,39 @@ async function pollStateOnce() {
          if (entry && entry.sleep && entry.sleep.data !== null) applySleepLeaf(petId, entry.sleep);
        }
        return true;
@@ -97,6 +97,7 @@ index 8a74dd7..60dc08a 100644
      for (const change of S.takeChanged(s, stateBaseline)) {
        if (change.leaf.data === null) continue;
 -      if (change.path === 'sections.balance') applyBalanceLeaf(change.leaf);
+-      else if (change.path === 'sections.env') applyEnvLeaf(change.leaf);
 -      else if (change.path === 'sections.workStatus') applyWorkStatusLeaf(change.leaf);
 -      else if (change.path === 'sections.menu') applyMenuLeaf(change.leaf);
 -      else if (change.path.startsWith('pets.') && change.path.endsWith('.say')) {
@@ -120,6 +121,7 @@ index 8a74dd7..60dc08a 100644
 +      // 每个叶子各自兜底：takeChanged 已推进基线，一个处理器抛错若打断整批，同一拍其余叶子的气泡/动画就无声丢了
 +      try {
 +        if (change.path === 'sections.balance') applyBalanceLeaf(change.leaf);
++        else if (change.path === 'sections.env') applyEnvLeaf(change.leaf);
 +        else if (change.path === 'sections.workStatus') applyWorkStatusLeaf(change.leaf);
 +        else if (change.path === 'sections.menu') applyMenuLeaf(change.leaf);
 +        else if (change.path.startsWith('pets.') && change.path.endsWith('.say')) {
@@ -150,11 +152,11 @@ index 8a74dd7..60dc08a 100644
      /* 轻量轮询失败静默：下一拍再试 */
      return false;
 diff --git a/runtime/electron-helper/main/ipc.js b/runtime/electron-helper/main/ipc.js
-index 9ebd7df..64f7d1e 100644
+index 25b4ffe..01cf139 100644
 --- a/runtime/electron-helper/main/ipc.js
 +++ b/runtime/electron-helper/main/ipc.js
-@@ -5,12 +5,15 @@ const { decideWindowIgnore } = require('../pointer-target.js');
-  * 渲染端到主进程的 ipc：窗口跟随、飞行状态、碰撞转发、穿透翻转、输入租约与菜单首项（打开软件 / 打开 AI 设置）。
+@@ -6,12 +6,15 @@ const { decideWindowIgnore } = require('../pointer-target.js');
+  * 渲染端到主进程的 ipc：窗口跟随、飞行状态、碰撞转发、穿透翻转、输入租约，以及非桌面形态的「打开网站」。
   *
   * 唯一的窗口状态入口是 windows 模块导出的方法与 state；本模块不自己存任何状态。
   * @module dsh-pet/runtime/electron-helper/main/ipc
@@ -169,8 +171,8 @@ index 9ebd7df..64f7d1e 100644
   * @param deps.ipcMain - Electron ipcMain。
   * @param deps.petWindows - 窗口能力（state 与方法）。
   * @param deps.shell - Electron shell（打开站点）。
-@@ -120,12 +123,197 @@ function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute }) {
-     petWindows.state.inputRegions.set(win.id, { dragging: input.dragging === true, rects });
+@@ -128,12 +131,210 @@ function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute }) {
+     petWindows.syncWindowShape?.(win);
    });
  
    // 文本输入框拿到 DOM 焦点不等于窗口拿到键盘焦点：窗口是 showInactive 显示的，从不主动请求焦点，
@@ -231,7 +233,10 @@ index 9ebd7df..64f7d1e 100644
 +        return { ok: false, reason: 'network', message: String((e && e.message) || e) };
 +      }
 +    }
-+    const url = base.replace(/\/config$/, '/chat?pet=main&surface=desktop');
++    const activePetId = petWindows.state.windows.has('main')
++      ? 'main'
++      : ([...petWindows.state.windows.keys()][0] || 'main');
++    const url = base.replace(/\/config$/, '/chat?pet=' + encodeURIComponent(activePetId) + '&surface=desktop');
 +    const token = chatBoxToken();
 +    // 识别要带语言：本机的 sensevoice 拿到空语言会直接拒（2026-11-13 实测
 +    // "Speech provider sensevoice-local does not support language:"）。
@@ -267,31 +272,38 @@ index 9ebd7df..64f7d1e 100644
 +      const os2 = require('node:os');
 +      const path2 = require('node:path');
 +      const home = (process.env.DSH_HOME || '').trim() || path2.join(os2.homedir(), '.dsh');
-+      const json = JSON.parse(fs2.readFileSync(path2.join(home, 'dsh-pet', 'standalone-runtime.json'), 'utf8'));
++      const dataDir = (process.env.DSH_PET_DATA_DIR || '').trim() || path2.join(home, 'dsh-pet');
++      const json = JSON.parse(fs2.readFileSync(path2.join(dataDir, 'standalone-runtime.json'), 'utf8'));
 +      return typeof json.token === 'string' ? json.token : '';
 +    } catch {
 +      return '';
 +    }
 +  }
 +
-+  /** 点小 X：把 alwaysShowChatBox 写回 false（页面不碰令牌）。 */
++  /** 点小 X：先读当前 pets 列表再把 alwaysShowChatBox 写回 false（PUT /config 校验要求非空 pets）。 */
 +  ipcMain.handle('pet:chatbox-disable', async () => {
 +    const base = process.env.DSH_PET_CONFIG_URL || '';
-+    if (base === '') return { ok: false };
++    if (base === '') return { ok: false, message: '没有配置地址' };
 +    const token = chatBoxToken();
++    const authHeaders = token ? { 'x-dsh-pet-token': token } : {};
 +    try {
++      const curRes = await fetch(base, { headers: authHeaders, signal: AbortSignal.timeout(10000) });
++      const curJson = await curRes.json().catch(() => null);
++      const pets = curJson && curJson.main && Array.isArray(curJson.main.pets) ? curJson.main.pets : null;
++      if (!pets || pets.length === 0) return { ok: false, message: '读取宠物配置失败，无法关闭常驻开关' };
 +      const res = await fetch(base + '?pet=main', {
 +        method: 'PUT',
-+        headers: Object.assign(
-+          { 'content-type': 'application/json' },
-+          token ? { 'x-dsh-pet-token': token } : {},
-+        ),
-+        body: JSON.stringify({ alwaysShowChatBox: false }),
++        headers: Object.assign({ 'content-type': 'application/json' }, authHeaders),
++        body: JSON.stringify({ pets, alwaysShowChatBox: false }),
 +        signal: AbortSignal.timeout(15000),
 +      });
-+      return await res.json().catch(() => ({ ok: res.ok }));
-+    } catch {
-+      return { ok: false };
++      const json = await res.json().catch(() => null);
++      if (json && typeof json === 'object') {
++        return json.ok === false ? json : Object.assign({ ok: res.ok }, json);
++      }
++      return { ok: res.ok };
++    } catch (e) {
++      return { ok: false, message: String((e && e.message) || e) };
 +    }
 +  });
 +
@@ -337,8 +349,11 @@ index 9ebd7df..64f7d1e 100644
 +      const json = await res.json().catch(() => null);
 +      if (!json || typeof json !== 'object') return { supported: false };
 +      if (json.ok === true) return { supported: true };
-+      // 只把 unsupported 当成"没有能力"；silent/没听清这类说明识别服务在
-+      return { supported: json.reason !== 'unsupported', reason: json.reason };
++      // 0.4.14 未配识别服务时回 bad-request（provider is required / not found），与 unsupported 一并视为无能力
++      const unavailable =
++        json.reason === 'unsupported' ||
++        (json.reason === 'bad-request' && /provider/i.test(String(json.message || '')));
++      return { supported: !unavailable, reason: json.reason };
 +    } catch {
 +      return { supported: false, reason: 'unreachable' };
 +    }
@@ -367,8 +382,8 @@ index 9ebd7df..64f7d1e 100644
      win.focus();
      win.webContents.focus();
    });
-@@ -176,29 +364,86 @@ function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute }) {
-     focusDesktopApp().catch((error) => {
+@@ -199,29 +400,89 @@ function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute }) {
+     focusDesktopApp(scheme).catch((error) => {
        console.warn('[dsh-pet-desktop-helper] focus host failed:', error && error.message);
      });
    });
@@ -384,8 +399,11 @@ index 9ebd7df..64f7d1e 100644
     */
 -  ipcMain.handle('pet:capture-screen', async (event) => {
 +  ipcMain.handle('pet:capture-screen', async (event, opts) => {
-+    // opts.scope: 'current' = 只截宠物所在那块屏；其它（缺省/all） = 所有屏拼一张
-+    const wantCurrent = opts && opts.scope === 'current';
++    // opts.scope 显式给了就按它；未传时遵循全局 screenshotScope（默认 'all' 所有显示器）
++    const explicitScope = opts && (opts.scope === 'current' || opts.scope === 'all') ? opts.scope : '';
++    const effectiveScope =
++      explicitScope || (typeof petWindows.getScreenshotScope === 'function' ? petWindows.getScreenshotScope() : 'all');
++    const wantCurrent = effectiveScope === 'current';
      const win = BrowserWindow.fromWebContents(event.sender);
 -    const display = win ? screen.getDisplayMatching(win.getBounds()) : screen.getPrimaryDisplay();
 -    const scale = display.scaleFactor || 1;
@@ -471,10 +489,10 @@ index 9ebd7df..64f7d1e 100644
  
  module.exports = { registerIpc };
 diff --git a/runtime/electron-helper/sprite/init.js b/runtime/electron-helper/sprite/init.js
-index 34ae2da..3ae4ac2 100644
+index 4f66f44..068ec7c 100644
 --- a/runtime/electron-helper/sprite/init.js
 +++ b/runtime/electron-helper/sprite/init.js
-@@ -99,12 +99,16 @@ Object.assign(PetSprite.prototype, {
+@@ -112,12 +112,16 @@ Object.assign(PetSprite.prototype, {
      this.bubbleSlot = 'none'; // 当前显示的气泡槽位（renderBubble 写）：点击处理据此分清翻页与跳会话
      this.prevWorkState = null; // 上一档状态（气泡只在状态变化时点亮/收起）
      this.prevWorkTick = 0;
@@ -492,7 +510,7 @@ index 34ae2da..3ae4ac2 100644
      this.sleepSet = null;
      this.sleepPhase = null;
 diff --git a/runtime/electron-helper/sprite/menu.js b/runtime/electron-helper/sprite/menu.js
-index 5ffa0a0..b3a57e7 100644
+index 5d3cec3..69ec375 100644
 --- a/runtime/electron-helper/sprite/menu.js
 +++ b/runtime/electron-helper/sprite/menu.js
 @@ -10,12 +10,15 @@
@@ -508,10 +526,10 @@ index 5ffa0a0..b3a57e7 100644
  Object.assign(PetSprite.prototype, {
    onContextMenu(e) {
      const d = this.dragState;
-     if (d.active || d.dragging || this.justDragged || this.menuOpen) return;
+     if (d.active || d.dragging || this.justDragged || this.menuOpen || this.menuPending) return;
      e.preventDefault();
-     this.stopThrow(); // 菜单弹出前停住飞行中的宠物
-@@ -151,12 +154,18 @@ Object.assign(PetSprite.prototype, {
+     // 打开菜单要等余额服务商目录：坐标必须在事件对象还有效时取出，连按右键也不叠开第二个。
+@@ -193,12 +196,18 @@ Object.assign(PetSprite.prototype, {
      // 回执归属：这一段若来自第三方点播，编号跟着换源走（自播动画传 null）
      const playbackId = typeof leaf.playbackId === 'string' && leaf.playbackId ? leaf.playbackId : null;
      // 文字类（noMirror）朝右是镜像的：点播前强制朝左，避免文字镜像。keepFacing 时跳过（显式值优先）。
@@ -530,7 +548,7 @@ index 5ffa0a0..b3a57e7 100644
        if (moved === false) this.playOnce(leaf.anim, playbackId);
        // moved === true = 已有移动/抛掷在进行中（没换源）：本段不会真的播起来 → 如实回 failed/busy
        else if (moved === true && playbackId) this.reportPlayback(playbackId, 'failed', 'busy');
-@@ -206,16 +215,12 @@ Object.assign(PetSprite.prototype, {
+@@ -264,16 +273,12 @@ Object.assign(PetSprite.prototype, {
        })
        .catch((e) => {
          console.warn('[dsh-pet] 菜单碎碎念异常', e);
@@ -547,7 +565,7 @@ index 5ffa0a0..b3a57e7 100644
      // 焦点在输入框里是正常粘贴，抢了会把文字粘丢——那种情况弹窗自己会接
      const active = document.activeElement;
      if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable)) return;
-@@ -226,27 +231,88 @@ Object.assign(PetSprite.prototype, {
+@@ -284,27 +289,88 @@ Object.assign(PetSprite.prototype, {
        void this.chatMount.setImageFile(file);
        return;
      }
@@ -644,7 +662,7 @@ index 5ffa0a0..b3a57e7 100644
    /** 截图快捷键：弹窗开着就把图塞进当前弹窗，没开就带着图打开；截不到也开弹窗把原因写出来。 */
    async screenshotFromShortcut() {
      let encoded;
-@@ -266,12 +332,19 @@ Object.assign(PetSprite.prototype, {
+@@ -324,12 +390,19 @@ Object.assign(PetSprite.prototype, {
        this.chatMount.setEncoded(encoded);
        return;
      }
@@ -664,13 +682,13 @@ index 5ffa0a0..b3a57e7 100644
        this.chatMount = null;
        return; // 已开着：先关旧的
      }
-@@ -288,16 +361,27 @@ Object.assign(PetSprite.prototype, {
-       // 截图快捷键：截到的帧是 base64，没有 File
+@@ -349,16 +422,27 @@ Object.assign(PetSprite.prototype, {
        ...(encoded ? { initialEncoded: encoded } : {}),
        // 截屏：主进程取宠物所在屏的一帧（JPEG base64），形状与浏览器侧一致
        capture: () => this.captureEncoded(),
        // 弹窗同菜单：只允许在「窗口 ∩ 工作区」内显示，贴边时不被屏幕裁掉
-       clamp: this.visibleClampRect(),
+       clamp: () => this.visibleClampRect(),
+       onPlace: () => this.syncInputRegions(),
 +      // 2026-11-22 修「回车发送后输入框不关」：右键这个入口是**用完即收**的一次性用法，
 +      // 请求一发出就收窗（回复照旧走气泡 + 说话动画，路径不变）。
 +      // 不能等回执：桥接模式下 /chat 要等她那一轮真正回完（上限 185s），
@@ -692,7 +710,7 @@ index 5ffa0a0..b3a57e7 100644
          window.__dshPetDebug.chatOpen = false;
          this.syncInputBusy(); // 弹窗关：交还常规判定（菜单还开着的话仍保持忙）
          if (!this.menuOpen) this.setInteractive(false); // 无菜单时恢复命中区穿透
-@@ -307,12 +391,13 @@ Object.assign(PetSprite.prototype, {
+@@ -368,12 +452,13 @@ Object.assign(PetSprite.prototype, {
      this.chatOpen = true; // 穿透守卫：弹窗期间整窗保持可交互
      window.__dshPetDebug.chatOpen = true;
      this.syncInputBusy();
@@ -707,7 +725,7 @@ index 5ffa0a0..b3a57e7 100644
      if (this.chatMount) this.chatMount.startHear();
    },
 diff --git a/runtime/electron-helper/sprite/motion.js b/runtime/electron-helper/sprite/motion.js
-index 13aa3b5..a10bbbd 100644
+index 28cfa56..c18bea1 100644
 --- a/runtime/electron-helper/sprite/motion.js
 +++ b/runtime/electron-helper/sprite/motion.js
 @@ -4,44 +4,284 @@
@@ -775,7 +793,7 @@ index 13aa3b5..a10bbbd 100644
 +        if (this.pendingMove === pm) {
 +          // 元数据始终没来（素材坏）：退回纯位移，别把窗口卡住
 +          this.pendingMove = null;
-+          this.moveToCenter(pm.targetRatio, pm.targetYRatio, 'line', 900);
++          this.moveToCenter(pm.targetRatio, targetYRatio, 'line', 900);
 +        }
 +      }, 3000);
 +      return;
@@ -1007,7 +1025,7 @@ index 13aa3b5..a10bbbd 100644
      if (this.moveRef !== null) {
        cancelAnimationFrame(this.moveRef);
        this.moveRef = null;
-@@ -186,25 +426,36 @@ Object.assign(PetSprite.prototype, {
+@@ -214,25 +454,36 @@ Object.assign(PetSprite.prototype, {
    /**
     * 位置指令：把宠物中心挪到归一化坐标 (rx, ry)，与 customPos 同一套语义。
     * mode 三选一：instant 一帧到位；spring 走过阻尼弹簧；line 在 duration 毫秒里直线走完
@@ -1046,7 +1064,7 @@ index 13aa3b5..a10bbbd 100644
      }
      const token = ++this.posFollowToken;
 diff --git a/runtime/electron-helper/sprite/playback.js b/runtime/electron-helper/sprite/playback.js
-index f7bff76..ad3f087 100644
+index a8c44b3..ecdc70c 100644
 --- a/runtime/electron-helper/sprite/playback.js
 +++ b/runtime/electron-helper/sprite/playback.js
 @@ -257,13 +257,18 @@ Object.assign(PetSprite.prototype, {
@@ -1069,7 +1087,7 @@ index f7bff76..ad3f087 100644
      } else if (k === 'turn') {
        next = S.pick(animations.turn, this.anim);
      } else if (k === 'move') {
-@@ -435,11 +440,20 @@ Object.assign(PetSprite.prototype, {
+@@ -439,11 +444,20 @@ Object.assign(PetSprite.prototype, {
        margin: mp.margin, // 同 position() 的 marginX/marginY：配置值不再乘 scale
        halfW: this.halfW,
        sideAllow: this.sideAllow,
@@ -1092,7 +1110,7 @@ index f7bff76..ad3f087 100644
    },
  });
 diff --git a/src/client/chat/actions.ts b/src/client/chat/actions.ts
-index 117f12d..d7bf121 100644
+index 117f12d..8f0096b 100644
 --- a/src/client/chat/actions.ts
 +++ b/src/client/chat/actions.ts
 @@ -60,40 +60,50 @@ export function createHistoryActions(ports: ActionPorts): {
@@ -1152,7 +1170,7 @@ index 117f12d..d7bf121 100644
 -          ports.fail(error);
 -        } finally {
 -          ports.patch({ busy: false });
-+          ports.patch({ error: String((error && error.message) || error), draft: text });
++          ports.patch({ error: error instanceof Error ? error.message : String(error), draft: text });
          }
        })();
      },
@@ -1229,10 +1247,10 @@ index b5e9e3a..5938cd8 100644
 +  return { ok: true, petId, name, facing, ...(noMove === undefined ? {} : { noMove }) };
  }
 diff --git a/src/host/motion-cue.ts b/src/host/motion-cue.ts
-index fb161b2..d3274f0 100644
+index fb161b2..136f6eb 100644
 --- a/src/host/motion-cue.ts
 +++ b/src/host/motion-cue.ts
-@@ -21,13 +21,26 @@ export type PositionMode = 'instant' | 'spring' | 'line';
+@@ -21,13 +21,28 @@ export type PositionMode = 'instant' | 'spring' | 'line';
  
  /** 合法模式集合：校验与错误信息共用一份。 */
  export const POSITION_MODES: readonly PositionMode[] = ['instant', 'spring', 'line'];
@@ -1249,6 +1267,8 @@ index fb161b2..d3274f0 100644
 +      duration: number | null;
 +      /** [PATCH] 本次位移期间要播的动画名（可选）。给了就边播边挪。 */
 +      anim?: string;
++      /** [PATCH] 位移期间循环播放该动画（长距离/Agent 导航用） */
++      loop?: boolean;
 +      /** [PATCH] true = 相对位移：dx/dy 是归一化比例增量，渲染端按实时位置换算绝对目标 */
 +      relative?: true;
 +      dx?: number;
@@ -1260,7 +1280,7 @@ index fb161b2..d3274f0 100644
  export type ThrowDecision =
    { ok: true; petId: string; angle: number; power: number } | { ok: false; reason: MotionFailure; message: string };
  
-@@ -75,17 +88,59 @@ export function decidePosition(args: {
+@@ -75,17 +90,52 @@ export function decidePosition(args: {
    x: unknown;
    y: unknown;
    /** 必填：`instant` / `spring` / `line` */
@@ -1281,13 +1301,6 @@ index fb161b2..d3274f0 100644
 +  loop?: unknown;
 +  /**
 +   * [PATCH] 相对位移（归一化比例增量，-1~1）：桌宠按**自己当前窗口位置**加增量执行。
-+   * 为什么：单次走/跑指令不该让调用方读位置、算目标、报坐标 —— 只发"往哪、走多少"。
-+   * 给了 dx/dy 时忽略 x/y。
-+   */
-+  dx?: unknown;
-+  dy?: unknown;
-+  /**
-+   * [PATCH] 相对位移（归一化比例增量）：桌宠按**自己当前窗口位置**加增量执行。
 +   * 为什么：单次走/跑指令不该让调用方（桥）读位置、算目标、报坐标 ——
 +   * 只发"往哪、走多少"，由渲染端从实时位置换算。给了 dx/dy 时忽略 x/y。
 +   */
@@ -1324,7 +1337,7 @@ index fb161b2..d3274f0 100644
      return { ok: false, reason: 'bad-request', message: 'mode 必须是 instant / spring / line' };
    }
    let duration: number | null = null;
-@@ -97,26 +152,73 @@ export function decidePosition(args: {
+@@ -97,26 +147,73 @@ export function decidePosition(args: {
      duration = d;
    }
  
@@ -1466,10 +1479,10 @@ index a937aa6..3fe1d0d 100644
        if (noSurface) return noSurface;
        const blocked = lockBlocked(d.petId, url.searchParams);
 diff --git a/src/shared/chat/dialog.ts b/src/shared/chat/dialog.ts
-index e2b693b..b4e8fe1 100644
+index e46d3f6..b342515 100644
 --- a/src/shared/chat/dialog.ts
 +++ b/src/shared/chat/dialog.ts
-@@ -36,20 +36,34 @@ export interface ChatDialogMount {
+@@ -39,21 +39,35 @@ export interface ChatDialogMount {
  interface SendBinding {
    readonly input: HTMLTextAreaElement;
    readonly err: HTMLElement;
@@ -1496,6 +1509,7 @@ index e2b693b..b4e8fe1 100644
    readonly attachment: () => ChatAttachment | undefined;
    /** 是否还在压缩图片：是的话先提示，别发出去把图丢掉。 */
    readonly isEncoding: () => boolean;
+   readonly validateLength: () => boolean;
    /** 非错误提示（"图片还在处理"这类）。 */
    readonly notify: (text: string) => void;
 +  /** 清掉待发送图片（发送即成功时立刻清）。 */
@@ -1506,13 +1520,13 @@ index e2b693b..b4e8fe1 100644
  function bindDismiss(root: HTMLElement, isClosed: () => boolean, onDismiss: () => void): () => void {
    const onPointerDown = (e: MouseEvent): void => {
      if (isClosed() || root.contains(e.target as Node)) return;
-@@ -74,29 +88,57 @@ function bindSend(binding: SendBinding): void {
-     if (binding.isEncoding()) {
+@@ -79,29 +93,57 @@ function bindSend(binding: SendBinding): void {
        binding.notify('图片还在处理，稍等一下');
        return;
      }
      const text = binding.input.value.trim();
-     if (!text) return;
+     if (!text || !binding.validateLength()) return;
+     binding.err.style.display = 'none';
 +    // 2026-11-12 主人要求：**发送即成功**，不等回复。
 +    // 她有了截图/看图能力后一轮可能几分钟，卡在这里毫无意义，超时还报错。
 +    // 这里立刻清空输入框与待发图片，请求后台跑；她的回复照旧走气泡/历史。
@@ -1572,11 +1586,11 @@ index e2b693b..b4e8fe1 100644
    // 回车要让开输入法：组合中的回车是上屏键，长按重复的回车只该被吞掉、不该插换行
    const ime = createCompositionWatch();
    binding.input.addEventListener('compositionstart', ime.start);
-@@ -127,12 +169,21 @@ export interface ChatDialogOptions {
-   /** 这个弹窗开在哪一端：POST /chat 的 ?surface= 是必填的，宿主据此提前拒掉不可能的组合。 */
-   surface: 'web' | 'desktop';
-   x: number;
-   y: number;
+@@ -134,12 +176,21 @@ export interface ChatDialogOptions {
+   x?: number;
+   y?: number;
+   /** 在随原生窗口或身体命中区移动时读取当前锚点。 */
+   getAnchor?: () => ChatAnchor;
    /** 发送成功后调用（弹窗此时已关闭）：回复本身不从这里回传，数据只有 /state 一个出口。 */
    onSent?: () => void;
 +  /**
@@ -1590,11 +1604,11 @@ index e2b693b..b4e8fe1 100644
 +  onSendFailed?: (message: string) => void;
    onClose?: () => void;
    /** 弹窗允许占用的矩形（视口局部坐标）；缺省 = 整个视口。 */
-   clamp?: { x: number; y: number; w: number; h: number };
+   clamp?: ChatClampRect | (() => ChatClampRect | null);
+   /** 重摆完成后通知桌面端更新可交互区域。 */
+   onPlace?: () => void;
    /** 打开时就带着的图片（拖拽落到宠物身上走的这条）；缺省 = 空弹窗。 */
-   initialImage?: File;
-   /** 打开时就带着的已编码图片（截图快捷键走的这条：截屏没有 File，只有 base64）。 */
-@@ -145,13 +196,14 @@ export interface ChatDialogOptions {
+@@ -154,13 +205,14 @@ export interface ChatDialogOptions {
     */
    hearUrl?: string;
  }
@@ -1607,35 +1621,15 @@ index e2b693b..b4e8fe1 100644
   *  clamp 由调用方给：桌面传「窗口 ∩ 工作区」，宠物贴边时弹窗照样完整显示、窗口零移动。 */
  export function mountChatDialog(opts: ChatDialogOptions): ChatDialogMount {
    injectChatCss();
-   const { petId, surface, x, y, onSent, onClose, clamp } = opts;
+   const { petId, surface, x = 4, y = 4, onSent, onClose, clamp } = opts;
    const baseUrl = opts.baseUrl ?? ROUTE_PATH + '/chat';
    // `surface` 必填（宿主校验）；这个 URL 只用于 POST 发送——GET 读记忆那条路不需要它
-@@ -161,43 +213,60 @@ export function mountChatDialog(opts: ChatDialogOptions): ChatDialogMount {
-       ? clamp
-       : { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight };
- 
-   const dom = createChatDom({ capture: opts.capture, hearUrl: opts.hearUrl ?? hearUrlOf(baseUrl) });
-   const { root, input, err } = dom;
- 
--  /** 以 (x,y) 落点，超出 clamp 矩形夹回。 */
-+  /** 落点（常驻模式可被拖动改写），始终夹在 clamp 矩形内。 */
-+  let posX = x;
-+  let posY = y;
-   const place = (): void => {
-     const r = root.getBoundingClientRect();
--    root.style.left = Math.max(c.x + 4, Math.min(x, c.x + c.w - r.width - 4)) + 'px';
--    root.style.top = Math.max(c.y + 4, Math.min(y, c.y + c.h - r.height - 4)) + 'px';
-+    posX = Math.max(c.x + 4, Math.min(posX, c.x + c.w - r.width - 4));
-+    posY = Math.max(c.y + 4, Math.min(posY, c.y + c.h - r.height - 4));
-+    root.style.left = posX + 'px';
-+    root.style.top = posY + 'px';
-   };
- 
-   let closed = false;
-   let unbindDismiss = (): void => {};
+@@ -195,31 +247,44 @@ export function mountChatDialog(opts: ChatDialogOptions): ChatDialogMount {
    const close = (): void => {
      if (closed) return;
      closed = true;
+     observer.disconnect();
+     window.removeEventListener('resize', refreshLayout);
      unbindDismiss();
 -    dom.dispose();
 -    dom.clearAttach();
@@ -1669,19 +1663,20 @@ index e2b693b..b4e8fe1 100644
 +    closeOnSend: opts.closeOnSend === true,
      attachment: () => dom.getAttachment(),
      isEncoding: () => dom.isEncoding(),
+     validateLength: dom.validateLength,
      notify: (text) => dom.flash(text),
 +    clearAttachment: () => dom.clearAttach(),
    });
    // 截屏按钮的接线在 dom 里（依赖注入的 capture），这里只负责发送与关闭
  
-   dom.resizeInput(); // append 后再量一次（此时样式已生效）
-   place();
-   if (opts.initialImage) void dom.setImageFile(opts.initialImage);
+   refreshLayout();
+   observer.observe(root);
+   window.addEventListener('resize', refreshLayout);
 diff --git a/src/shared/menu/tree.ts b/src/shared/menu/tree.ts
-index 95b686d..eedbf8d 100644
+index 3940a81..711c4fd 100644
 --- a/src/shared/menu/tree.ts
 +++ b/src/shared/menu/tree.ts
-@@ -112,12 +112,16 @@ export function buildMenuTree(animations: Animations): MenuNode[] {
+@@ -129,12 +129,16 @@ export function buildMenuTree(animations: Animations): MenuNode[] {
    const pools: Array<[string, string[]]> = [
      ['待机', animations.idle],
      ['转向', animations.turn],
@@ -1699,10 +1694,10 @@ index 95b686d..eedbf8d 100644
    // 随机动作分类：noMirror 分类照样可点播，播放端朝右时强制朝左（见 isNoMirrorAnimation）
    const cats = (animations.categories ?? []).filter((c) => c.actions.length > 0);
 diff --git a/src/shared/state.ts b/src/shared/state.ts
-index d24dbb4..2bc9a6c 100644
+index 92542ce..fb36c5b 100644
 --- a/src/shared/state.ts
 +++ b/src/shared/state.ts
-@@ -240,25 +240,27 @@ export type PetFacing = 'left' | 'right';
+@@ -324,25 +324,27 @@ export type PetFacing = 'left' | 'right';
   *  「这个动画是否存在于该宠物」由宿主在写入前保证，播放端不兜底。
   *  playbackId 是宿主受理时生成的回执编号，渲染端在播放的四个时机上报真实状态；
   *  老宿主不写这个字段 → undefined，按「无回执」处理。
@@ -1724,15 +1719,15 @@ index d24dbb4..2bc9a6c 100644
      playbackId: typeof d.playbackId === 'string' && d.playbackId ? d.playbackId : undefined,
      // 朝向：只认两个字面量，其余（含缺省、老宿主、脏值）一律 undefined = 不动朝向
      facing: d.facing === 'left' || d.facing === 'right' ? d.facing : undefined,
-+    // [PATCH] 只播动画不位移（朝屏幕踏步 / 要抱抱）：只认显式 true
-+    noMove: d.noMove === true ? true : undefined,
++    // [PATCH] 只播动画不位移（朝屏幕踏步 / 要抱抱）：仅显式 true 时透出，避免多余 undefined 键破坏严格断言
++    ...(d.noMove === true ? { noMove: true } : {}),
    };
  }
  
  /** 占用锁叶子的形态：`{ locked: true, expiresAt }` = 正被第三方占用，`{ locked: false }` = 没有占用。 */
  export type LockState = { locked: true; expiresAt: number } | { locked: false };
  
-@@ -305,24 +307,64 @@ export function readSleep(leaf: StateLeaf): SleepState | null {
+@@ -389,24 +391,64 @@ export function readSleep(leaf: StateLeaf): SleepState | null {
  /** 位置指令的运动模式（三选一）。与宿主半侧的同名联合体是两份，改动时两边要一起改。 */
  export type PositionMode = 'instant' | 'spring' | 'line';
  

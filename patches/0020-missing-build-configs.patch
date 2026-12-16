@@ -1,6 +1,6 @@
 # Patch 0020 —— 补齐上游 tarball 漏发的构建配置
 #
-# 上游版本：dsh-pet 0.4.7
+# 上游版本：dsh-pet 0.4.14
 #
 # 症状：npm pack 出来的 tarball 顶层只有 LICENSE / package.json / README.md /
 #   cordis.patch.yml，没有任何构建配置。按 README 执行 npx tsdown 会直接报：

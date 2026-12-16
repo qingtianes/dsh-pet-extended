@@ -1,6 +1,6 @@
-# Patch 0012 —— 戳一下（三连戳）+ 宿主 /poke 代理
+# Patch 0012 —— 戳一下（三连戳）+ 宿主 /poke 与本地资源代理
 #
-# 上游版本：dsh-pet 0.4.7
+# 上游版本：dsh-pet 0.4.14
 # 行为（复刻旧加强版）：
 #   · 5 秒内连戳 3 次才算"被戳了"（单击/双击只播点击回应动画）
 #   · 触发 → 渲染端 POST 宿主 /poke → 宿主转发 DSH 桥 POST /pet-bridge/poke
@@ -10,10 +10,10 @@
 # 没配桥 / 桥不可达 → 返回 ok:false + 原因，渲染端静默（不影响点击手感）。
 
 diff --git a/runtime/electron-helper/sprite/input.js b/runtime/electron-helper/sprite/input.js
-index dc67e28..0cffad8 100644
+index f94fa9d..67c817d 100644
 --- a/runtime/electron-helper/sprite/input.js
 +++ b/runtime/electron-helper/sprite/input.js
-@@ -360,12 +360,35 @@ Object.assign(PetSprite.prototype, {
+@@ -375,12 +375,35 @@ Object.assign(PetSprite.prototype, {
      // 悬浮提示与可交互判定同源（同一个 inBody）：进身体出现，离开收起
      this.setTip(inBody);
      // 跟随光标：位置依赖光标，每次移动都要重摆（setTip 只在显隐变化时渲染）
@@ -49,7 +49,7 @@ index dc67e28..0cffad8 100644
      // Ctrl（macOS 为 Cmd）+ 左键 = 呼出 DSH：与菜单首项同一动作，只是快捷键——
      // 不播点击动画、也不参与积分，避免「摸一下宠物」变成「开窗口」。
      if (isOpenShortcut(e)) {
-@@ -400,12 +423,16 @@ Object.assign(PetSprite.prototype, {
+@@ -418,12 +441,16 @@ Object.assign(PetSprite.prototype, {
          if (this.animations.clicks.length) this.playOnce(S.pick(this.animations.clicks));
        }
        return;
@@ -67,33 +67,34 @@ index dc67e28..0cffad8 100644
  
    // 右键菜单（统一自绘组件：树与渲染都来自 shared-core 的同一份 menu 模块）
 diff --git a/src/host/routes/index.ts b/src/host/routes/index.ts
-index b20f1fd..8e69a92 100644
+index 828d2fb..38ba38f 100644
 --- a/src/host/routes/index.ts
 +++ b/src/host/routes/index.ts
-@@ -13,15 +13,17 @@ import { handleAvatarRoutes } from './avatar.ts';
- import { handleBalanceRoutes } from './balance.ts';
- import { handleCharacterRoutes } from './character.ts';
+@@ -15,16 +15,18 @@ import { handleCharacterRoutes } from './character.ts';
  import { handleChatRoutes } from './chat.ts';
  import { handleConfigRoutes } from './config/index.ts';
  import { handleDesktopRoutes } from './desktop.ts';
+ import { handleEnvironmentRoutes } from './environment.ts';
+ import { handleFocusBrowserRoutes } from './focus-browser.ts';
  import { handleInteractionRoutes } from './interaction.ts';
 +import { handleLocalResourcesRoutes } from './local-resources.ts';
  import { handleMenuRoutes } from './menu.ts';
+ import { handleMemoryRoutes } from './memory.ts';
  import { handleMotionRoutes } from './motion.ts';
  import { handlePlaybackRoutes } from './playback.ts';
 +import { handlePokeRoutes } from './poke.ts';
+ import { handleRevealRoutes } from './reveal.ts';
  import { handleSessionRoutes } from './session.ts';
  import { handleStateRoutes } from './state.ts';
  import { handleSleepRoutes } from './sleep.ts';
+ import { handleNoteRoutes } from './notes.ts';
  import { handleTodoRoutes } from './todos.ts';
- import { handleVoiceRoutes } from './voice.ts';
- import type { PetRouteDeps, RouteHandler } from './types.ts';
-@@ -32,13 +34,15 @@ const HANDLERS: readonly RouteHandler[] = [
-   handleDesktopRoutes,
-   handleMenuRoutes,
+@@ -42,13 +44,15 @@ const HANDLERS: readonly RouteHandler[] = [
    handleStateRoutes,
    handleSessionRoutes,
+   handleVisibilityRoutes,
    handleBalanceRoutes,
+   handleEnvironmentRoutes,
    handleInteractionRoutes,
 +  handleLocalResourcesRoutes,
    handleMotionRoutes,
@@ -101,15 +102,29 @@ index b20f1fd..8e69a92 100644
    handlePlaybackRoutes,
    handleSleepRoutes,
    handleChatRoutes,
+   handleMemoryRoutes,
    handleAttachmentRoutes,
    handleTodoRoutes,
-   handleVoiceRoutes,
+@@ -65,12 +69,13 @@ const HANDLERS: readonly RouteHandler[] = [
+  * 刻意用白名单而不是黑名单——新增端点默认放行，不会因为忘了排除而把维护动作（改显示位置、
+  * 重载配置）或拖拽链路（/position、/throw）一起锁死；反过来，漏列一个打扰端点只是它还能用，
+  * 不会造成「宠物叫不醒」。
+  */
+ function sleepGated(rest: string, method: string): boolean {
+   if (rest === 'chat') return method === 'POST';
++  if (rest === 'poke') return method === 'POST';
+   if (rest === 'todos') return method === 'POST' || method === 'DELETE';
+   // 笔记与待办同款：清单是全局数据（不分宠物），面板不会带 ?pet=，
+   // 所以这条实际上不会拦到东西；保留它只是让「带宠物归属来调用」时的行为与待办一致。
+   if (rest === 'notes') return method === 'POST' || method === 'DELETE';
+   return (
+     rest === 'anim' ||
 diff --git a/src/host/routes/local-resources.ts b/src/host/routes/local-resources.ts
 new file mode 100644
-index 0000000..dddfd6b
+index 0000000..714aa28
 --- /dev/null
 +++ b/src/host/routes/local-resources.ts
-@@ -0,0 +1,91 @@
+@@ -0,0 +1,126 @@
 +/**
 + * [PATCH 0012] 本地资源接口：光标位置 / 整桌面截屏，在**桌宠所在主机**上读。
 + *
@@ -123,31 +138,61 @@ index 0000000..dddfd6b
 + * 仅 Windows 桌宠主机支持；其它平台返回 unsupported（桥会回落本地读，兼容同机部署）。
 + * @module dsh-pet/src/host/routes/local-resources
 + */
-+import { spawnSync } from 'node:child_process';
-+import { readFileSync, unlinkSync, mkdirSync } from 'node:fs';
++import { execFile } from 'node:child_process';
++import { randomUUID } from 'node:crypto';
++import { readFile, unlink, mkdir } from 'node:fs/promises';
 +import { tmpdir } from 'node:os';
 +import { join } from 'node:path';
 +import type { PetRouteDeps, RouteInput } from './types.ts';
 +import type { RouteResult } from '../http.ts';
 +import { failResult, methodNotAllowed, okResult } from './result.ts';
 +
-+/** 读光标 + 虚拟桌面外接矩形（与桥旧实现同口径，但运行在桌宠主机）。 */
-+function readCursor(): { x: number; y: number; vx: number; vy: number; vw: number; vh: number } | null {
++/** 异步执行 PowerShell：优先 pwsh，未装 PS7（ENOENT）自动回落 Windows 自带 powershell.exe。 */
++function runPowerShell(
++  script: string,
++  timeoutMs: number,
++  extraEnv?: Record<string, string>,
++): Promise<{ stdout: string; stderr: string; error?: string }> {
++  const env = extraEnv ? { ...process.env, ...extraEnv } : process.env;
++  const execOne = (bin: string): Promise<{ stdout: string; stderr: string; code?: string; error?: string }> =>
++    new Promise((resolve) => {
++      execFile(
++        bin,
++        ['-NoProfile', '-NonInteractive', '-Command', script],
++        { encoding: 'utf8', timeout: timeoutMs, windowsHide: true, env },
++        (err, stdout, stderr) => {
++          const code = err && typeof (err as NodeJS.ErrnoException).code === 'string'
++            ? (err as NodeJS.ErrnoException).code
++            : undefined;
++          resolve({
++            stdout: String(stdout || ''),
++            stderr: String(stderr || ''),
++            code,
++            error: err ? err.message : undefined,
++          });
++        },
++      );
++    });
++  return execOne('pwsh').then((res) => (res.code === 'ENOENT' ? execOne('powershell.exe') : res));
++}
++
++/** 读光标 + 虚拟桌面外接矩形（异步执行，不阻塞宿主事件循环）。 */
++async function readCursor(): Promise<{ x: number; y: number; vx: number; vy: number; vw: number; vh: number } | null> {
 +  const ps = [
 +    'Add-Type -AssemblyName System.Windows.Forms;',
 +    '$v=[System.Windows.Forms.SystemInformation]::VirtualScreen;',
 +    '$p=[System.Windows.Forms.Cursor]::Position;',
 +    'Write-Output ($p.X.ToString()+" "+$p.Y.ToString()+" "+$v.X.ToString()+" "+$v.Y.ToString()+" "+$v.Width.ToString()+" "+$v.Height.ToString())',
 +  ].join(' ');
-+  const out = spawnSync('pwsh', ['-NoProfile', '-Command', ps], { encoding: 'utf8', timeout: 15000 });
-+  const m = String(out.stdout || '').trim().match(/(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(\d+)\s+(\d+)/);
++  const out = await runPowerShell(ps, 15000);
++  const m = out.stdout.trim().match(/(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(\d+)\s+(\d+)/);
 +  if (!m) return null;
 +  return { x: +m[1], y: +m[2], vx: +m[3], vy: +m[4], vw: Math.max(1, +m[5]), vh: Math.max(1, +m[6]) };
 +}
 +
 +/** 领域：未命中返回 undefined，命中返回应答。 */
 +export async function handleLocalResourcesRoutes(
-+  deps: PetRouteDeps,
++  _deps: PetRouteDeps,
 +  input: RouteInput,
 +): Promise<RouteResult | undefined> {
 +  const { method, rest } = input;
@@ -158,18 +203,20 @@ index 0000000..dddfd6b
 +
 +  if (rest === 'cursor') {
 +    if (method !== 'GET') return methodNotAllowed();
-+    const c = readCursor();
-+    if (!c) return failResult('cursor-unreadable', '读不到鼠标位置');
++    const c = await readCursor();
++    if (!c) return failResult('cursor-unreadable' as never, '读不到鼠标位置');
 +    return okResult({ ok: true, x: c.x, y: c.y, virtual: { x: c.vx, y: c.vy, width: c.vw, height: c.vh } });
 +  }
 +
 +  // screenshot：POST，截整块虚拟桌面 → JPEG（上限 3840 宽）→ base64 回给桥
 +  if (method !== 'POST') return methodNotAllowed();
 +  const dir = join(tmpdir(), 'dsh-pet-shots');
-+  mkdirSync(dir, { recursive: true });
-+  const file = join(dir, 'shot-' + Date.now() + '.jpg');
++  await mkdir(dir, { recursive: true });
++  const file = join(dir, `shot-${Date.now()}-${randomUUID().slice(0, 8)}.jpg`);
++  // 目标路径经环境变量传递，避免 PowerShell 双引号字符串里 $ / 反引号 / UNC 路径转义问题
 +  const ps = [
 +    'Add-Type -AssemblyName System.Windows.Forms, System.Drawing;',
++    '$outPath=$env:DSH_PET_SHOT_FILE;',
 +    '$v=[System.Windows.Forms.SystemInformation]::VirtualScreen;',
 +    '$bmp=New-Object System.Drawing.Bitmap($v.Width,$v.Height);',
 +    '$g=[System.Drawing.Graphics]::FromImage($bmp);',
@@ -180,33 +227,36 @@ index 0000000..dddfd6b
 +    ' $g2=[System.Drawing.Graphics]::FromImage($small);',
 +    ' $g2.InterpolationMode=[System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic;',
 +    ' $g2.DrawImage($bmp,0,0,$nw,$nh);',
-+    ' $small.Save("' + file.replace(/\\/g, '\\\\') + '",[System.Drawing.Imaging.ImageFormat]::Jpeg);',
++    ' $small.Save($outPath,[System.Drawing.Imaging.ImageFormat]::Jpeg);',
 +    ' $g2.Dispose();$small.Dispose(); $ow=$nw; $oh=$nh;',
 +    '} else {',
-+    ' $bmp.Save("' + file.replace(/\\/g, '\\\\') + '",[System.Drawing.Imaging.ImageFormat]::Jpeg); $ow=$v.Width; $oh=$v.Height;',
++    ' $bmp.Save($outPath,[System.Drawing.Imaging.ImageFormat]::Jpeg); $ow=$v.Width; $oh=$v.Height;',
 +    '}',
 +    '$g.Dispose();$bmp.Dispose();',
 +    'Write-Output ($ow.ToString() + "x" + $oh.ToString())',
 +  ].join(' ');
-+  const out = spawnSync('pwsh', ['-NoProfile', '-Command', ps], { encoding: 'utf8', timeout: 40000 });
++  const out = await runPowerShell(ps, 40000, { DSH_PET_SHOT_FILE: file });
 +  try {
-+    const buf = readFileSync(file);
-+    const size = String(out.stdout || '').trim().match(/(\d+)x(\d+)/);
++    const buf = await readFile(file);
++    const size = out.stdout.trim().match(/(\d+)x(\d+)/);
 +    const width = size ? +size[1] : 0;
 +    const height = size ? +size[2] : 0;
 +    return okResult({ ok: true, mediaType: 'image/jpeg', base64: buf.toString('base64'), width, height });
 +  } catch {
-+    return failResult('screenshot-failed', '截图失败：' + String(out.stderr || out.stdout || '').slice(0, 200));
++    return failResult(
++      'screenshot-failed' as never,
++      '截图失败：' + String(out.stderr || out.error || out.stdout || '').slice(0, 200),
++    );
 +  } finally {
-+    try { unlinkSync(file); } catch { /* 临时文件删不掉也无妨 */ }
++    await unlink(file).catch(() => { /* 临时文件删不掉也无妨 */ });
 +  }
 +}
 diff --git a/src/host/routes/poke.ts b/src/host/routes/poke.ts
 new file mode 100644
-index 0000000..e351706
+index 0000000..332fb2e
 --- /dev/null
 +++ b/src/host/routes/poke.ts
-@@ -0,0 +1,82 @@
+@@ -0,0 +1,86 @@
 +/**
 + * [PATCH 0012] 戳一下：渲染端点击 → 转发给 DSH 桥的 `POST /pet-bridge/poke`。
 + *
@@ -221,14 +271,15 @@ index 0000000..e351706
 + * 没配桥 / 桥不可达：返回 ok:false + 原因，渲染端静默忽略即可（不影响点击动画与音效）。
 + * @module dsh-pet/src/host/routes/poke
 + */
-+import { readBridgeConfig } from '../bridge-client.ts';
++import { normalizeBridgeBase, readBridgeConfig } from '../bridge-client.ts';
++import { readDialogMode } from '../dialog-mode.ts';
 +import type { PetRouteDeps, RouteInput } from './types.ts';
 +import type { RouteResult } from '../http.ts';
 +import { failResult, methodNotAllowed, okResult } from './result.ts';
 +
-+/** 桥的 poke 端点由会话 URL 推导：…/pet-bridge/chat → …/pet-bridge/poke */
++/** 桥的 poke 端点由统一归一化基址推导：…/pet-bridge/poke */
 +function pokeUrlOf(chatUrl: string): string {
-+  const base = String(chatUrl || '').trim().replace(/\/+$/, '').replace(/\/chat$/, '');
++  const base = normalizeBridgeBase(String(chatUrl || ''));
 +  if (base === '') return '';
 +  return `${base}/poke`;
 +}
@@ -243,6 +294,9 @@ index 0000000..e351706
 +  if (method !== 'POST') return methodNotAllowed();
 +
 +  const petId = String(url.searchParams.get('pet') ?? '').trim();
++  if ((await readDialogMode(deps.userRoot)) === 'own') {
++    return okResult({ ok: false, reason: 'dialog-mode-own', message: '当前为桌宠自有模型模式，不转发戳一戳给桥' });
++  }
 +  const cfg = await readBridgeConfig(deps.userRoot);
 +  if (cfg === null) return okResult({ ok: false, reason: 'no-bridge', message: '这只桌宠还没连 DSH 桥' });
 +
@@ -286,6 +340,6 @@ index 0000000..e351706
 +    if (/timeout|abort/i.test(msg)) {
 +      return okResult({ ok: false, reason: 'bridge-timeout', message: '桥没在 10 秒内应答（可能正在跑一轮）' });
 +    }
-+    return failResult('bridge-unreachable', '连不上 DSH 桥：' + msg);
++    return failResult('bridge-unreachable' as never, '连不上 DSH 桥：' + msg);
 +  }
 +}

@@ -1,6 +1,6 @@
 # Patch 0018 —— 补齐上游缺失的 build-desktop-core 脚本
 #
-# 上游版本：dsh-pet 0.4.7
+# 上游版本：dsh-pet 0.4.14
 #
 # 症状：npm 包里 package.json 有 "build:desktop-core": "node scripts/build-desktop-core.mjs"，
 #   但 scripts 目录只有 ensure-electron.mjs，没有 build-desktop-core.mjs。

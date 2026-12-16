@@ -1,6 +1,6 @@
 # dsh-pet-extended
 
-给 [`dsh-pet`](https://www.npmjs.com/package/dsh-pet) **0.4.7** 的加强补丁集。
+给 [`dsh-pet`](https://www.npmjs.com/package/dsh-pet) **0.4.14** 的加强补丁集（共 19 个补丁）。
 
 不是 fork，不是重打包 —— 是一组按序 `git apply` 的补丁，打完再用 `tsdown` 构建。
 上游继续更新时，补丁要么照常应用、要么重做冲突的那一个，不用跟整个仓库。
@@ -12,8 +12,8 @@
 这套补丁要的是同一只鱼：
 
 - **接上绑定的 DSH 会话** —— 你在桌面说的话进到那个对话，回复也从那边回来；同一份记忆，不是两个 AI
-- **语音输出 13 家** —— 内置 edge 免费可用；想换成她真正的声音（克隆音色）就选一家，填 Key 即可
-- **语音识别 4 家** —— 默认直接借用你本机 DSH 已经开好的识别，不用另配
+- **语音输出 13 家** —— 内置免费 Edge + DeepSeek 官方音色；想换成她真正的声音（如阿里云百炼克隆音色）就选一家，按服务商分槽保存、保存即热生效
+- **语音识别 6 选** —— 默认直接借用所连 DSH 已经开好的识别（经桥），也支持 DeepSeek 官方识别及 3 家云端 HTTP STT，或显式关闭
 - **连接自愈** —— DSH 重启就换端口，桌宠自己找回来，不用手动改
 - **状态看得见** —— 连接、工具通道各一盏灯，红 / 黄呼吸 / 绿呼吸
 
@@ -33,11 +33,11 @@
 见 [`docs/INSTALL-新用户.md`](docs/INSTALL-新用户.md)。简版：
 
 ```bash
-# 1. 取上游 0.4.7 源码（npm 包里就带完整 TS 源码）
-npm pack dsh-pet@0.4.7 && tar -xzf dsh-pet-0.4.7.tgz
+# 1. 取上游 0.4.14 源码（npm 包里就带完整 TS 源码）
+npm pack dsh-pet@0.4.14 && tar -xzf dsh-pet-0.4.14.tgz && cd package
 
-# 2. 按序打补丁
-for p in patches/00*.patch; do git apply "$p"; done
+# 2. 按序打 19 个补丁
+for p in ../patches/00*.patch; do git apply "$p"; done
 
 # 3. 构建（两步都必须跑！）
 npm i && npx tsdown && npm run build:desktop-core
@@ -61,28 +61,27 @@ DSH_HOME=<你的目录> node lib/standalone.js --port 18755
 
 | # | 补丁 | 内容 |
 |---|---|---|
-| 0001 | `chat-panel-missing-t` | 修上游 bug：`ChatPanelRuntime` 缺 `t`，对话面板空白 |
-| 0002 | `bridge-chat` | 对话走桥（没配桥时行为不变） |
-| 0003 | `bridge-ui` | 「连接 DSH 桥插件」卡片 + 端口自动发现 + 自动修复 + 6 位配对码 |
-| 0004 | `http-tts` | 11 家 HTTP 语音合成 + 自动注册 |
-| 0005 | `voice-ui` | 语音/识别服务商的服务端接口与白名单 |
-| 0006 | `http-stt` | 3 家 HTTP 语音识别 |
-| 0007 | `bridge-stt-and-dialog-mode` | 借用 DSH 的识别；对话方式（桥 / 自有模型） |
-| 0008 | `settings-integration` | 设置页集成：服务商下拉、音量滑条、三段分组、单选按钮 |
-| 0009 | `ready-beacon` | 渲染端就绪报到 + 启动即自愈连桥 |
-| 0010 | `renderer-chat-timeout` | 渲染端 `/chat` 超时 60s → 185s |
-| 0012 | `poke` | 三连戳 + `/poke` 代理 |
-| 0013 | `move-anim-timeline` | 移动改由动画时间轴驱动（不再按速度估时） |
-| 0014 | `shot-cache-storage` | 截图缓存在存储页可见 |
-| 0015 | `screenshot-scope` | 新增 `screenshotScope` 设置 |
-| 0016 | `persistent-chat-box` | 常驻聊天框窗口 + STT 走桥 |
-| 0017 | `bubble-long-text-wrap` | 长回复/长链接折行 + 行数钳制（含 `sprite.js`） |
-| 0018 | `build-desktop-core-script` | 补齐上游缺失的 `scripts/build-desktop-core.mjs` |
-| 0019 | `missed-runtime-fixes` | 补回漏网两文件：`constants.js`（错误日志上限）+ `main/displays.js`（换屏挪回屏内） |
-| 0020 | `missing-build-configs` | 补齐上游 tarball 漏发的 `tsdown.config.mjs` + `tsconfig.json`（否则 `npx tsdown` 报 No input files） |
-| 0021 | `shared-core-bundle` | 把 `shared-core.js` 纳入补丁（Electron 实际加载的打包产物，此前从未进补丁，干净安装跑的是旧产物） |
+| 0002 | `bridge-chat` | 对话走桥（没配桥时行为不变；跳过本地记忆召回污染） |
+| 0003 | `bridge-ui` | 「连接 DSH 桥插件」卡片 + 端口自动发现 + 自动修复 + 6 位配对码 + 局域网安全边界 |
+| 0004 | `http-tts` | 11 家第三方 TTS（含阿里云百炼克隆音色 + `ws` 依赖），融合 0.4.14 多槽注册表 |
+| 0005 | `voice-ui` | 语音/识别服务商接口（按家分槽保存、防跨家漏 Key、保存即热生效） |
+| 0006 | `http-stt` | 3 家第三方 HTTP 语音识别（融合 0.4.14 多槽注册表） |
+| 0007 | `bridge-stt-and-dialog-mode` | 借用所连 DSH 的识别（`bridge-dsh`）；对话方式（桥 / 自有模型） |
+| 0008 | `settings-integration` | 设置页集成：服务商下拉、音量滑条、三段分组、保留 0.4.14 余额/环境/长期记忆卡 |
+| 0009 | `ready-beacon` | 渲染端就绪报到 + 启动即自愈连桥 + 多槽语音/识别路由接线 |
+| 0010 | `renderer-chat-timeout` | 渲染端 `/chat` 超时放宽至 185s |
+| 0012 | `poke` | 三连戳 + `/poke` 代理 + 异步跨机 `/cursor` 与 `/screenshot` |
+| 0013 | `move-anim-timeline` | 移动改由动画时间轴驱动 + 右键对话发送即收窗 |
+| 0014 | `shot-cache-storage` | 截图缓存在「卸载与存储」页可见 |
+| 0015 | `screenshot-scope` | 新增 `screenshotScope` 与 `alwaysShowChatBox` 全局配置项 |
+| 0016 | `persistent-chat-box` | 桌面常驻聊天框独立窗口（支持多屏截图、发图、语音输入与点 × 关闭） |
+| 0017 | `bubble-long-text-wrap` | 长回复/长链接折行 + 按可用高度限行（`--pet-bub-lines`） |
+| 0018 | `build-desktop-core-script` | 补齐上游 tarball 缺失的 `scripts/build-desktop-core.mjs` |
+| 0019 | `missed-runtime-fixes` | 补回 `constants.js`（错误日志上限 50）+ `main/displays.js`（换屏挪回屏内） |
+| 0020 | `missing-build-configs` | 补齐上游 tarball 漏发的 `tsdown.config.mjs` + `tsconfig.json` |
+| 0021 | `shared-core-bundle` | 把 `runtime/electron-helper/shared-core.js` 打包产物纳入补丁 |
 
-> `0011` 不存在，其内容已合并进 `0013`。
+> `0001`（独立模式对话面板缺 `t`）已由上游 `0.4.14` 原生修复并移除；`0011` 不存在，其内容已合并进 `0013`。
 
 补丁同时改 `src/`、`runtime/electron-helper/`、`scripts/` 和根 `package.json`，
 但**不碰 `assets/config.jsonc`**（内置默认原封不动）。
