@@ -40,6 +40,25 @@ index cf899c2..65ef6e0 100644
      "bundle": {
        "patch": "./cordis.patch.yml"
      },
+diff --git a/src/host/config-concurrency.test.ts b/src/host/config-concurrency.test.ts
+index 5b3273b..5b613d3 100644
+--- a/src/host/config-concurrency.test.ts
++++ b/src/host/config-concurrency.test.ts
+@@ -46,13 +46,13 @@ before(async () => {
+   const bundle = await rolldown({
+     input: join(source, 'host/index.ts'),
+     platform: 'node',
+     external: (id) =>
+       id.startsWith('node:') ||
+       (id.startsWith('@deepseek-ai/') && !(id in aliases)) ||
+-      ['zod', '@electron/get', '@electron-internal/extract-zip', '@andresaya/edge-tts'].includes(id),
++      ['zod', '@electron/get', '@electron-internal/extract-zip', '@andresaya/edge-tts', 'ws'].includes(id),
+     plugins: [{ name: 'standalone-test-shims', resolveId: (id) => aliases[id] }],
+   });
+   const entry = join(pkg, 'lib/host.mjs');
+   await bundle.write({ format: 'esm', file: entry });
+   await bundle.close();
+   const home = join(dir, 'home');
 diff --git a/src/host/plugin/setup.ts b/src/host/plugin/setup.ts
 index 96a6b0b..3df58ee 100644
 --- a/src/host/plugin/setup.ts

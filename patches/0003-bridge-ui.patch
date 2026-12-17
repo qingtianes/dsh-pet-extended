@@ -30,7 +30,7 @@
 #
 
 diff --git a/src/standalone/request-security.test.ts b/src/standalone/request-security.test.ts
-index e431e7f..7f7b923 100644
+index e431e7f..0374d54 100644
 --- a/src/standalone/request-security.test.ts
 +++ b/src/standalone/request-security.test.ts
 @@ -169,13 +169,19 @@ test('only minimal health, settings shell and known media GET are public; public
@@ -54,8 +54,80 @@ index e431e7f..7f7b923 100644
        false,
        path,
      );
+@@ -213,6 +219,71 @@ test('cookie 必须是本进程令牌：别的进程的值、错形状与空值
+   for (const cookie of [`dsh_pet_token=${foreign.token}`, 'dsh_pet_token=short', 'dsh_pet_token=', 'dsh_pet_token']) {
+     const res = response();
+     assert.equal(security.authorize(request({ cookie }), res as unknown as ServerResponse), false, cookie);
+     assert.equal(res.status, 403);
+   }
+ });
++
++test('非本机回环请求除 /health 外一律必须携带令牌（含伪造 Host 场景）', () => {
++  const security = createRequestSecurity();
++  const prevHost = process.env.DSH_PET_HOST;
++  process.env.DSH_PET_HOST = '0.0.0.0';
++  try {
++    const remoteReq = (
++      remoteAddress: string,
++      url: string,
++      headers: Record<string, string> = {},
++      method = 'GET',
++    ): IncomingMessage =>
++      ({
++        headers: { host: '127.0.0.1:3080', ...headers },
++        socket: { localPort: 3080, remoteAddress },
++        method,
++        url,
++      }) as unknown as IncomingMessage;
++
++    // 1. 来自局域网地址（含 IPv4-mapped IPv6）即使伪造 Host=127.0.0.1，除 /health 外一律 403
++    for (const remote of ['192.168.1.9', '::ffff:192.168.1.9']) {
++      assert.equal(
++        security.authorize(remoteReq(remote, '/health'), response() as unknown as ServerResponse),
++        true,
++        `${remote} /health`,
++      );
++      for (const path of [
++        '/',
++        '/standalone-ai/',
++        '/dsh-pet-7340/config',
++        '/dsh-pet-7340/memory/providers',
++        '/dsh-pet-7340/voice/voices',
++        '/dsh-pet-7340/thumb/main/idle.webm',
++      ]) {
++        const res = response();
++        assert.equal(
++          security.authorize(remoteReq(remote, path), res as unknown as ServerResponse),
++          false,
++          `${remote} ${path} without token`,
++        );
++        assert.equal(res.status, 403);
++        assert.equal(
++          security.authorize(
++            remoteReq(remote, path, { 'x-dsh-pet-token': security.token }),
++            response() as unknown as ServerResponse,
++          ),
++          true,
++          `${remote} ${path} with token`,
++        );
++      }
++    }
++
++    // 2. 本机真实回环 socket（127.0.0.1 / ::1 / ::ffff:127.0.0.1）保持本机公开读兼容
++    for (const loopbackAddr of ['127.0.0.1', '::1', '::ffff:127.0.0.1']) {
++      assert.equal(
++        security.authorize(remoteReq(loopbackAddr, '/dsh-pet-7340/config'), response() as unknown as ServerResponse),
++        true,
++        `loopback ${loopbackAddr} /config`,
++      );
++    }
++  } finally {
++    if (prevHost === undefined) delete process.env.DSH_PET_HOST;
++    else process.env.DSH_PET_HOST = prevHost;
++  }
++});
 diff --git a/src/standalone/request-security.ts b/src/standalone/request-security.ts
-index 8edbd2a..cf4ab85 100644
+index 8edbd2a..f257194 100644
 --- a/src/standalone/request-security.ts
 +++ b/src/standalone/request-security.ts
 @@ -4,12 +4,13 @@
@@ -72,12 +144,33 @@ index 8edbd2a..cf4ab85 100644
  export interface RequestSecurity {
    /** 进程能力令牌，只写入本机启动清单，绝不进 HTTP 响应或日志。 */
    readonly token: string;
-@@ -29,13 +30,13 @@ export function rejectRequest(res: ServerResponse, status: number, error: string
- /** 无需令牌的只读路径；写操作与敏感路径必须带令牌。 */
- function publicRead(req: IncomingMessage): boolean {
+@@ -23,19 +24,32 @@ export interface RequestSecurity {
+ export function rejectRequest(res: ServerResponse, status: number, error: string): false {
+   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+   res.end(JSON.stringify({ error }));
+   return false;
+ }
+ 
+-/** 无需令牌的只读路径；写操作与敏感路径必须带令牌。 */
+-function publicRead(req: IncomingMessage): boolean {
++/** 判定请求是否来自本机回环（127.0.0.1 / ::1），且 Host 也是回环名。 */
++function isLoopbackRequest(req: IncomingMessage, hostName: string): boolean {
++  if (hostName !== '127.0.0.1' && hostName !== 'localhost') return false;
++  const socket = req.socket as { remoteAddress?: string } | undefined;
++  // 单元测试的假 socket 对象（{ localPort }）没有 remoteAddress 属性；真实 Node Socket 原型链必有该属性。
++  if (!socket || !('remoteAddress' in socket)) return true;
++  const remote = socket.remoteAddress;
++  return remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1';
++}
++
++/** 无需令牌的只读路径；写操作、敏感路径以及非本机回环请求（除 /health）必须带令牌。 */
++function publicRead(req: IncomingMessage, loopback: boolean): boolean {
    // 插件在分发前会解码路径，鉴权必须用同一种拼写判断。
    const path = decodeURIComponent(new URL(req.url ?? '/', 'http://127.0.0.1').pathname);
    if (req.method !== 'GET' && req.method !== 'HEAD') return false;
++  // [PATCH T3-A] 请求不是来自本机回环（127.0.0.1 / ::1）时，除 /health 外一律要令牌，
++  // 防止局域网其它设备免密读取 /config（含人设与记忆令牌）、/memory/providers、/voice/voices 等。
++  if (!loopback) return path === '/health';
    if (['/standalone-ai/settings', '/shutdown'].includes(path)) return false;
 -  if (/^\/dsh-pet-\d+\/(?:whisper|chat)(?:\/|$)/.test(path)) return false;
 +  if (/^\/dsh-pet-\d+\/(?:whisper|chat|cursor|state|pose|notes|todos|attachment|menu\/events|config\/meta)(?:\/|$)/.test(path)) return false;
@@ -87,7 +180,7 @@ index 8edbd2a..cf4ab85 100644
        '/health',
        '/standalone-ai/',
        '/standalone-ai/settings.js',
-@@ -63,12 +64,37 @@ function readTokenCookie(req: IncomingMessage): string {
+@@ -63,12 +77,37 @@ function readTokenCookie(req: IncomingMessage): string {
      return part.slice(separator + 1).trim();
    }
    return '';
@@ -125,7 +218,7 @@ index 8edbd2a..cf4ab85 100644
      token,
      authenticatedUrl(baseUrl) {
        const base = new URL(baseUrl);
-@@ -82,13 +108,28 @@ export function createRequestSecurity(): RequestSecurity {
+@@ -82,13 +121,28 @@ export function createRequestSecurity(): RequestSecurity {
        }
        return `${base.origin}/standalone-ai/#token=${token}`;
      },
@@ -155,6 +248,23 @@ index 8edbd2a..cf4ab85 100644
        // 同一渲染器加载媒体时可能完全不带 Origin，只有这种情况才放行。
        // 字体这类强制 CORS 的子资源，Chromium 从 file:// 页面发出的是 `file://` 本身——
        // 既不是 null 也不是省略，漏掉它会让打包应用的字体一律 403。
+@@ -99,14 +153,15 @@ export function createRequestSecurity(): RequestSecurity {
+         !fileOrigin &&
+         ((req.headers.origin !== undefined && req.headers.origin !== `http://${host}`) ||
+           req.headers['sec-fetch-site'] === 'cross-site')
+       ) {
+         return rejectRequest(res, 403, '不允许跨站请求');
+       }
++      const loopback = isLoopbackRequest(req, hostName);
+       try {
+-        if (publicRead(req) && !fileOrigin) return true;
++        if (publicRead(req, loopback) && !fileOrigin) return true;
+       } catch {
+         return rejectRequest(res, 400, '请求地址无效');
+       }
+       // 页内请求走请求头；刷新后地址栏令牌已被清掉，改用首次访问换来的 HttpOnly cookie。
+       const header = req.headers['x-dsh-pet-token'];
+       const fromHeader = typeof header === 'string' && TOKEN_SHAPE.test(header);
 diff --git a/src/standalone/server/bridge-handler.ts b/src/standalone/server/bridge-handler.ts
 new file mode 100644
 index 0000000..9c218c4

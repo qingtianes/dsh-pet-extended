@@ -17,17 +17,19 @@
 #   · 判断"要不要再建一个对话框"只能看模块级句柄，不能靠 windows 表（它不在那张表里，
 #     否则每 5 秒轮询都会新建一个，桌面堆出一排框）
 #
-# 语音识别也跟着桥走（主人指出过"文字进的是小鱼、语音却在本机识别"）：
-#   host/voice/hear.ts 加 viaBridge；host/index.ts 读 bridge.json 决定转发；
-#   bridge-client.ts 加 hearViaBridge 调桥的 /pet-bridge/hear。
+# 语音识别也跟着桥走（0.4.14 改为多槽 SpeechRegistry 注册，不再改 host/voice/hear.ts）：
+#   0007 的 host/voice/bridge-stt.ts 将桥识别注册为多槽 provider（bridge-dsh），直调 <桥>/hear；
+#   0004 的 host/plugin/setup.ts 启动时挂入 bridge-dsh 并同步 speech.json；
+#   0009 的 host/index.ts 按 speech.json 与桥状态路由到 bridge-dsh 或第三方 HTTP STT。
 #   设置页那个「用所连 DSH 已经开好的识别」现在会显示当前桥地址，并每 5 秒跟随。
 #
 # 注意：本补丁只带「上游原本没有的代码」与「原本无归属的文件」。
 # 下面这些改动落在它们各自的文件里，会随原补丁一起生效（不是遗漏）：
 #   0013  runtime/electron-helper/main/ipc.js   常驻对话框的 IPC 转发 + 能力探测
 #   0013  src/shared/chat/dialog.ts             弹窗常驻模式 + 拖动 + 右上角小 X
-#   0002  src/host/bridge-client.ts             hearViaBridge（识别也走桥）
-#   0009  src/host/index.ts                     接线：读 bridge.json 决定识别转发
+#   0007  src/host/voice/bridge-stt.ts          多槽桥识别 provider（bridge-dsh → <桥>/hear）
+#   0004  src/host/plugin/setup.ts              启动时注册 bridge-dsh 并同步 speech.json
+#   0009  src/host/index.ts                     接线：多槽 TTS/STT 路由
 #   0015  src/host/config/{constants,merge,save,validate}.ts   alwaysShowChatBox 配置项
 #   0015  src/standalone/settings-page/script/pets.ts          读写 alwaysShowChatBox
 #   0008  src/standalone/settings-page/script/globals.ts       「桌面常驻对话框」开关 + 地址跟随
@@ -1234,6 +1236,38 @@ index b4167a9..7b11475 100644
          ? null
          : {
              enabled: defaults.voiceEnabled ?? voiceEnabled,
+diff --git a/src/client/settings/config/http.test.ts b/src/client/settings/config/http.test.ts
+index f1b819e..58d5e70 100644
+--- a/src/client/settings/config/http.test.ts
++++ b/src/client/settings/config/http.test.ts
+@@ -230,12 +230,13 @@ describe('buildSaveBody —— 请求体字段', () => {
+       menu: [],
+       whisperImageEnabled: false,
+       chatImageEnabled: false,
+       chatAnimationEnabled: false,
+       confineToScreen: false,
+       trayEnabled: true,
++      alwaysShowChatBox: false,
+       voiceEnabled: true,
+       voiceName: 'zh-CN-XiaoyiNeural',
+       environmentCity: '',
+       physics: {},
+       whisperModel: { provider: '', model: '' },
+       chatModel: { provider: '', model: '' },
+@@ -243,12 +244,13 @@ describe('buildSaveBody —— 请求体字段', () => {
+       chatImageLimit: 10,
+       notePanelScale: 1,
+       font: {},
+       animationWeights: { idle: 10, turn: 5, move: 5 },
+     } as unknown as SaveFields;
+     assert.deepEqual(Object.keys(buildSaveBody(fields)).sort(), [
++      'alwaysShowChatBox',
+       'animationWeights',
+       'automationSilent',
+       'balanceProvider',
+       'chatAnimationEnabled',
+       'chatImageEnabled',
+       'chatImageLimit',
 diff --git a/src/client/settings/config/http.ts b/src/client/settings/config/http.ts
 index fb9ff09..8db316e 100644
 --- a/src/client/settings/config/http.ts
@@ -1299,6 +1333,57 @@ index 2392090..7f828ea 100644
    // 菜单只收字符串元素：写坏的项在设置页显示不出来，也就没法编辑，直接丢。
    if (Array.isArray(main.menu)) {
      patch.menu = main.menu.filter((item): item is string => typeof item === 'string');
+diff --git a/src/client/settings/global-card.test.ts b/src/client/settings/global-card.test.ts
+index 7fb912f..34679c5 100644
+--- a/src/client/settings/global-card.test.ts
++++ b/src/client/settings/global-card.test.ts
+@@ -31,12 +31,13 @@ const allOff: GlobalFlags = {
+   notifyWhenFocused: false,
+   clickSoundEnabled: false,
+   nameTooltipEnabled: false,
+   automationSilent: false,
+   confineToScreen: false,
+   trayEnabled: false,
++  alwaysShowChatBox: false,
+ };
+ 
+ /** 各开关的框，顺序即展示顺序。 */
+ const boxes = (tree: unknown): Node[] => flatten(tree).filter((node) => node.tag === 'input');
+ 
+ describe('GlobalCard —— 全局开关卡', () => {
+@@ -44,16 +45,16 @@ describe('GlobalCard —— 全局开关卡', () => {
+     const tree = GlobalCard({
+       busy: false,
+       values: { ...allOff, notificationsEnabled: true, trayEnabled: true },
+       onChange: () => {},
+     } as never);
+     const found = boxes(tree);
+-    assert.equal(found.length, 7);
++    assert.equal(found.length, 8);
+     assert.deepEqual(
+       found.map((box) => box.props.checked),
+-      [true, false, false, false, false, false, true],
++      [true, false, false, false, false, false, true, false],
+     );
+   });
+ 
+   test('每个开关回传自己的配置字段名', () => {
+     const seen: Array<[string, boolean]> = [];
+     const tree = GlobalCard({
+@@ -71,12 +72,13 @@ describe('GlobalCard —— 全局开关卡', () => {
+         'notifyWhenFocused',
+         'clickSoundEnabled',
+         'nameTooltipEnabled',
+         'automationSilent',
+         'confineToScreen',
+         'trayEnabled',
++        'alwaysShowChatBox',
+       ],
+     );
+     assert.ok(
+       seen.every(([, value]) => value === true),
+       '回传的必须是布尔值，不是事件对象',
+     );
 diff --git a/src/client/settings/global-card.ts b/src/client/settings/global-card.ts
 index ee93fc9..7b1e743 100644
 --- a/src/client/settings/global-card.ts

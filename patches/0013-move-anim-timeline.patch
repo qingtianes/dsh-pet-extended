@@ -15,11 +15,8 @@
 #       - 不加速动画（定稿：倍速会让动作又快又笨）
 #   · runtime/electron-helper/events.js：applyPositionLeaf 有 anim 就走 moveByAnimation
 #
-# 参数（CHANGELOG_WORK.md 2026-11-09「移动系统定稿」）：
-#   竖直 → 原地漂浮踏步，起势 0.5s、位移=距离÷150px/s、到点即停
-#   水平短距(<420px) → 螃蟹走路，起势 2s / 收势 2s / 迈步段 6s
-#   水平长距 → 原地左转奔跑，起势 1.75s / 收势 4.8s / 迈步段 3.45s
-#   横移前设 facing（往哪走朝哪，否则"反着跑"）
+# 参数以 runtime/electron-helper/sprite/motion.js 和 HANDBOOK 第 12 节为准，补丁头不抄数字。
+# 横移前设 facing（往哪走朝哪，否则"反着跑"）。
 #
 # ── 2026-11-22 追加：本补丁同时修复「右键对话发送后输入框不关」──────────────
 # 为什么落在 0013：src/shared/chat/dialog.ts 与 sprite/menu.js 本来就在 0013 的清单里。

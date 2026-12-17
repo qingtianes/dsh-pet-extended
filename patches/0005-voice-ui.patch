@@ -2,25 +2,26 @@
 #
 # 上游版本：dsh-pet 0.4.14
 #
-# 为什么：0004 把 11 家 TTS 接进了运行时，但用户只能手写 voice.json —— 那不叫能用。
-# 这个补丁补上界面：选服务商 → 自动列该家需要的字段 → 保存 → 念一句试试（当场出声）。
+# 为什么：0004/0006 把 11 家第三方 TTS 与 3 家第三方 STT 接进了多槽注册表，
+# 但用户只能手写 voice.json / speech.json —— 这里补上设置页对应的读写与热生效接口。
 #
-# 落点（新增两个文件）：
-#   src/standalone/server/voice-handler.ts          读写 <DSH_HOME>/dsh-pet/voice.json
-#   src/standalone/settings-page/script/voice-tts.ts 卡片交互
+# 落点（新增三个后端文件）：
+#   src/standalone/server/provider-settings.ts  通用的第三方服务商配置读写、分服务商 profiles 与密钥掩码（__SAVED__）
+#   src/standalone/server/voice-handler.ts      读写 <DSH_HOME>/dsh-pet/voice.json，保存后同步多槽 TTS 并清缓存
+#   src/standalone/server/speech-handler.ts     读写 <DSH_HOME>/dsh-pet/speech.json，保存后同步多槽 STT
 #
-# 注意：接线（listener.ts / settings-page.ts / chrome.ts）在补丁 0003 里 ——
-# 那些文件同时承载「连接 DSH」和「语音朗读」两块，所以先打 0003 再打 0005。
+# 注意：路由接线（listener.ts / settings-page.ts / chrome.ts）在补丁 0003 里；
+#       设置页卡片前端交互（globals.ts / provider-tables.ts）在补丁 0008 里。
 #
-# 密钥处理与上游 AI 设置一致：接口只回占位符 __SAVED__，保存时不动它就沿用旧密钥。
+# 密钥处理与上游 AI 设置一致：接口只回占位符 __SAVED__，保存时仅在同服务商下沿用旧密钥。
 #
-# 应用：git apply 0001..0005（按序）&& npx tsdown
+# 应用：git apply 0002..0005（按序）&& npx tsdown
 #
 # 验证：
-#   GET  /standalone-ai/voice           → { providerId:'', providers:[10 家] }
+#   GET  /standalone-ai/voice           → { providerId:'', fields:{}, providers:[11 家] }
 #   POST /standalone-ai/voice {openai}  → voice.json 写入，回显 apiKey 是 __SAVED__
-#   切回内置（providerId:''）            → voice.json 变空，走内置 edge
-#   页面：11 个选项、默认 0 个字段、切 OpenAI 出 4 个字段（API Key 是 password 类型）
+#   切回内置（providerId:''）            → 清空激活服务商并保留 profiles，走上游内置 Edge / DeepSeek
+#   GET  /standalone-ai/speech          → { providerId:'dsh_local'|..., providers:[4 家] }
 #
 
 diff --git a/src/standalone/server/provider-settings.ts b/src/standalone/server/provider-settings.ts

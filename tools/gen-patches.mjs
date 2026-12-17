@@ -128,6 +128,7 @@ const PATCHES = [
       // 百炼（WebSocket 克隆音色）要 ws：openai 7.x 只把它标成 optional peer，
       // 干净安装不会有 → 必须由我们在 package.json 里显式声明
       'package.json',
+      'src/host/config-concurrency.test.ts',
     ],
     header: `# Patch 0004 —— 独立模式接上 11 家第三方 TTS（含阿里云百炼克隆音色，融合 0.4.14 多槽注册表）
 #
@@ -166,25 +167,26 @@ const PATCHES = [
 #
 # 上游版本：dsh-pet 0.4.14
 #
-# 为什么：0004 把 11 家 TTS 接进了运行时，但用户只能手写 voice.json —— 那不叫能用。
-# 这个补丁补上界面：选服务商 → 自动列该家需要的字段 → 保存 → 念一句试试（当场出声）。
+# 为什么：0004/0006 把 11 家第三方 TTS 与 3 家第三方 STT 接进了多槽注册表，
+# 但用户只能手写 voice.json / speech.json —— 这里补上设置页对应的读写与热生效接口。
 #
-# 落点（新增两个文件）：
-#   src/standalone/server/voice-handler.ts          读写 <DSH_HOME>/dsh-pet/voice.json
-#   src/standalone/settings-page/script/voice-tts.ts 卡片交互
+# 落点（新增三个后端文件）：
+#   src/standalone/server/provider-settings.ts  通用的第三方服务商配置读写、分服务商 profiles 与密钥掩码（__SAVED__）
+#   src/standalone/server/voice-handler.ts      读写 <DSH_HOME>/dsh-pet/voice.json，保存后同步多槽 TTS 并清缓存
+#   src/standalone/server/speech-handler.ts     读写 <DSH_HOME>/dsh-pet/speech.json，保存后同步多槽 STT
 #
-# 注意：接线（listener.ts / settings-page.ts / chrome.ts）在补丁 0003 里 ——
-# 那些文件同时承载「连接 DSH」和「语音朗读」两块，所以先打 0003 再打 0005。
+# 注意：路由接线（listener.ts / settings-page.ts / chrome.ts）在补丁 0003 里；
+#       设置页卡片前端交互（globals.ts / provider-tables.ts）在补丁 0008 里。
 #
-# 密钥处理与上游 AI 设置一致：接口只回占位符 __SAVED__，保存时不动它就沿用旧密钥。
+# 密钥处理与上游 AI 设置一致：接口只回占位符 __SAVED__，保存时仅在同服务商下沿用旧密钥。
 #
-# 应用：git apply 0001..0005（按序）&& npx tsdown
+# 应用：git apply 0002..0005（按序）&& npx tsdown
 #
 # 验证：
-#   GET  /standalone-ai/voice           → { providerId:'', providers:[10 家] }
+#   GET  /standalone-ai/voice           → { providerId:'', fields:{}, providers:[11 家] }
 #   POST /standalone-ai/voice {openai}  → voice.json 写入，回显 apiKey 是 __SAVED__
-#   切回内置（providerId:''）            → voice.json 变空，走内置 edge
-#   页面：11 个选项、默认 0 个字段、切 OpenAI 出 4 个字段（API Key 是 password 类型）
+#   切回内置（providerId:''）            → 清空激活服务商并保留 profiles，走上游内置 Edge / DeepSeek
+#   GET  /standalone-ai/speech          → { providerId:'dsh_local'|..., providers:[4 家] }
 #
 `,
   },
@@ -397,11 +399,8 @@ const PATCHES = [
 #       - 不加速动画（定稿：倍速会让动作又快又笨）
 #   · runtime/electron-helper/events.js：applyPositionLeaf 有 anim 就走 moveByAnimation
 #
-# 参数（CHANGELOG_WORK.md 2026-11-09「移动系统定稿」）：
-#   竖直 → 原地漂浮踏步，起势 0.5s、位移=距离÷150px/s、到点即停
-#   水平短距(<420px) → 螃蟹走路，起势 2s / 收势 2s / 迈步段 6s
-#   水平长距 → 原地左转奔跑，起势 1.75s / 收势 4.8s / 迈步段 3.45s
-#   横移前设 facing（往哪走朝哪，否则"反着跑"）
+# 参数以 runtime/electron-helper/sprite/motion.js 和 HANDBOOK 第 12 节为准，补丁头不抄数字。
+# 横移前设 facing（往哪走朝哪，否则"反着跑"）。
 #
 # ── 2026-11-22 追加：本补丁同时修复「右键对话发送后输入框不关」──────────────
 # 为什么落在 0013：src/shared/chat/dialog.ts 与 sprite/menu.js 本来就在 0013 的清单里。
@@ -427,7 +426,12 @@ const PATCHES = [
   {
     id: '0014',
     file: '0014-shot-cache-storage.patch',
-    files: ['src/host/storage-paths.ts', 'src/client/settings/locales/zh.ts', 'src/client/settings/locales/en.ts'],
+    files: [
+      'src/host/storage-paths.ts',
+      'src/host/storage-paths.test.ts',
+      'src/client/settings/locales/zh.ts',
+      'src/client/settings/locales/en.ts',
+    ],
     header: `# Patch 0014 —— 「卸载与存储」里显示读图截图缓存
 #
 # 上游版本：dsh-pet 0.4.14
@@ -478,8 +482,10 @@ const PATCHES = [
       // —— DSH 插件设置页那个开关（原有文件里没有归属的部分；0.4.14 不再改 hear.ts）——
       'src/client/settings.ts',
       'src/client/settings/config/http.ts',
+      'src/client/settings/config/http.test.ts',
       'src/client/settings/config/read.ts',
       'src/client/settings/global-card.ts',
+      'src/client/settings/global-card.test.ts',
       'src/client/settings/locales/de.ts',
       'src/client/settings/locales/es.ts',
       'src/client/settings/locales/fr.ts',
@@ -506,17 +512,19 @@ const PATCHES = [
 #   · 判断"要不要再建一个对话框"只能看模块级句柄，不能靠 windows 表（它不在那张表里，
 #     否则每 5 秒轮询都会新建一个，桌面堆出一排框）
 #
-# 语音识别也跟着桥走（主人指出过"文字进的是小鱼、语音却在本机识别"）：
-#   host/voice/hear.ts 加 viaBridge；host/index.ts 读 bridge.json 决定转发；
-#   bridge-client.ts 加 hearViaBridge 调桥的 /pet-bridge/hear。
+# 语音识别也跟着桥走（0.4.14 改为多槽 SpeechRegistry 注册，不再改 host/voice/hear.ts）：
+#   0007 的 host/voice/bridge-stt.ts 将桥识别注册为多槽 provider（bridge-dsh），直调 <桥>/hear；
+#   0004 的 host/plugin/setup.ts 启动时挂入 bridge-dsh 并同步 speech.json；
+#   0009 的 host/index.ts 按 speech.json 与桥状态路由到 bridge-dsh 或第三方 HTTP STT。
 #   设置页那个「用所连 DSH 已经开好的识别」现在会显示当前桥地址，并每 5 秒跟随。
 #
 # 注意：本补丁只带「上游原本没有的代码」与「原本无归属的文件」。
 # 下面这些改动落在它们各自的文件里，会随原补丁一起生效（不是遗漏）：
 #   0013  runtime/electron-helper/main/ipc.js   常驻对话框的 IPC 转发 + 能力探测
 #   0013  src/shared/chat/dialog.ts             弹窗常驻模式 + 拖动 + 右上角小 X
-#   0002  src/host/bridge-client.ts             hearViaBridge（识别也走桥）
-#   0009  src/host/index.ts                     接线：读 bridge.json 决定识别转发
+#   0007  src/host/voice/bridge-stt.ts          多槽桥识别 provider（bridge-dsh → <桥>/hear）
+#   0004  src/host/plugin/setup.ts              启动时注册 bridge-dsh 并同步 speech.json
+#   0009  src/host/index.ts                     接线：多槽 TTS/STT 路由
 #   0015  src/host/config/{constants,merge,save,validate}.ts   alwaysShowChatBox 配置项
 #   0015  src/standalone/settings-page/script/pets.ts          读写 alwaysShowChatBox
 #   0008  src/standalone/settings-page/script/globals.ts       「桌面常驻对话框」开关 + 地址跟随

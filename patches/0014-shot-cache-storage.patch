@@ -74,6 +74,25 @@ index 5523cf2..7c7fccd 100644
    uninstallStep1: '1. 先退出 DSH（桌面宠物随之退出）；不要在桌宠运行时删除上面的文件。',
    uninstallStep2: '2. 卸载插件本体（终端执行，会同时从 profile 的 bundle 层移除）：',
    uninstallStep3:
+diff --git a/src/host/storage-paths.test.ts b/src/host/storage-paths.test.ts
+index cd24b9e..db15dab 100644
+--- a/src/host/storage-paths.test.ts
++++ b/src/host/storage-paths.test.ts
+@@ -87,13 +87,13 @@ describe('storageEntries —— 逐平台路径推导', () => {
+     assert.equal(pathOf(fallback, 'desktopCache'), join('/home/u', '.config', DESKTOP_APP_NAME));
+     assert.equal(pathOf(fallback, 'electronCache'), join('/home/u', '.cache', 'electron'));
+   });
+ 
+   test('条目顺序固定：用户数据 → 运行时 → 缓存 → 插件本体', () => {
+     const keys = storageEntries({ ...base, platform: 'win32', env: {} }).map((e) => e.key);
+-    assert.deepEqual(keys, ['userData', 'electron', 'desktopCache', 'electronCache', 'package']);
++    assert.deepEqual(keys, ['userData', 'electron', 'desktopCache', 'electronCache', 'package', 'shotCache']);
+   });
+ 
+   test('exists 由磁盘即时判定（真实存在的目录为 true，未创建的为 false）', () => {
+     const dir = mkdtempSync(join(tmpdir(), 'dsh-pet-storage-test-'));
+     try {
+       const mk = () =>
 diff --git a/src/host/storage-paths.ts b/src/host/storage-paths.ts
 index a623930..afa838b 100644
 --- a/src/host/storage-paths.ts
