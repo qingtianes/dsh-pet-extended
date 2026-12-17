@@ -1,0 +1,259 @@
+# Patch 0023 —— 独立打包应用（dsh-pet.exe / lib/app.js）完整支持加强版路由与固定首选端口
+#
+# 上游版本：dsh-pet 0.4.14
+# 为什么需要：
+#   上游发布的绿色独立包（dsh-pet-win-x64.zip / mac / linux）入口是 lib/app.js（src/app/main.ts + router.ts），
+#   不经过 lib/standalone.js 的 listener.ts，且包内不带 node_modules。
+#   未接通前，给官方绿色包打补丁后设置页的「连接 DSH 桥」「语音」「语音识别」接口会 404，
+#   阿里云百炼克隆音色在无 node_modules 环境下也会因找不到 ws 而失败。
+#
+# 做法：
+#   · src/app/router.ts     挂载 /standalone-ai/{bridge,find-bridge,voice,speech} 四条加强路由；
+#                           startRouter 支持可选 port / host（首选端口被占用时优雅回落随机端口 0）。
+#   · src/app/main.ts       默认首选端口 18755（可由 DSH_PET_PORT 覆盖），支持 DSH_PET_HOST=0.0.0.0。
+#   · src/app/router.test.ts 补充四条加强路由的鉴权与可用性契约测试。
+#   · tsdown.config.mjs（在 0020 中）app 入口 noExternal 加入 ws，使 lib/app.js 零 node_modules 也可运行百炼 WS TTS。
+
+diff --git a/src/app/main.ts b/src/app/main.ts
+index 1c555f6..70c9ad9 100644
+--- a/src/app/main.ts
++++ b/src/app/main.ts
+@@ -19,12 +19,13 @@ import { DATA_DIR_ENV, LOCAL_DATA_DIR_ENV, resolveStartupDataDir } from '../host
+ import { createFileLogger, setDefaultLogger } from '../host/log-file.ts';
+ import { createStandaloneAi } from '../standalone/ai-provider.ts';
+ import { packageVersion } from '../standalone/check.ts';
+ import { createStandaloneContext, type RegisteredRoute } from '../standalone/context.ts';
+ import { configPathsFor } from '../standalone/options.ts';
+ import { createRequestSecurity } from '../standalone/request-security.ts';
++import { writeStandaloneRuntime } from '../standalone/runtime-state.ts';
+ 
+ import { installDesktopAuth, type DesktopSession } from './desktop-auth.ts';
+ import { startRouter } from './router.ts';
+ import { ROUTE_SEGMENT } from '../shared/constants.ts';
+ 
+ /**
+@@ -146,16 +147,38 @@ async function boot(): Promise<void> {
+     logger,
+     routes,
+     ai,
+     authenticatedUrl: security.authenticatedUrl,
+   });
+ 
+-  const server = await startRouter(routes, { security, ai, log, status, landingPage });
++  const rawPort = Number(process.env.DSH_PET_PORT);
++  const preferredPort = Number.isInteger(rawPort) && rawPort > 0 && rawPort <= 65535 ? rawPort : 18755;
++  const listenHost = String(process.env.DSH_PET_HOST ?? '').trim() === '0.0.0.0' ? '0.0.0.0' : '127.0.0.1';
++  const server = await startRouter(routes, {
++    security,
++    ai,
++    log,
++    status,
++    landingPage,
++    port: preferredPort,
++    host: listenHost,
++  });
+   port = server.port;
+   const origin = `http://127.0.0.1:${port}`;
+-  log(`本机服务 ${origin}`);
++  let releaseRuntime: () => void = () => {};
++  try {
++    releaseRuntime = writeStandaloneRuntime(dshHomeDir(), {
++      port,
++      token: security.token,
++      settingsUrl: security.authenticatedUrl(origin),
++      pluginRoot: packageRoot,
++    });
++  } catch (error) {
++    log(`写入运行状态跳过：${error instanceof Error ? error.message : String(error)}`);
++  }
++  log(`本机服务 ${origin}${listenHost === '0.0.0.0' ? '（已监听 0.0.0.0，非本机请求需令牌）' : ''}`);
+   log(`数据目录 ${dataRoot}（${dataRoot === localDataRoot ? '程序目录' : 'DSH 目录'}）`);
+ 
+   // 先把「我自己就是应用」告诉插件，再 apply：apply 内部据此短路 spawn 与下载
+   process.env.DSH_PET_IN_PROCESS = '1';
+   process.env.DSH_PET_APP_MODE = '1';
+   // 独立模式点首项打开的是本机 AI 设置页，不是 DSH 站点：形态必须显式标成 standalone。
+@@ -201,12 +224,13 @@ async function boot(): Promise<void> {
+     // 退出前把最后一批日志刷出去（定时器最多 1s，这里显式补一次）
+     void logger.flush();
+     logger.dispose();
+     void ai.dispose();
+     void context.dispose().catch(() => undefined);
+     void server.close().catch(() => undefined);
++    try { releaseRuntime(); } catch { /* 退出时清理失败不阻断收尾 */ }
+   });
+ }
+ 
+ /**
+  * 桌面可见宠物清单（[{id,size}]）。
+  * 与 `src/host/index.ts` 的 isDesktopVisible 同口径：display 含 desktop/both 才建窗。
+diff --git a/src/app/router.test.ts b/src/app/router.test.ts
+index a540389..79806ca 100644
+--- a/src/app/router.test.ts
++++ b/src/app/router.test.ts
+@@ -196,6 +196,24 @@ test('设置页对话面板脚本：产物缺失时 → 404 并提示重新构
+     assert.equal(response.status, 404);
+     assert.match(await response.text(), /重新构建/);
+   } finally {
+     await server.close();
+   }
+ });
++
++test('app router mounts extended bridge, voice, speech and find-bridge routes behind capability auth', async () => {
++  const server = await start();
++  try {
++    const headers = { 'X-DSH-Pet-Token': server.security.token };
++    for (const path of ['/standalone-ai/bridge', '/standalone-ai/voice', '/standalone-ai/speech']) {
++      assert.equal((await fetch(server.base + path)).status, 403, `${path} without token`);
++      const res = await fetch(server.base + path + '?repair=0', { headers });
++      assert.equal(res.status, 200, `${path} with token`);
++      const body = (await res.json()) as Record<string, unknown>;
++      assert.equal(typeof body, 'object');
++    }
++    assert.equal((await fetch(server.base + '/standalone-ai/find-bridge', { method: 'POST' })).status, 403);
++    assert.equal((await fetch(server.base + '/standalone-ai/find-bridge', { method: 'GET', headers })).status, 405);
++  } finally {
++    await server.close();
++  }
++});
+diff --git a/src/app/router.ts b/src/app/router.ts
+index 3a4140a..3dd5eed 100644
+--- a/src/app/router.ts
++++ b/src/app/router.ts
+@@ -18,12 +18,16 @@ import {
+   modelsHandler,
+   settingsHandler,
+   testHandler,
+   type StandaloneServerOptions,
+ } from '../standalone/server.ts';
+ import { sendIcon } from '../standalone/server/respond.ts';
++import { bridgeHandler } from '../standalone/server/bridge-handler.ts';
++import { handleFindBridge } from '../standalone/server/find-bridge.ts';
++import { voiceSettingsHandler } from '../standalone/server/voice-handler.ts';
++import { speechSettingsHandler } from '../standalone/server/speech-handler.ts';
+ import { readChatPanelScript } from '../standalone/chat-panel-asset.ts';
+ import { readSettingsIcon } from '../standalone/icon.ts';
+ import { settingsPage, settingsScript, settingsStyle } from '../standalone/settings-page.ts';
+ 
+ /** 路由依赖：安全校验、AI 处理器与两个页面的数据源，全部注入以脱离 Electron 测试。 */
+ interface RouterDeps {
+@@ -31,12 +35,16 @@ interface RouterDeps {
+   ai?: StandaloneServerOptions['ai'];
+   log(message: string): void;
+   status(port: number): unknown;
+   landingPage(port: number): string;
+   /** 对话面板脚本来源；缺省读包内 `lib/chat-panel.js`，测试可注入。 */
+   chatPanelScript?: () => string | undefined;
++  /** 可选首选端口；被占用时自动回落随机端口 0。缺省 0（保持随机端口）。 */
++  port?: number;
++  /** 可选监听地址（'127.0.0.1' 或 '0.0.0.0'）；缺省 '127.0.0.1'。 */
++  host?: string;
+ }
+ 
+ /**
+  * 启动本机服务并返回实际端口与关闭函数。
+  *
+  * 只监听 127.0.0.1 的随机端口；请求体在进入处理器前先按路由限长读取。
+@@ -47,18 +55,24 @@ export function startRouter(
+ ): Promise<{ port: number; close: () => Promise<void> }> {
+   const settings = settingsHandler(deps.ai);
+   const chatPanelScript = deps.chatPanelScript ?? readChatPanelScript;
+   const tester = testHandler(deps.ai);
+   const models = modelsHandler(deps.ai);
+   const balance = balanceHandler(deps.ai);
+-  /** 独立模式自带的 AI 路由：路径即处理器的查表，条目再多也不会把分支嵌套加深。 */
++  const bridge = bridgeHandler(deps.security);
++  const voiceSettings = voiceSettingsHandler();
++  const speechSettings = speechSettingsHandler();
++  /** 独立模式自带的 AI 与加强路由：路径即处理器的查表，条目再多也不会把分支嵌套加深。 */
+   const aiRoutes: Record<string, typeof settings> = {
+     '/standalone-ai/settings': settings,
+     '/standalone-ai/test': tester,
+     '/standalone-ai/models': models,
+     '/standalone-ai/balance': balance,
++    '/standalone-ai/bridge': bridge,
++    '/standalone-ai/voice': voiceSettings,
++    '/standalone-ai/speech': speechSettings,
+   };
+   let boundPort = 0;
+ 
+   const server = createServer((req, res) => {
+     let url: URL;
+     try {
+@@ -123,12 +137,20 @@ export function startRouter(
+         if (asset) sendText(res, 200, asset[1], asset[0]);
+         else if (url.pathname === '/health')
+           sendText(res, 200, 'application/json', JSON.stringify(deps.status(boundPort)));
+         else sendText(res, 200, 'text/html', deps.landingPage(boundPort));
+         return;
+       }
++      if (url.pathname === '/standalone-ai/find-bridge') {
++        if (method !== 'POST') {
++          rejectRequest(res, 405, '仅支持 POST');
++          return;
++        }
++        await handleFindBridge(res);
++        return;
++      }
+       const aiHandler = aiRoutes[url.pathname];
+       if (aiHandler) {
+         await aiHandler(request, res);
+         return;
+       }
+       if (!route) {
+@@ -157,25 +179,43 @@ export function startRouter(
+     });
+   });
+   server.requestTimeout = 10000;
+   server.headersTimeout = 10000;
+   server.on('clientError', (_error, socket) => socket.destroy());
+ 
+-  return new Promise((resolvePromise, reject) => {
+-    server.once('error', reject);
+-    server.listen(0, '127.0.0.1', () => {
+-      boundPort = (server.address() as AddressInfo).port;
+-      resolvePromise({
+-        port: boundPort,
+-        close: async () => {
+-          server.closeAllConnections();
+-          await new Promise<void>((done) => server.close(() => done()));
+-        },
+-      });
++  const listenHost = deps.host === '0.0.0.0' ? '0.0.0.0' : '127.0.0.1';
++  const preferredPort = typeof deps.port === 'number' && Number.isInteger(deps.port) && deps.port > 0 ? deps.port : 0;
++
++  const listenOn = (tryPort: number): Promise<number> =>
++    new Promise((resolvePromise, reject) => {
++      const onError = (err: Error): void => {
++        server.off('listening', onListening);
++        reject(err);
++      };
++      const onListening = (): void => {
++        server.off('error', onError);
++        boundPort = (server.address() as AddressInfo).port;
++        resolvePromise(boundPort);
++      };
++      server.once('error', onError);
++      server.once('listening', onListening);
++      server.listen(tryPort, listenHost);
+     });
+-  });
++
++  return listenOn(preferredPort)
++    .catch((err: NodeJS.ErrnoException) => {
++      if (preferredPort > 0 && err.code === 'EADDRINUSE') return listenOn(0);
++      throw err;
++    })
++    .then((actualPort) => ({
++      port: actualPort,
++      close: async () => {
++        server.closeAllConnections();
++        await new Promise<void>((done) => server.close(() => done()));
++      },
++    }));
+ }
+ 
+ /** 写一段纯文本响应：固定关缓存与嗅探，避免页面内联脚本被当资源加载。 */
+ function sendText(res: ServerResponse, status: number, type: string, body: string): void {
+   res.writeHead(status, {
+     'content-type': `${type}; charset=utf-8`,

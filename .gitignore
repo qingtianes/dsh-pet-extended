@@ -17,3 +17,6 @@ plugin/
 # 会话期临时脚本
 _work/
 
+# 打包出的补丁器 EXE（走 GitHub Release 分发，不入 Git 仓库）
+dist/
+

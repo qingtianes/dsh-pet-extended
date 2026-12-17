@@ -1,228 +1,188 @@
-# 新用户安装指南（跨环境验证过）
+# 新用户完整安装与配对指南
 
-> 目标：新用户在自己的机器上（本地 / 局域网 / 服务器域名）都能装好、连上、用起来。
-> 本文每一条都对应代码里的自动发现或配置项，**没有硬编码路径**。
-
----
-
-## 一、两个组件
-
-| 组件 | 跑在哪 | 作用 |
-|---|---|---|
-| **桌宠**（dsh-pet 独立模式） | 用户自己的电脑 | 桌面上的她（气泡 / 动作 / 语音） |
-| **桥**（dsh-pet-bridge 插件） | 跑着小鱼会话的那个 DSH 里 | 把你的话投进会话、把回复送回桌面 |
-
-> 两个可以在同一台机器，也可以一个在本地一个在服务器 —— **靠配对码握对，不靠文件路径**。
+> 本指南覆盖 **Windows 绿色包一键打补丁（最推荐）**、**macOS / Linux 绿色包打补丁**、**开发者源码构建** 以及 **DSH 桥接插件安装与同机 / 跨机（NAS）配对**。
+> 全程无硬编码路径与 IP，适合任何新环境。
 
 ---
 
-## 二、装桌宠（补丁 + 构建）
+## 一、先理清三个独立项目的搭配关系
 
-桌宠本体 = 上游 `dsh-pet` 0.4.14 源码 + 本仓库的 19 个补丁。**不 fork、不改上游仓库**。
+整个系统由 **三个分开维护的仓库** 协作组成，装之前花 15 秒看懂它们各自负责什么：
+
+| 项目 | 仓库地址 | 装在哪台机器 | 负责什么 |
+|---|---|---|---|
+| **① 官方原版桌宠** | [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet)（`v0.4.14`） | **你的电脑**（任意目录） | 桌宠本体（Electron 运行时 + 全部原版动画素材） |
+| **② 加强补丁** | [qingtianes/dsh-pet-extended](https://github.com/qingtianes/dsh-pet-extended) | **作用于 ① 的目录** | 给原版桌宠注入 DSH 桥接、13 家 TTS、6 选 STT、常驻聊天框、托盘复位等能力；**不改动也不分发素材** |
+| **③ DSH 桥接插件** | [qingtianes/dsh-pet-bridge](https://github.com/qingtianes/dsh-pet-bridge) | **跑着会话的 DSH**（本机或 NAS/服务器） | 把桌宠连上你在 DSH / QQ 里养的同一个会话，并注册 7 个桌宠工具 |
+
+![桌宠加强生态三件套分工与部署架构](images/architecture.png)
+
+- **只想把桌宠当独立 AI 宠物用（想要 13 家克隆音色、语音输入、常驻聊天框、托盘复位）**：只需完成 **第二节（装 ① + ②）** 即可，不用装 DSH。
+- **想让桌宠接入你正在跑的 DSH / QQBot 会话（同一份记忆 + 7 个桌面工具）**：按顺序完成 **第二节 → 第三节 → 第四节**。
+
+---
+
+## 二、安装加强版桌宠（电脑端）
+
+### 方式 A：Windows 官方绿色包 + 单文件补丁器 EXE（最推荐 · 零环境依赖）
+
+无需安装 Node.js、Git 或 Electron，网络再差只要下好两个文件就能离线完成，**自动备份官方原版，随时可一键还原**。
+
+1. **下载官方原版绿色包（v0.4.14）**
+   - 打开 [PC2005-cloud/dsh-pet v0.4.14 Release](https://github.com/PC2005-cloud/dsh-pet/releases/tag/v0.4.14)，下载 **`dsh-pet-win-x64.zip`**（约 212 MB）。
+   - 解压到你喜欢的任意目录（例如 `D:\dsh-pet-0.4.14-win-x64`），确认里面能看到 `dsh-pet.exe` 和 `resources\app.asar`。
+2. **下载单文件补丁器 EXE**
+   - 打开 [qingtianes/dsh-pet-extended Releases](https://github.com/qingtianes/dsh-pet-extended/releases)，下载 **`dsh-pet-extended-patcher-0.4.14.exe`**（仅 ~1.7 MB）。
+3. **一键打上加强补丁**
+   - 如果原版桌宠正在运行，先在右下角系统托盘右键 **「退出」**。
+   - 双击 `dsh-pet-extended-patcher-0.4.14.exe`（若 Windows SmartScreen 弹出未签名提示，点「更多信息 → 仍要运行」即可；补丁器源码完全公开在 [`tools/patcher/Patcher.cs`](../tools/patcher/Patcher.cs)）。
+   - 点击 **「选择目录…」**，选中第 1 步解压出来的目录（选到外层解压目录也会自动识别内层）。
+   - 确认提示变为绿色的 `已识别官方原版 dsh-pet 0.4.14`。
+   - **如果你要把桌宠连到 NAS / 另一台电脑的 DSH**：勾选 **「同时生成『启动桌宠-允许局域网桥接.cmd』」**（仅在本机用 DSH 则不用勾）。
+   - 点击蓝色按钮 **「安装 / 更新加强补丁」**，等待约 1 秒显示安装完成。
+
+![Windows 图形界面补丁器](images/patcher-gui.png)
+
+4. **启动加强版桌宠**
+   - **单机使用 / 本机 DSH**：直接点补丁器里的 **「启动桌宠」**，或以后直接双击目录中的 **`dsh-pet.exe`**。
+   - **跨机连接 NAS / 服务器上的 DSH**：双击目录中生成的 **`启动桌宠-允许局域网桥接.cmd`**（它会以 `DSH_PET_HOST=0.0.0.0`、`DSH_PET_PORT=18755` 启动，并对非本机请求强制校验令牌）。
+   - **想退回官方原版？** 退出桌宠后再次打开补丁器，点击 **「还原官方原版」** 即可从 `resources\app.asar.orig` 逐字节恢复原版。
+
+---
+
+### 方式 B：macOS / Linux 官方绿色包补丁（Node ≥ 22）
+
+1. 从 [PC2005-cloud/dsh-pet v0.4.14 Release](https://github.com/PC2005-cloud/dsh-pet/releases/tag/v0.4.14) 下载并解压对应平台绿色包（`dsh-pet-mac-arm64.zip` 或 `dsh-pet-linux-x64.tar.gz`）。
+2. 按下方「方式 C」的步骤 1–3 在本地完成一次纯代码构建，再用零依赖脚本把代码层打进官方绿色包：
+
+```bash
+# 查看绿色包版本与补丁状态
+node tools/patch-asar.mjs inspect /path/to/dsh-pet.app   # Linux 传解压目录
+
+# 打补丁（自动备份 app.asar.orig，不改动任何原版素材）
+node tools/patch-asar.mjs apply   /path/to/dsh-pet.app
+
+# 随时还原官方原版
+node tools/patch-asar.mjs restore /path/to/dsh-pet.app
+```
+
+---
+
+### 方式 C：开发者源码打补丁（21 个 `.patch` + 两步构建）
+
+适合需要二次开发或习惯 CLI 独立模式的用户：
 
 ```powershell
-# 1. 取上游源码（npm 包里自带完整 TS 源码，不用 clone GitHub）
+# 1. 取上游 0.4.14 源码（npm 包自带完整 TS 源码）
 npm pack dsh-pet@0.4.14 --registry=https://registry.npmmirror.com
 tar -xzf dsh-pet-0.4.14.tgz          # 得到 package/ 目录
-
-# 2. 进源码目录
 cd package
 
-# 3. 按顺序打 19 个补丁（顺序不能乱）
-Get-ChildItem <本仓库>\patches\*.patch | Sort-Object Name | ForEach-Object {
+# 2. 按序打 21 个补丁（请保持 LF 行尾，仓库 .gitattributes 已锁定）
+Get-ChildItem <本仓库>\patches\00*.patch | Sort-Object Name | ForEach-Object {
   git apply --check $_.FullName
   if ($LASTEXITCODE -eq 0) { git apply $_.FullName }
-  else { Write-Host "冲突: $($_.Name) —— 上游可能改过这个文件" -ForegroundColor Red }
+  else { Write-Host "冲突: $($_.Name)" -ForegroundColor Red }
 }
 
-# 4. 构建（两步都必须跑，缺一不可）
+# 3. 两步构建（缺一不可！）
 npm install --no-save --registry=https://registry.npmmirror.com
-npx tsdown                      # 构建 lib/（node 侧）
-npm run build:desktop-core      # 构建 runtime/electron-helper/shared-core.js（渲染端）
+npx tsdown                      # 构建 Node 侧 lib/*.js
+npm run build:desktop-core      # 构建 Electron 渲染端 runtime/electron-helper/shared-core.js
 
-# 5. 起独立模式
+# 4. 启动独立模式（默认监听 127.0.0.1:18755；跨机桥接时加 $env:DSH_PET_HOST="0.0.0.0"）
 $env:DSH_HOME = "<你的数据目录>"
 node lib/standalone.js --port 18755
 ```
 
-> ⚠️ **第 4 步的 `build:desktop-core` 不能省。**
-> `shared-core.js` 是 `src/shared` 打包出的 classic script，Electron **直接加载它**，不经过 tsdown。
-> 只跑 `tsdown` 的话渲染端还是旧产物：`pet_move` 的 `{dx,dy}` 会被旧 `readPosition` 拒绝而**静默无效**、
-> `noMove`/`loop` 被忽略、对话超时还是 60 秒会误报。上游 npm 包漏发了这个构建脚本，由补丁 0018 补上。
->
-> ⚠️ **补丁必须是 LF 行尾。** 仓库已用 `.gitattributes` 锁死；
-> 如果你在 Windows 上 `git clone` 后补丁变成 CRLF，`git apply` 会报 trailing whitespace 甚至打不上。
-
-装好之后继续下面「装桥」——两个组件都要装，缺一个她就连不上你的鱼。
-
 ---
 
-## 三、装桥（DSH 侧）
+## 三、安装 DSH 桥接插件（DSH 侧，仅需接通 DSH / QQBot 时执行）
 
-> ⚠️ **最容易漏的一步**：只把包放进 `node_modules` + 写 `cordis.patch.yml` **不够**，
-> 还必须在 profile 的 `package.json` 里登记到 **`dsh.profile.bundles`**（不是 `dependencies`）。
-> 漏了这一步，DSH 会安静地不加载它 —— 表现为 `/pet-bridge/health` 一直 404，日志一个字都没有。
-> （这个坑我们踩过：配置条目、依赖、node_modules 全都对，就是不起来。）
+> 桥插件仓库：**[qingtianes/dsh-pet-bridge](https://github.com/qingtianes/dsh-pet-bridge)**
+> 本机 DSH 与跨机 NAS / 服务器上的 DSH 安装方式完全相同。
 
-```powershell
-# 1. 放进 profile 的 node_modules
-copy dsh-pet-bridge  <DSH_HOME>\profiles\<profile>\node_modules\dsh-pet-bridge -Recurse
+### 1. 一键安装插件
 
-# 2. package.json：两处都要加
-#    dependencies 里：         "dsh-pet-bridge": "0.1.0"
-#    dsh.profile.bundles 里：  "dsh-pet-bridge"        ← 关键，决定"加载不加载"
+- **图形界面（推荐）**：打开 DSH 网页端 → **插件管理** → 点击 **「添加插件」** → 输入：
+  ```text
+  https://github.com/qingtianes/dsh-pet-bridge
+  ```
+  点击 **「安装」**，等待完成。
+- **命令行（服务器 / NAS / 终端）**：`<profile>` 按你实际使用的模式填 `web` 或 `desktop`：
+  ```bash
+  dsh plugin --profile web add https://github.com/qingtianes/dsh-pet-bridge
+  ```
+  *(如果目标机器访问 GitHub 较慢，可先 `git clone https://github.com/qingtianes/dsh-pet-bridge.git ./dsh-pet-bridge`，再执行 `dsh plugin --profile web add ./dsh-pet-bridge`。)*
 
-# 3. profile 的 cordis.patch.yml 末尾加：
-```
+### 2. 重启 DSH 并验证加载
 
-```yaml
-- id: dsh-pet-bridge
-  name: dsh-pet-bridge
-  config:
-    petUrl: "http://127.0.0.1:18740/dsh-pet-7340"
-    scope: session
-    sessionIds: [ "<你要绑定的会话 id 前 8 位>" ]
-    dispatch: true
-    logPath: <DSH_HOME>/pet-bridge/bridge.log
-    pairingRequired: true
-    # petTokenFile 留空 = 自动发现（见第四节）
-```
+安装完后**重启一次 DSH**，在浏览器或终端检查桥接口是否就绪：
 
-**改完不用重启 DSH** —— DSH 会热加载 profile 配置（实测：改完约 10~20 秒日志里就出现
-`bridge loaded`）。装完验证：
-
-```powershell
+```bash
 curl http://127.0.0.1:<DSH端口>/pet-bridge/health
-# 期望：{"ok":true,"name":"dsh-pet-bridge","routes":[...]}
+# 期望返回：{"ok":true,"name":"dsh-pet-bridge",...}
 ```
 
-### 怎么找会话 id
+### 3. 在 DSH 中绑定目标会话
 
-```powershell
-# 看 sessions 目录，或用桥的 /pet-bridge/sessions 路由
-dir <DSH_HOME>\sessions
-```
-
-`sessionIds` 填**前 8 位**就够（插件用「包含」匹配）。
+1. 打开 DSH 网页端 → **插件管理 / 设置 → `dsh-pet-bridge`**。
+2. 勾选你要绑定的会话（例如你的 QQBot 会话）并保存；若为**跨机部署**，把插件配置里的 `petUrl` 设为 `http://<你电脑的局域网IP>:18755/dsh-pet-7340`（同机填 `http://127.0.0.1:18755/dsh-pet-7340`）。
+3. 改完配置后如未立即生效，重启一次 DSH 最稳妥。
 
 ---
 
-## 四、配对（关键一步，拓扑无关）
+## 四、把桌宠连上 DSH 桥（配对）
 
-重启后，浏览器打开：
+1. 启动加强版桌宠后，**右键桌宠（或系统托盘图标）→「打开 AI 设置」**，切到左侧 **「配置」**，向下滚动找到 **「连接 DSH 桥插件」** 卡片：
 
-```
-http://<桥的地址>/pet-bridge/pair
-```
+![桌宠设置页连接 DSH 桥插件卡片](images/settings-bridge.png)
 
-页面会给你两样东西：
+2. 按你的部署形态选择：
+   - **模式 A · 同机部署（DSH 就在这台电脑上）**：
+     选择 **「这台电脑」** → 端口保持「自动查找」→ 直接点 **「连接」**。桌宠会自动发现本机 DSH 端口、完成配对并上报运行令牌。
+   - **模式 B · 跨机部署（DSH 在 NAS / 局域网另一台电脑 / 服务器）**：
+     1. 确保桌宠是通过 **`启动桌宠-允许局域网桥接.cmd`**（或设置了 `DSH_PET_HOST=0.0.0.0`）启动的，且 Windows 防火墙放行了 `18755` 端口（局域网内）。
+     2. 选择 **「另一台电脑 / 服务器」** → 填写 DSH 地址（如 `192.168.x.x` 或域名）和端口（如 `3080`）→ 点 **「连接」**。
+     3. 如果跨网段或反向代理导致自动配对失败，勾选 **「手动填配对码」**，在浏览器打开 `http://<DSH地址>:<端口>/pet-bridge/pair` 抄取 **6 位短期配对码** 填入再点 **「连接」**。
 
-```
-① 桥地址   http://<host>:<port>/pet-bridge
-② 配对码   XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
-```
+3. **验收**：卡片顶部两盏状态灯均变为绿色：
+   - 🟢 **已连接**（桌宠 → 桥 对话通道正常）
+   - 🟢 **工具通道正常**（桥 → 桌宠 气泡 / 动作 / 走路 / 截图通道正常）
 
-把这两样抄进桌宠的「桥连接」（我们的补丁加的界面）。
-
-- **本机**：地址可能是 `http://127.0.0.1:3080/pet-bridge`
-- **局域网**：`http://192.168.x.x:3080/pet-bridge`
-- **服务器域名**：`https://your-domain.com/pet-bridge`
-
-> 配对码存在 `pairing.json`（和 `binding.json` 同目录），**重启不变**。
-> 想换就打开 `/pet-bridge/pair?regenerate=1`，换完桌宠那边要重新填。
-
----
-
-## 五、令牌（只影响桥 → 桌宠的写操作）
-
-dsh-pet 独立模式对**写操作**要求 `x-dsh-pet-token`，这个令牌**每次启动随机生成**，
-所以不能用固定值。桥按下面顺序**自动找**：
-
-```
-1. 配置里手填的 petTokenFile（填了但文件不存在时，仍会退回下面自动找）
-2. <DSH_HOME 环境变量>/dsh-pet/standalone-runtime.json
-3. <用户主目录>/.dsh/dsh-pet/standalone-runtime.json      ← dsh-pet 默认位置
-4. <LOCALAPPDATA>/dsh-pet/standalone-runtime.json
-```
-
-**同机安装：什么都不用配。**
-**跨机安装：** 桥读不到对面机器的令牌文件 → 这时靠配对码那条链路（桌宠主动连桥），
-桥不需要反向调用桌宠的写接口；或者由我们的补丁提供"固定外部令牌"字段（见 PATCH-NOTES）。
-
-> 令牌会随桌宠重启变化，桥按 mtime 自动重读，**不需要重启 DSH**。
+> **令牌安全与重启自愈说明**
+> - 桌宠每次启动都会随机生成新的 43 位能力令牌 `x-dsh-pet-token`。
+> - 配对成功后，桌宠每次启动与心跳都会自动把新令牌注册给桥插件（保存在 DSH 侧的 `pet-token.json`），**桌宠重启不用重新配对，也不用重启 DSH**。
+> - 非本机请求除 `/health` 外全部强制校验令牌，未携带令牌或伪造 `Host` 一律 `403` 拒绝。
 
 ---
 
-## 六、自测（不重启 DSH 也能跑）
+## 五、如果绑定的是 QQBot 会话：必做配置
 
-```powershell
-cd <dsh-pet-bridge>
-node test/routes.test.mjs    # 配对页 / 鉴权 / 换码 —— 起临时端口，不碰真服务
-node test/apply.test.mjs     # 用假 ctx 跑一遍 apply，验证不会把 DSH 弄挂
-```
-
-两个都是**纯 Node**，不依赖 DSH、不依赖 electron。装之前先跑一遍，
-两边都绿就基本可以放心重启。
-
----
-
-## 七、常见问题
-
-| 现象 | 原因 | 处理 |
-|---|---|---|
-| `/pet-bridge/pair` 打不开 | 桥没加载 / webServer 不可用（headless 模式） | 看日志有没有「webServer 不可用」 |
-| 桌宠说「已连上桥」但没反应 | 会话 id 填错 | 用 `/pet-bridge/sessions` 对照 |
-| 回复出不来 | `dispatch: false` 或 petUrl 不对 | 检查配置；看 bridge.log |
-| 桥在服务器、桌宠在本地 | 令牌文件读不到 | 属正常；写操作走配对码链路 |
-| 401 pairing-required | 桌宠没带配对码 | 把配对码重新抄一次 |
-
----
-
-## 八、可移植性检查表（改代码时对照）
-
-- [ ] 不写死任何绝对路径（`E:\DHS\...` 这类）
-- [ ] 不写死任何 IP（`192.168.x.x`）
-- [ ] 不假设 `<DSH_HOME>` 就是某个固定位置 —— 用环境变量 + 主目录候选
-- [ ] 令牌 / 配对码这类敏感值不写进日志
-- [ ] 默认值对所有用户都成立（`127.0.0.1`、空字符串、`true`）
-
----
-
-*最后更新：2026-11-10*
-
-
----
-
-## 装完 QQBot 必做的两项配置（否则会遇到两个"怪毛病"）
-
-官方文档（tencent-connect/dsh-qqbot，配置项表）明写：
-
-| 配置 | 默认 | 说明 |
-|---|---|---|
-| `sessionIdleTimeout` | `1800000`（30 分钟） | 会话闲置超时(ms)；**`<=0` 表示不回收** |
-| `proactiveDelivery.externalTurns` | `c2c` | 非 QQ 输入（如桌面续聊）的回合是否也推送到 QQ |
-
-### 1. 会话"不活跃就消失"
-
-现象：过一阵子再发 QQ，她像不在了；DSH 界面里那个会话也找不到了。
-原因：插件默认 30 分钟回收 Agent（并被 GUI 隐藏）。
-处理：
+根据官方 `dsh-qqbot` 插件机制，强烈建议在 DSH 的 `cordis.patch.yml` 中给 `im-qqbot` 加上：
 
 ```yaml
 - id: im-qqbot
   config:
-    sessionIdleTimeout: 0     # 永不回收
+    sessionIdleTimeout: 0       # <=0 表示永不回收空闲会话（默认 30 分钟回收）
 ```
 
-### 2. 桌宠发的话 QQ 收不到 / 或收到两遍
+说明：
+- **为什么要加 `sessionIdleTimeout: 0`**：默认 30 分钟无 QQ 消息会回收会话，此时从桌宠发话会提示会话不活跃；设为 `0` 后 QQ 与桌宠可长期保持同一热态会话。
+- **避免重复发两条**：保持 `proactiveDelivery.externalTurns: off`（默认靠常规出站即可），配合 `sessionIdleTimeout: 0`，桌面与 QQ 都能收到回复且不会重复。
+- 改完 `cordis.patch.yml` 后**重启一次 DSH**。
 
-- 想让"从桌宠发起"的回合也出现在 QQ → `proactiveDelivery.externalTurns: all`
-- 但**如果 QQ 侧已经有活跃会话记录（record）**，常规出站会发一次、externalTurns 再发一次
-  → **同一句出现两遍**
-- 所以推荐：**保持 `externalTurns: off`**，靠常规出站；配合 `sessionIdleTimeout: 0`
-  让记录一直有效，桌宠和 QQ 都能收到、且只收一次。
+---
 
-### 3. 改完要重启 DSH 才生效
+## 六、日常小技巧与常见问题
 
-实测：改 `cordis.patch.yml` 后，插件**不一定热重载**（日志里不会出现新的 `bridge loaded`）。
-这类配置改动**重启一次 DSH** 最稳。
+- **桌宠拖丢了 / 拔掉副屏后找不到了**：右键系统托盘的桌宠图标 → 点击 **「回到初始位置」**，立刻把她召回主屏初始位置。
+- **想换回官方原版 / 官方出了新版前清理**：退出桌宠后打开补丁器 EXE 点 **「还原官方原版」**（或 `node tools/patch-asar.mjs restore <目录>`）。
+
+| 现象 | 常见原因 | 处理方式 |
+|---|---|---|
+| 补丁器提示「桌宠正在运行」 | `dsh-pet.exe` 占用着 `resources\app.asar` | 先右键系统托盘桌宠图标 → **「退出」**，再点安装或还原 |
+| 补丁器提示「版本不匹配」 | 下载的不是官方 `v0.4.14` 绿色包 | 下载 `v0.4.14` 绿色包，或等本仓库发布对应新版的补丁器 |
+| `/pet-bridge/health` 返回 404 | 桥插件装完未重启 DSH，或手工拷贝漏写 `dsh.profile.bundles` | 用 DSH 面板/命令重装并重启 DSH；手工安装需确认 `package.json` 的 `dsh.profile.bundles` 含 `"dsh-pet-bridge"` |
+| 桌宠能发话，但「工具通道」亮红灯 | 跨机场景下未用局域网脚本启动桌宠，或桥配置 `petUrl` IP/端口不对，或防火墙拦了 `18755` | 用 `启动桌宠-允许局域网桥接.cmd` 启动，核对桥侧 `petUrl` 为 `http://<PC局域网IP>:18755/dsh-pet-7340` 并放行局域网入站 18755 |
+| 401 `pairing-required` | 桥侧更换了配对凭证或未完成握手 | 在桌宠设置页重新点一次「连接」（必要时勾手动填配对码，从 `/pet-bridge/pair` 抄 6 位码） |

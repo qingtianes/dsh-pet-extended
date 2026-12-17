@@ -1,63 +1,102 @@
 # dsh-pet-extended
 
-给 [`dsh-pet`](https://www.npmjs.com/package/dsh-pet) **0.4.14** 的加强补丁集（共 20 个补丁）。
+给官方原版桌宠 **[`PC2005-cloud/dsh-pet`](https://github.com/PC2005-cloud/dsh-pet)（v0.4.14）** 打造的加强补丁集（共 **21 个补丁**）与 **Windows 单文件免环境补丁器**。
 
-不是 fork，不是重打包 —— 是一组按序 `git apply` 的补丁，打完再用 `tsdown` 构建。
-上游继续更新时，补丁要么照常应用、要么重做冲突的那一个，不用跟整个仓库。
+> **先搞懂三边关系（10 秒看懂）**
+> 本项目**不是**完整桌宠安装包，也不再分发原版任何动画素材（尊重上游素材许可）；它是一个**纯代码层加强补丁**，需搭配以下两个独立仓库使用：
+>
+> | 编号 | 项目仓库 | 装在哪 | 作用 |
+> |---|---|---|---|
+> | **①** | **[PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet)**（官方原版 v0.4.14 绿色包） | 你的电脑（任意目录解压） | 提供 Electron 桌面本体与全部原版动画素材 |
+> | **②** | **[qingtianes/dsh-pet-extended](https://github.com/qingtianes/dsh-pet-extended)**（本仓库） | 覆盖到 ① 的代码层 | 给原版桌宠加上 DSH 桥接、13 家 TTS、6 选 STT、常驻聊天框、托盘复位等能力 |
+> | **③** | **[qingtianes/dsh-pet-bridge](https://github.com/qingtianes/dsh-pet-bridge)**（DSH 桥接插件，可选） | 跑着会话的 DSH（本机或 NAS/服务器） | 把桌宠接入你现有的 DSH / QQBot 会话，共享同一份记忆并注册 7 个桌宠工具 |
+>
+> - **只想用更丰富的语音 / 聊天框 / 动作修复？** 装 **① + ②** 即可独立运行。
+> - **想让桌面上的她就是你 QQ / DSH 里养的那条鱼？** 再给 DSH 装上 **③** 并配对。
 
-## 它解决什么
+![桌宠加强生态三件套分工与部署架构](docs/images/architecture.png)
 
-原版桌宠很好，但它是**另一个角色**：自己的记忆、自己的模型、跟你在 DSH / QQ 里养的那条鱼没关系。
+---
 
-这套补丁要的是同一只鱼：
+## 核心增强一览
 
-- **接上绑定的 DSH 会话** —— 你在桌面说的话进到那个对话，回复也从那边回来；同一份记忆，不是两个 AI
-- **语音输出 13 家** —— 内置免费 Edge + DeepSeek 官方音色；想换成她真正的声音（如阿里云百炼克隆音色）就选一家，按服务商分槽保存、保存即热生效
-- **语音识别 6 选** —— 默认直接借用所连 DSH 已经开好的识别（经桥），也支持 DeepSeek 官方识别及 3 家云端 HTTP STT，或显式关闭
-- **连接自愈** —— DSH 重启就换端口，桌宠自己找回来，不用手动改
-- **状态看得见** —— 连接、工具通道各一盏灯，红 / 黄呼吸 / 绿呼吸
+- **接上绑定的 DSH / QQBot 会话** —— 桌面说的话、发图、三连戳直接进到那个对话，回复与动作从那边回来；同一份记忆，不再是两个割裂的 AI。
+- **语音输出 13 家（TTS）** —— 在内置免费 Edge 与 DeepSeek 官方音色之外，新增 11 家云端与克隆音色（阿里云百炼 CosyVoice/Qwen 克隆音色、OpenAI、MiniMax、火山引擎、Fish Audio、ElevenLabs、Azure、Gemini 等），按服务商分槽存盘、保存即热生效。
+- **语音识别 6 选（STT）** —— 默认可直接复用所连 DSH 已开好的识别（经桥），也支持 DeepSeek 官方及 3 家云端 HTTP STT，或显式关闭。
+- **桌面常驻聊天框 + 托盘复位** —— 独立聊天框支持多屏截图、发图、按住说话；右键系统托盘图标新增**「回到初始位置」**，防止桌宠拖丢或换屏找不到。
+- **连接自愈 + 跨机安全边界** —— 本机 DSH 重启换端口自动找回；跨机（如 NAS 跑 DSH）靠 6 位短期配对码握手并自动续传能力令牌，非本机请求除 `/health` 外一律强制校验令牌。
 
-详细说明见 [`docs/PATCH-NOTES.md`](docs/PATCH-NOTES.md)。
+---
 
-## 两个组件
+## 快速安装（按你的习惯选一种）
 
-| 组件 | 跑在哪 | 作用 |
-|---|---|---|
-| **dsh-pet-extended**（本仓库） | 用户自己的电脑 | 桌面上的她：气泡 / 动作 / 语音 |
-| **[dsh-pet-bridge](https://github.com/qingtianes/dsh-pet-bridge)**（DSH 插件） | 跑着小鱼会话的那个 DSH | 把你的话投进会话、把回复送回桌面 |
+> 详细图文版（含配对、跨机 NAS、QQBot 配置与排障）请看 👉 **[`docs/INSTALL-新用户.md`](docs/INSTALL-新用户.md)**
 
-两个可以同机，也可以一个本地一个服务器 —— 靠 6 位配对码握手，不靠文件路径。
+### 方式一：Windows 一键补丁器 EXE（最推荐 · 免 Node / Git / npm）
 
-## 怎么装
+适合网络不稳或不想装开发环境的 Windows 用户，**全程离线打补丁、1 秒完成、自动备份原版、随时一键还原**：
 
-见 [`docs/INSTALL-新用户.md`](docs/INSTALL-新用户.md)。简版：
+1. **下载并解压官方原版绿色包**：前往 [PC2005-cloud/dsh-pet Releases (v0.4.14)](https://github.com/PC2005-cloud/dsh-pet/releases/tag/v0.4.14) 下载 `dsh-pet-win-x64.zip`，解压到任意目录（例如 `D:\dsh-pet-0.4.14-win-x64`）。
+2. **下载单文件补丁器**：前往本仓库 [Releases](https://github.com/qingtianes/dsh-pet-extended/releases) 下载 `dsh-pet-extended-patcher-0.4.14.exe`（仅 ~1.7 MB）。
+3. **选目录打补丁**：双击补丁器 → 点「选择目录…」选中刚解压的目录 → 点 **「安装 / 更新加强补丁」**（如 DSH 跑在 NAS / 另一台机器，顺手勾选生成局域网桥接启动脚本）。
+4. **启动桌宠**：双击目录里的 `dsh-pet.exe`（跨机桥接用 `启动桌宠-允许局域网桥接.cmd`）。
+
+![Windows 图形界面补丁器](docs/images/patcher-gui.png)
+
+### 方式二：macOS / Linux 官方绿色包补丁（纯 Node ≥ 22 零依赖）
+
+先按下方「方式三」完成一次本地构建（生成 `upstream/lib/` 与 `upstream/runtime/electron-helper/`），再把补丁打进官方绿色包（`.app` 或 Linux 目录）：
 
 ```bash
-# 1. 取上游 0.4.14 源码（npm 包里就带完整 TS 源码）
-npm pack dsh-pet@0.4.14 && tar -xzf dsh-pet-0.4.14.tgz && cd package
+# 查看绿色包状态
+node tools/patch-asar.mjs inspect /path/to/dsh-pet.app
 
-# 2. 按序打 20 个补丁
-for p in ../patches/00*.patch; do git apply "$p"; done
+# 打上加强补丁（自动备份 app.asar.orig，不改动任何原版素材）
+node tools/patch-asar.mjs apply   /path/to/dsh-pet.app
 
-# 3. 构建（两步都必须跑！）
-npm i && npx tsdown && npm run build:desktop-core
-
-# 4. 起独立模式
-DSH_HOME=<你的目录> node lib/standalone.js --port 18755
+# 需要时一键还原官方原版
+node tools/patch-asar.mjs restore /path/to/dsh-pet.app
 ```
 
-装完之后：设置页 → 配置 → **连接 DSH 桥插件** → 按说明去装桥、配对。
+### 方式三：开发者源码打补丁（21 个标准 `.patch`）
 
-> ⚠️ **`npx tsdown` 和 `npm run build:desktop-core` 是两个不同的构建，缺一不可**（2026-11-22 补）：
->
-> - `tsdown` 只构建 `lib/`（node 侧，standalone/宿主用）；
-> - `build:desktop-core` 把 `src/shared/` 打包成 `runtime/electron-helper/shared-core.js`，**Electron 渲染端直接加载这个文件**，不经过 tsdown。
->
-> 只跑前者 ⇒ 渲染端还是旧产物：`pet_move` 的 `{dx,dy}` 会被旧 `readPosition` 拒绝而**静默无效**、`noMove`/`loop` 被忽略、对话超时还是 60 秒会误报。
-> 上游 npm 包漏发了这个构建脚本，由补丁 0018 补上。
+不是 fork、不魔改上游仓库 —— 按序 `git apply` 到干净的 `dsh-pet@0.4.14` 源码上即可：
 
+```bash
+# 1. 取上游 0.4.14 源码（npm 包自带完整 TS 源码）
+npm pack dsh-pet@0.4.14 && tar -xzf dsh-pet-0.4.14.tgz && cd package
 
-## 补丁清单
+# 2. 按序打 21 个补丁
+for p in ../patches/00*.patch; do git apply "$p"; done
+
+# 3. 两步构建（缺一不可！）
+npm i && npx tsdown && npm run build:desktop-core
+
+# 4. 起独立模式（跨机桥接额外加 DSH_PET_HOST=0.0.0.0）
+DSH_HOME=<你的数据目录> node lib/standalone.js --port 18755
+```
+
+> ⚠️ **`npx tsdown` 和 `npm run build:desktop-core` 缺一不可**：
+> `tsdown` 只构建 Node 侧 `lib/`；`build:desktop-core` 打包 Electron 渲染端直接加载的 `runtime/electron-helper/shared-core.js`。只跑前者会导致移动参数、对话超时与部分配置静默不生效。
+
+---
+
+## 搭配 DSH 桥插件使用（可选，接通你的 QQBot / DSH 会话）
+
+1. 在跑着目标会话的 DSH 中打开 **插件管理 → 添加插件**，输入仓库地址安装：
+   ```text
+   https://github.com/qingtianes/dsh-pet-bridge
+   ```
+   （命令行或 NAS 也可用 `dsh plugin --profile web add https://github.com/qingtianes/dsh-pet-bridge`，安装后重启 DSH 并在插件配置里勾选要绑定的会话。）
+2. 右键桌面桌宠 → **打开 AI 设置** → 切到 **配置** → **连接 DSH 桥插件**：
+   - 同机选 **「这台电脑」** 直接点 **连接**；
+   - 跨机（如 NAS）先用 `启动桌宠-允许局域网桥接.cmd` 启动桌宠，再选 **「另一台电脑 / 服务器」** 填地址并点 **连接**。
+
+![桌宠设置页连接 DSH 桥插件卡片](docs/images/settings-bridge.png)
+
+---
+
+## 补丁清单（21 个，适配 `dsh-pet@0.4.14`）
 
 | # | 补丁 | 内容 |
 |---|---|---|
@@ -78,22 +117,20 @@ DSH_HOME=<你的目录> node lib/standalone.js --port 18755
 | 0017 | `bubble-long-text-wrap` | 长回复/长链接折行 + 按可用高度限行（`--pet-bub-lines`） |
 | 0018 | `build-desktop-core-script` | 补齐上游 tarball 缺失的 `scripts/build-desktop-core.mjs` |
 | 0019 | `missed-runtime-fixes` | 补回 `constants.js`（错误日志上限 50）+ `main/displays.js`（换屏挪回屏内） |
-| 0020 | `missing-build-configs` | 补齐上游 tarball 漏发的 `tsdown.config.mjs` + `tsconfig.json` |
+| 0020 | `missing-build-configs` | 补齐上游 tarball 漏发的 `tsdown.config.mjs`（含 `app` 入口内联 `ws`）+ `tsconfig.json` |
 | 0021 | `shared-core-bundle` | 把 `runtime/electron-helper/shared-core.js` 打包产物纳入补丁 |
-| 0022 | `tray-reset-position` | 系统托盘图标新增「回到初始位置」入口，防桌宠走丢找不到 |
+| 0022 | `tray-reset-position` | 系统托盘驻留图标新增「回到初始位置」入口，防桌宠走丢找不到 |
+| 0023 | `app-mode-support` | 独立应用模式（官方绿色包 `dsh-pet.exe`）挂载全部加强路由、首选端口 `18755`、`DSH_PET_HOST` 跨机监听与运行状态文件 |
 
-> `0001`（独立模式对话面板缺 `t`）已由上游 `0.4.14` 原生修复并移除；`0011` 不存在，其内容已合并进 `0013`。
+> `0001`（独立模式对话面板缺 `t`）已由上游 `0.4.14` 原生修复并移除；`0011` 已合并进 `0013`。
+> 补丁只改代码与配置脚本，**不触碰、不分发任何 `assets/` 动画素材与 `assets/config.jsonc`**。
 
-补丁同时改 `src/`、`runtime/electron-helper/`、`scripts/` 和根 `package.json`，
-但**不碰 `assets/config.jsonc`**（内置默认原封不动）。
+## 自检与构建补丁器
 
-## 自检
+- **补丁整树自检**：`node tools/gen-patches.mjs` 会把全部 21 个补丁打到干净的 `0.4.14` 基线上并逐文件比对（`src/`、`runtime/`、`scripts/` 与顶层配置 0 差异）。
+- **本地打包 Windows 补丁器 EXE**：`pwsh -File tools/patcher/build-patcher.ps1 -Version 0.4.14`（输出至 `dist/`，不入 Git，支持 GitHub Actions 自动发版）。
 
-`tools/gen-patches.mjs` 生成补丁后会做**整树自检**：把全部补丁打到干净源码上，
-与开发树逐文件比对，一个字节不一致就报错退出。所以「补丁打得进去」等价于「就是能跑的那份代码」。
+## 致谢与许可
 
-另有功能自检 `tools/selftest-features.mjs`（37 项：结构 / 桥 / 对话 / 对话方式 / TTS / STT / 音量 / 前端）。
-
-## 许可
-
-补丁部分随上游 `dsh-pet`，遵循其 `LICENSE`。
+- 本项目基于 **[PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet)** 进行非侵入式二次开发，遵循其仓库许可（代码部分遵循上游许可协议，原版动画素材仅由官方绿色包提供，本仓库及 Release 补丁器均不包含任何原版素材文件）。
+- 详细改动记录见 [`docs/PATCH-NOTES.md`](docs/PATCH-NOTES.md)。

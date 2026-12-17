@@ -11,7 +11,8 @@
 ```
 项目根   F:\dsh-pet-extended
 上游源码 upstream/            ← dsh-pet@0.4.14 npm 包解出来的 TS 源码（纯净基线在 _work/pristine-0.4.14）
-补丁集   patches/             ← 20 个 patch，按序 git apply 到纯净 0.4.14
+补丁集   patches/             ← 21 个 patch，按序 git apply 到纯净 0.4.14
+补丁器   tools/patcher/       ← Windows 单文件 GUI 补丁器（build-patcher.ps1 → dist/*.exe）与 tools/patch-asar.mjs
 桥插件   E:\DHS\dsh-pet-bridge  ← DSH 插件（工具注入 + 气泡推送 + /pet-bridge/*）
 测试家   test-home/           ← 桌宠独立模式的数据目录（DSH_HOME）
 

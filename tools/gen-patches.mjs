@@ -747,6 +747,31 @@ const PATCHES = [
 #   0016  runtime/electron-helper/preload.js       暴露 petBridge.onResetPosition
 `,
   },
+  {
+    id: '0023',
+    file: '0023-app-mode-support.patch',
+    files: [
+      'src/app/router.ts',
+      'src/app/main.ts',
+      'src/app/router.test.ts',
+    ],
+    header: `# Patch 0023 —— 独立打包应用（dsh-pet.exe / lib/app.js）完整支持加强版路由与固定首选端口
+#
+# 上游版本：dsh-pet 0.4.14
+# 为什么需要：
+#   上游发布的绿色独立包（dsh-pet-win-x64.zip / mac / linux）入口是 lib/app.js（src/app/main.ts + router.ts），
+#   不经过 lib/standalone.js 的 listener.ts，且包内不带 node_modules。
+#   未接通前，给官方绿色包打补丁后设置页的「连接 DSH 桥」「语音」「语音识别」接口会 404，
+#   阿里云百炼克隆音色在无 node_modules 环境下也会因找不到 ws 而失败。
+#
+# 做法：
+#   · src/app/router.ts     挂载 /standalone-ai/{bridge,find-bridge,voice,speech} 四条加强路由；
+#                           startRouter 支持可选 port / host（首选端口被占用时优雅回落随机端口 0）。
+#   · src/app/main.ts       默认首选端口 18755（可由 DSH_PET_PORT 覆盖），支持 DSH_PET_HOST=0.0.0.0。
+#   · src/app/router.test.ts 补充四条加强路由的鉴权与可用性契约测试。
+#   · tsdown.config.mjs（在 0020 中）app 入口 noExternal 加入 ws，使 lib/app.js 零 node_modules 也可运行百炼 WS TTS。
+`,
+  },
 ]
 
 const onlyIdx = process.argv.indexOf('--only')

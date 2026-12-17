@@ -46,10 +46,10 @@ index 0000000..374bae2
 +}
 diff --git a/tsdown.config.mjs b/tsdown.config.mjs
 new file mode 100644
-index 0000000..fce8ce5
+index 0000000..51d24d0
 --- /dev/null
 +++ b/tsdown.config.mjs
-@@ -0,0 +1,128 @@
+@@ -0,0 +1,129 @@
 +// tsdown 配置（仿官方 DSH 客户端插件的构建方式：src → lib 产物）
 +// 说明：DSH 浏览器插件生产出的 lib/client.js 必须是
 +//       window.__ModuleLoader__.load({ id, factory }) 单文件形态；
@@ -154,6 +154,7 @@ index 0000000..fce8ce5
 +      /^@anthropic-ai\/sdk$/,
 +      // 语音合成：运行时才 import，但应用产物无 node_modules，必须内联（连它的 ws 一起）。
 +      /^@andresaya\/edge-tts$/,
++      /^ws$/,
 +    ],
 +    external: ['electron', /^@electron\//, /^node:/, /^@deepseek-ai\/(?!dsh-home-paths$|dsh-credentials$|dsh-llm$)/],
 +    alias: {
