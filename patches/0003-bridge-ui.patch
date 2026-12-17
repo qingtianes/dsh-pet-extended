@@ -1179,7 +1179,7 @@ index eff13ef..1f5bff8 100644
    '})();',
  ].join('\n');
 diff --git a/src/standalone/settings-page/chrome.ts b/src/standalone/settings-page/chrome.ts
-index 2e5e1e1..345c89b 100644
+index 2e5e1e1..7c2b134 100644
 --- a/src/standalone/settings-page/chrome.ts
 +++ b/src/standalone/settings-page/chrome.ts
 @@ -27,12 +27,22 @@ export const settingsPage = `<!doctype html>
@@ -1190,7 +1190,7 @@ index 2e5e1e1..345c89b 100644
  <div id="pet-cards"><p class="empty">正在读取本机配置…</p></div>
  <div class="footer"><p class="status" id="pet-status" role="status" aria-live="polite"></p><button class="btn primary" id="pet-save" type="button" disabled>保存</button></div>
 +<div class="card" id="bridge-card"><div class="cardHead"><h2 class="cardTitle">连接 DSH 桥插件</h2></div>
-+<p class="cardHint">如需使用：先去 GitHub（地址：__________）下载桥插件，装到目标 DSH 里，再回这里连上。<br>目的是让桌宠接上你养的那条鱼 —— 你说的话进到 DSH / QQ 那个对话，回复也从那边回来，同一份记忆。</p>
++<p class="cardHint">如需使用：先去 GitHub（<a id="bridge-repo-url" href="#" target="_blank" rel="noreferrer">github.com/qingtianes/dsh-pet-bridge</a>）下载桥插件，装到目标 DSH 里，再回这里连上。<br>目的是让桌宠接上你养的那条鱼 —— 你说的话进到 DSH / QQ 那个对话，回复也从那边回来，同一份记忆。</p>
 +<div class="statusRow"><span class="statusDot isWarn" id="bridge-dot" aria-hidden="true"></span><p class="status" id="bridge-state" role="status" aria-live="polite">正在检查连接…</p></div><div class="statusRow"><span class="statusDot" id="bridge-tool-dot"></span><p class="status" id="bridge-tool-state" role="status" aria-live="polite">工具通道：检查中…</p></div>
 +<div class="field"><span class="fieldLabel" id="bridge-where-label">DSH 在哪台机器</span><div id="bridge-where-host"></div></div>
 +<div class="field" id="bridge-remote-host" hidden><label for="bridge-host">地址</label><input id="bridge-host" type="text" maxlength="200" spellcheck="false" placeholder="192.168.1.9 或 your-domain.com" aria-describedby="bridge-host-note"><p class="fieldHint" id="bridge-host-note">局域网填内网 IP；用域名就填域名（域名会自动走 https）。</p></div>
@@ -1257,10 +1257,10 @@ index 68c6976..a20eaf0 100644
    wireModelPicker();
 diff --git a/src/standalone/settings-page/script/bridge.ts b/src/standalone/settings-page/script/bridge.ts
 new file mode 100644
-index 0000000..488431b
+index 0000000..b11d096
 --- /dev/null
 +++ b/src/standalone/settings-page/script/bridge.ts
-@@ -0,0 +1,436 @@
+@@ -0,0 +1,438 @@
 +/**
 + * 设置页「连接 DSH」卡片的前端脚本。
 + *
@@ -1295,6 +1295,8 @@ index 0000000..488431b
 +
 +    var codeLink = document.getElementById('bridge-code-link');
 +    var pairUrlEl = document.getElementById('bridge-pair-url');
++    var repoUrlEl = document.getElementById('bridge-repo-url');
++    if (repoUrlEl) repoUrlEl.href = 'https://github.com/qingtianes/dsh-pet-bridge';
 +    var connectBtn = document.getElementById('bridge-connect');
 +    var disconnectBtn = document.getElementById('bridge-disconnect');
 +    var savePrefBtn = document.getElementById('bridge-save-pref');

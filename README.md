@@ -1,6 +1,6 @@
 # dsh-pet-extended
 
-给 [`dsh-pet`](https://www.npmjs.com/package/dsh-pet) **0.4.14** 的加强补丁集（共 19 个补丁）。
+给 [`dsh-pet`](https://www.npmjs.com/package/dsh-pet) **0.4.14** 的加强补丁集（共 20 个补丁）。
 
 不是 fork，不是重打包 —— 是一组按序 `git apply` 的补丁，打完再用 `tsdown` 构建。
 上游继续更新时，补丁要么照常应用、要么重做冲突的那一个，不用跟整个仓库。
@@ -36,7 +36,7 @@
 # 1. 取上游 0.4.14 源码（npm 包里就带完整 TS 源码）
 npm pack dsh-pet@0.4.14 && tar -xzf dsh-pet-0.4.14.tgz && cd package
 
-# 2. 按序打 19 个补丁
+# 2. 按序打 20 个补丁
 for p in ../patches/00*.patch; do git apply "$p"; done
 
 # 3. 构建（两步都必须跑！）
@@ -80,6 +80,7 @@ DSH_HOME=<你的目录> node lib/standalone.js --port 18755
 | 0019 | `missed-runtime-fixes` | 补回 `constants.js`（错误日志上限 50）+ `main/displays.js`（换屏挪回屏内） |
 | 0020 | `missing-build-configs` | 补齐上游 tarball 漏发的 `tsdown.config.mjs` + `tsconfig.json` |
 | 0021 | `shared-core-bundle` | 把 `runtime/electron-helper/shared-core.js` 打包产物纳入补丁 |
+| 0022 | `tray-reset-position` | 系统托盘图标新增「回到初始位置」入口，防桌宠走丢找不到 |
 
 > `0001`（独立模式对话面板缺 `t`）已由上游 `0.4.14` 原生修复并移除；`0011` 不存在，其内容已合并进 `0013`。
 

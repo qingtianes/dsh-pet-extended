@@ -4,7 +4,7 @@
 
 ---
 
-## 现有补丁（19 个，适配 `dsh-pet@0.4.14`，按序 apply）
+## 现有补丁（20 个，适配 `dsh-pet@0.4.14`，按序 apply）
 
 | 文件 | 内容 |
 |---|---|
@@ -27,13 +27,14 @@
 | `0019-missed-runtime-fixes.patch` | 补回 `constants.js`（错误日志上限 50）+ `main/displays.js`（换屏后聊天框挪回屏内） |
 | `0020-missing-build-configs.patch` | 补齐上游 tarball 漏发的 `tsdown.config.mjs` + `tsconfig.json` |
 | `0021-shared-core-bundle.patch` | 把 `shared-core.js`（Electron 实际加载的打包产物）纳入补丁 |
+| `0022-tray-reset-position.patch` | 系统托盘驻留图标新增「回到初始位置」入口（防桌宠走丢找不到） |
 
 > **编号说明**：`0001` 已由上游 `0.4.14` 修复并移除；`0011` 不存在，其内容已合并进 `0013`（见 `docs/HANDBOOK.md`）。
 >
 > **规则**：同一个文件只出现在最早那个补丁里（如 `setup.ts` 在 0004、`listener.ts` 在 0003），
 > 后面新增功能的补丁只带新文件。这样按序 `git apply` 才不会冲突。
 >
-> **当前覆盖**：19 个补丁覆盖全部 86 个改动/新增文件，整树自检校验 `src/`、`runtime/`、`scripts/` 与顶层配置 0 差异。
+> **当前覆盖**：20 个补丁覆盖全部 93 个改动/新增文件，整树自检校验 `src/`、`runtime/`、`scripts/` 与顶层配置 0 差异。
 
 ---
 
@@ -47,7 +48,7 @@ tar -xzf dsh-pet-0.4.14.tgz            # 得到 package/
 # 2. 进源码目录
 cd package
 
-# 3. 按顺序打补丁（19 个）
+# 3. 按顺序打补丁（20 个）
 Get-ChildItem ..\patches\*.patch | Sort-Object Name | ForEach-Object {
   git apply --check $_.FullName
   if ($LASTEXITCODE -eq 0) { git apply $_.FullName } else { Write-Host "冲突: $($_.Name)" -ForegroundColor Red }

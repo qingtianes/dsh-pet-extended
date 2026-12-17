@@ -780,7 +780,7 @@ index 0000000..e38843d
 +
 +input.focus();
 diff --git a/runtime/electron-helper/main.js b/runtime/electron-helper/main.js
-index f50eae8..f56b10b 100644
+index f50eae8..a13f640 100644
 --- a/runtime/electron-helper/main.js
 +++ b/runtime/electron-helper/main.js
 @@ -30,12 +30,13 @@ const {
@@ -797,7 +797,21 @@ index f50eae8..f56b10b 100644
  // 必须在首次建窗前注册；registerDefaults 只作用于本进程，不持久化用户或系统偏好。
  if (process.platform === 'darwin') {
    systemPreferences.registerDefaults({ NSScreenLayoutAdjustOnWindowMove: false });
-@@ -324,18 +325,34 @@ app.whenReady().then(() => {
+@@ -265,12 +266,13 @@ const tray = createTray({
+   callbackUrl: bridge.callbackUrl,
+   isBridge: BRIDGE,
+   appMode: APP_MODE,
+   petRoute: PET_ROUTE,
+   platform: TRAY_PLATFORM,
+   helperDir: __dirname,
++  onResetPosition: petWindows.resetPositions,
+ });
+ 
+ // 与 before-quit / exitForDeadHost 共用：托盘图标必须显式销毁，进程一死它不会自己从通知区消失。
+ // tray.destroy() 自身已判空、兜错并置 null，这里只补「tray 还没建好」的空函数占位。
+ destroyTrayIcon = tray.destroy;
+ 
+@@ -324,18 +326,34 @@ app.whenReady().then(() => {
    if (TRAY_PLATFORM.hideDock && app.dock) app.dock.hide();
  
    // 托盘：不 await（建窗与建托盘互不依赖），内部自己等 bridge 回调服务就绪
@@ -833,7 +847,7 @@ index f50eae8..f56b10b 100644
    registerIpc({ ipcMain, petWindows, shell, openTarget: OPEN_TARGET, petRoute: PET_ROUTE });
    createDisplaySync({ screen, petWindows, dpi });
 diff --git a/runtime/electron-helper/main/windows.js b/runtime/electron-helper/main/windows.js
-index 845049e..d940826 100644
+index 845049e..b2b3588 100644
 --- a/runtime/electron-helper/main/windows.js
 +++ b/runtime/electron-helper/main/windows.js
 @@ -4,12 +4,19 @@
@@ -1044,7 +1058,7 @@ index 845049e..d940826 100644
    /**
     * 关掉当前全部宠物窗口。
     *
-@@ -426,28 +573,40 @@ function createWindows({
+@@ -426,28 +573,54 @@ function createWindows({
        } catch (e) {
          console.error('[dsh-pet-desktop-helper] window destroy failed:', String(e && e.message ? e.message : e));
        }
@@ -1066,10 +1080,24 @@ index 845049e..d940826 100644
      }
    }
  
++  /** 托盘「回到初始位置」：刷新显示器几何，清掉窗口边界去重缓存，通知所有桌面宠物回到主屏配置角落并拉回可见置顶。 */
++  function resetPetPositions() {
++    const geo = deskGeometry();
++    for (const win of windows.values()) {
++      if (win.isDestroyed()) continue;
++      lastRequestedBounds.delete(win.id);
++      win.webContents.send('pet:reset-position', geo);
++      keepOffTaskbar(win);
++      win.setAlwaysOnTop(true, topmostLevel(process.platform));
++      if (!win.isVisible()) win.showInactive();
++    }
++  }
++
    return {
      state: { windows, lastRequestedBounds, winMargins, windowIgnore, inputBusy, inputRegions, offBodyMs, petStates },
      create: createPetWindows,
      closeAll: closeAllPetWindows,
++    resetPositions: resetPetPositions,
      geometry: deskGeometry,
 +    getScreenshotScope: () => cachedScreenshotScope,
      setWindowIgnore,
@@ -1086,7 +1114,7 @@ index 845049e..d940826 100644
    };
  }
 diff --git a/runtime/electron-helper/preload.js b/runtime/electron-helper/preload.js
-index cf04a55..1fa0810 100644
+index cf04a55..197df77 100644
 --- a/runtime/electron-helper/preload.js
 +++ b/runtime/electron-helper/preload.js
 @@ -38,12 +38,25 @@ contextBridge.exposeInMainWorld('petBridge', {
@@ -1133,6 +1161,23 @@ index cf04a55..1fa0810 100644
      ipcRenderer.on('pet:flight-states', (e, states) => cb(states));
    },
    reportCollide(targetId, vx, vy, impact) {
+@@ -75,12 +89,16 @@ contextBridge.exposeInMainWorld('petBridge', {
+   },
+   // 显示器热更新：分辨率/缩放变化、插拔屏、旋转后主进程重算并推来桌面几何（屏幕坐标），
+   // 渲染端就地重挂视口与边界。
+   onDisplays(cb) {
+     ipcRenderer.on('pet:displays', (e, geo) => cb(geo));
+   },
++  // 托盘「回到初始位置」：主进程刷新几何并通知每只桌面宠物回到主屏初始角落（防宠物走丢找不到）。
++  onResetPosition(cb) {
++    ipcRenderer.on('pet:reset-position', (e, geo) => cb(geo));
++  },
+   // 主进程兜底：宠物自己走开、或窗口被别的窗口接走时，渲染端收不到 mousemove，悬浮提示会一直亮着；
+   // 主进程按光标轮询判定「刚离开身体」后通知这里收起。
+   onPointerLeft(cb) {
+     ipcRenderer.on('pet:pointer-left', () => cb());
+   },
+ });
 diff --git a/src/client/settings.ts b/src/client/settings.ts
 index b4167a9..7b11475 100644
 --- a/src/client/settings.ts

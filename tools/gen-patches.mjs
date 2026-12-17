@@ -717,6 +717,36 @@ const PATCHES = [
 #   · 网页端桌宠卡片的对话弹窗行为不变（仍等回执成功才关）
 `,
   },
+  {
+    id: '0022',
+    file: '0022-tray-reset-position.patch',
+    files: [
+      'runtime/electron-helper/main/tray.js',
+      'runtime/electron-helper/renderer.js',
+      'src/host/desktop-tray.test.ts',
+    ],
+    header: `# Patch 0022 —— 系统托盘驻留图标新增「回到初始位置」入口
+#
+# 上游版本：dsh-pet 0.4.14
+# 需求：防止用户把桌宠拖丢到屏幕外、多屏拔屏后找不回，或被别的窗口遮挡时找不到右键菜单。
+#       原版只在宠物本体的右键菜单里有「回到初始位置」（goHome），走丢时根本点不到宠物本体。
+#
+# 做法：
+#   · runtime/electron-helper/main/tray.js
+#       createTray 接收可选 onResetPosition 回调；当至少有一只桌面可见宠物时，
+#       在系统托盘菜单分隔线下方显示「回到初始位置」，点击触发复位。
+#   · runtime/electron-helper/renderer.js
+#       订阅 petBridge.onResetPosition(geo)：先同步最新显示器几何，再停掉拖拽/飞行/移动、
+#       清掉会话内偏移（customPos）与去重缓存（_lastFitKey），复用 sprite 原生 goHome() 回到主屏初始角落。
+#   · src/host/desktop-tray.test.ts
+#       补充托盘「回到初始位置」显示与隐藏契约测试。
+#
+# 注意：以下接线改动落在其最早归属补丁 0016 里（遵循单文件单补丁规则）：
+#   0016  runtime/electron-helper/main/windows.js  新增 resetPositions()（清去重缓存 + 派发 pet:reset-position + 拉回置顶可见）
+#   0016  runtime/electron-helper/main.js          createTray 传入 onResetPosition: petWindows.resetPositions
+#   0016  runtime/electron-helper/preload.js       暴露 petBridge.onResetPosition
+`,
+  },
 ]
 
 const onlyIdx = process.argv.indexOf('--only')
