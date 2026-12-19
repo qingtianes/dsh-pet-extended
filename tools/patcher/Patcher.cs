@@ -60,7 +60,7 @@ namespace DshPetExtendedPatcher
                 if (cmd == "--inspect")
                 {
                     InspectResult info = PatchEngine.InspectDirectory(dir);
-                    Console.WriteLine("Valid=" + info.IsValid + " Version=" + info.Version + " Patched=" + info.IsPatched + " HasBackup=" + info.HasBackup + " Running=" + info.IsRunning + " Message=" + info.Message);
+                    Console.WriteLine("Valid=" + info.IsValid + " Version=" + info.Version + " Patched=" + info.IsPatched + " HasBackup=" + info.HasBackup + " BackupClean=" + info.BackupIsClean + " Running=" + info.IsRunning + " Message=" + info.Message);
                     return info.IsValid ? 0 : 2;
                 }
                 if (cmd == "--apply")
@@ -89,6 +89,8 @@ namespace DshPetExtendedPatcher
         public bool IsValid;
         public bool IsPatched;
         public bool HasBackup;
+        public bool BackupIsClean;
+        public string BackupError;
         public bool IsRunning;
         public string Dir;
         public string ExePath;
@@ -485,6 +487,19 @@ namespace DshPetExtendedPatcher
             res.AsarPath = asarPath;
             res.BackupPath = backupPath;
             res.HasBackup = File.Exists(backupPath);
+            if (res.HasBackup)
+            {
+                try
+                {
+                    AssertCleanOriginalBackup(backupPath);
+                    res.BackupIsClean = true;
+                }
+                catch (Exception bex)
+                {
+                    res.BackupIsClean = false;
+                    res.BackupError = bex.Message;
+                }
+            }
 
             if (!File.Exists(asarPath))
             {
@@ -527,6 +542,14 @@ namespace DshPetExtendedPatcher
                 {
                     res.Message = "已识别 dsh-pet " + ver + "（检测到桌宠正在运行，请先从托盘「退出」后再打补丁）。";
                 }
+                else if (res.HasBackup && !res.BackupIsClean)
+                {
+                    res.Message = res.BackupError;
+                }
+                else if (res.IsPatched && !res.HasBackup)
+                {
+                    res.Message = "当前 app.asar 已打加强补丁（" + ext + "）但缺少官方原版备份 app.asar.orig，请重新解压一份官方原版后再操作。";
+                }
                 else if (res.IsPatched)
                 {
                     res.Message = "已识别 dsh-pet " + ver + "（当前已安装加强补丁 " + ext + "，可更新或还原官方原版）。";
@@ -565,6 +588,31 @@ namespace DshPetExtendedPatcher
             return false;
         }
 
+        // app.asar.orig 只有在确实是未打补丁的官方原版时才配当备份/还原基线。
+        // 已打补丁（带 dshPetExtended 标记）或版本不对的 .orig 一律拒绝使用，
+        // 免得把加强版误存成“原版”、还原时还宣称已恢复官方原版。
+        private static void AssertCleanOriginalBackup(string backupPath)
+        {
+            byte[] pkgBytes = AsarCodec.ReadFileBytes(backupPath, "package.json");
+            if (pkgBytes == null)
+                throw new InvalidOperationException("app.asar.orig 中缺少 package.json，不是有效的 dsh-pet 包，已拒绝用它作备份/还原基线。请重新解压一份官方 dsh-pet " + Program.TARGET_UPSTREAM_VERSION + " 绿色包再操作。");
+            JavaScriptSerializer ser = AsarCodec.CreateSerializer();
+            Dictionary<string, object> pkg = ser.Deserialize<Dictionary<string, object>>(Encoding.UTF8.GetString(pkgBytes));
+            string name = pkg != null && pkg.ContainsKey("name") ? Convert.ToString(pkg["name"]) : "";
+            string ver = pkg != null && pkg.ContainsKey("version") ? Convert.ToString(pkg["version"]) : "";
+            string ext = pkg != null && pkg.ContainsKey("dshPetExtended") ? Convert.ToString(pkg["dshPetExtended"]) : "";
+            if (!string.Equals(name, "dsh-pet", StringComparison.OrdinalIgnoreCase)
+                || ver != Program.TARGET_UPSTREAM_VERSION
+                || !string.IsNullOrEmpty(ext))
+            {
+                throw new InvalidOperationException(
+                    "app.asar.orig 不是干净的官方原版（检测到 " + name + " " + ver
+                    + (string.IsNullOrEmpty(ext) ? "" : "，已打加强补丁 " + ext)
+                    + "），已拒绝用它作备份/还原基线。请重新解压一份官方 dsh-pet " + Program.TARGET_UPSTREAM_VERSION
+                    + " 绿色包再操作，不要把已打补丁的 app.asar 改名成 app.asar.orig。");
+            }
+        }
+
         public static void ApplyPatch(string dir, bool createLanLauncher, Action<string> log)
         {
             InspectResult info = InspectDirectory(dir);
@@ -575,11 +623,15 @@ namespace DshPetExtendedPatcher
 
             if (!File.Exists(info.BackupPath))
             {
+                // 当前已经是加强版又没有备份时，绝不能把加强版存成“官方原版”备份。
+                if (info.IsPatched)
+                    throw new InvalidOperationException("当前 app.asar 已打加强补丁（" + info.ExtendedVersion + "）且没有 app.asar.orig 备份，已拒绝把加强版误存为官方原版。请重新解压一份官方 dsh-pet " + Program.TARGET_UPSTREAM_VERSION + " 绿色包，或把真正的官方原版 app.asar 放回后再打补丁。");
                 log("1/5 首次安装：备份官方原版 resources\\app.asar → app.asar.orig …");
                 File.Copy(info.AsarPath, info.BackupPath, false);
             }
             else
             {
+                AssertCleanOriginalBackup(info.BackupPath);
                 log("1/5 已有官方原版备份 app.asar.orig，基于干净原版覆盖更新 …");
             }
 
@@ -687,6 +739,8 @@ namespace DshPetExtendedPatcher
                 throw new InvalidOperationException("未找到原版备份 resources\\app.asar.orig，无需或无法还原。");
             if (IsPetRunningInDir(info.Dir))
                 throw new InvalidOperationException("检测到该目录的 dsh-pet.exe 正在运行，请先退出桌宠后再还原。");
+            // 还原前先验备份本身；不干净就停手并保留 .orig，绝不删掉它再宣称还原成功。
+            AssertCleanOriginalBackup(info.BackupPath);
 
             log("正在从 resources\\app.asar.orig 还原官方原版 …");
             File.Copy(info.BackupPath, info.AsarPath, true);
@@ -916,7 +970,9 @@ namespace DshPetExtendedPatcher
             if (busy) return;
             InspectResult info = PatchEngine.InspectDirectory(txtDir.Text);
             lblStatus.Text = info.Message;
-            if (!info.IsValid)
+            bool backupBad = info.HasBackup && !info.BackupIsClean;
+            bool patchedNoBackup = info.IsPatched && !info.HasBackup;
+            if (!info.IsValid || backupBad || patchedNoBackup)
             {
                 lblStatus.ForeColor = string.IsNullOrWhiteSpace(txtDir.Text) ? Color.FromArgb(90, 102, 120) : Color.FromArgb(185, 28, 28);
             }
@@ -928,8 +984,8 @@ namespace DshPetExtendedPatcher
             {
                 lblStatus.ForeColor = Color.FromArgb(21, 128, 61);
             }
-            btnApply.Enabled = info.IsValid && !info.IsRunning;
-            btnRestore.Enabled = info.HasBackup && !info.IsRunning;
+            btnApply.Enabled = info.IsValid && !info.IsRunning && !backupBad && !patchedNoBackup;
+            btnRestore.Enabled = info.HasBackup && info.BackupIsClean && !info.IsRunning;
             btnLaunch.Enabled = !string.IsNullOrEmpty(info.ExePath) && File.Exists(info.ExePath);
         }
 

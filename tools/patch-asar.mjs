@@ -187,6 +187,27 @@ function writeAsar(origPath, origDataStart, entries, outPath) {
   }
 }
 
+function readPkg(asarPath, label) {
+  const pkgBuf = readAsarEntry(asarPath, 'package.json')
+  if (!pkgBuf) throw new Error(`${label}缺少 package.json，不是有效的 dsh-pet 包：${asarPath}`)
+  return JSON.parse(pkgBuf.toString('utf8'))
+}
+
+// app.asar.orig 只有在确实是未打补丁的官方原版时才配当备份/还原基线。
+// 已打补丁（带 dshPetExtended 标记）或版本不对的 .orig 一律拒绝使用，
+// 免得把加强版误存成“原版”、还原时还宣称已恢复官方原版。
+function assertCleanOriginal(pkg, label) {
+  if (!pkg || typeof pkg !== 'object' || pkg.name !== 'dsh-pet' || pkg.version !== TARGET_VERSION || pkg.dshPetExtended) {
+    const desc = pkg && typeof pkg === 'object' ? `${pkg.name}@${pkg.version}` : '无效内容'
+    const ext = pkg && typeof pkg === 'object' && pkg.dshPetExtended ? `，已打加强补丁 ${pkg.dshPetExtended}` : ''
+    throw new Error(
+      `${label}不是干净的官方原版（检测到 ${desc}${ext}），` +
+      `已拒绝使用它作备份/还原基线。请重新解压一份官方 dsh-pet@${TARGET_VERSION} 绿色包再操作，` +
+      `不要把已打补丁的 app.asar 改名成 app.asar.orig。`,
+    )
+  }
+}
+
 const [cmd, target, ...rest] = process.argv.slice(2)
 const srcIdx = rest.indexOf('--source')
 const sourceDir = srcIdx >= 0 && rest[srcIdx + 1]
@@ -202,9 +223,24 @@ const asarPath = resolveAsarPath(target)
 const backupPath = `${asarPath}.orig`
 
 if (cmd === 'inspect') {
-  const pkgBuf = readAsarEntry(asarPath, 'package.json')
-  if (!pkgBuf) throw new Error('app.asar 缺少 package.json')
-  const pkg = JSON.parse(pkgBuf.toString('utf8'))
+  const pkg = readPkg(asarPath, 'app.asar ')
+  let backup = null
+  if (fs.existsSync(backupPath)) {
+    try {
+      const backupPkg = readPkg(backupPath, 'app.asar.orig ')
+      backup = {
+        version: (backupPkg && backupPkg.version) || null,
+        patched: Boolean(backupPkg && backupPkg.dshPetExtended),
+        cleanOriginal:
+          Boolean(backupPkg && typeof backupPkg === 'object') &&
+          backupPkg.name === 'dsh-pet' &&
+          backupPkg.version === TARGET_VERSION &&
+          !backupPkg.dshPetExtended,
+      }
+    } catch (err) {
+      backup = { cleanOriginal: false, error: err.message }
+    }
+  }
   console.log(JSON.stringify({
     asarPath,
     name: pkg.name,
@@ -212,28 +248,39 @@ if (cmd === 'inspect') {
     patched: Boolean(pkg.dshPetExtended),
     extendedVersion: pkg.dshPetExtended || null,
     hasBackup: fs.existsSync(backupPath),
+    backup,
   }, null, 2))
   process.exit(0)
 }
 
 if (cmd === 'restore') {
   if (!fs.existsSync(backupPath)) throw new Error(`未找到原版备份：${backupPath}`)
+  // 还原前先验备份本身；不干净就停手并保留 .orig，绝不删掉它再宣称还原成功。
+  assertCleanOriginal(readPkg(backupPath, 'app.asar.orig '), 'app.asar.orig ')
   fs.copyFileSync(backupPath, asarPath)
   fs.unlinkSync(backupPath)
   console.log(`✓ 已还原官方原版：${asarPath}`)
   process.exit(0)
 }
 
-const pkgBuf = readAsarEntry(asarPath, 'package.json')
-if (!pkgBuf) throw new Error('app.asar 缺少 package.json')
-const pkg = JSON.parse(pkgBuf.toString('utf8'))
+const pkg = readPkg(asarPath, 'app.asar ')
 if (pkg.name !== 'dsh-pet' || pkg.version !== TARGET_VERSION) {
   throw new Error(`版本不匹配：检测到 ${pkg.name}@${pkg.version}，仅适配 dsh-pet@${TARGET_VERSION}`)
 }
 
 if (!fs.existsSync(backupPath)) {
+  // 当前已经是加强版又没有备份时，绝不能把加强版存成“官方原版”备份。
+  if (pkg.dshPetExtended) {
+    throw new Error(
+      `当前 app.asar 已打加强补丁（${pkg.dshPetExtended}）且没有 app.asar.orig 备份，` +
+      `已拒绝把加强版误存为官方原版。请重新解压一份官方 dsh-pet@${TARGET_VERSION} 绿色包，` +
+      `或把真正的官方原版 app.asar 放回后再打补丁。`,
+    )
+  }
   fs.copyFileSync(asarPath, backupPath)
   console.log(`已备份官方原版 → ${backupPath}`)
+} else {
+  assertCleanOriginal(readPkg(backupPath, 'app.asar.orig '), 'app.asar.orig ')
 }
 
 const { header, dataStart } = readAsarHeader(backupPath)
