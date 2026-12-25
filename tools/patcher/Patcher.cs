@@ -704,8 +704,8 @@ namespace DshPetExtendedPatcher
                 if (checkPkg == null || !Encoding.UTF8.GetString(checkPkg).Contains(Program.EXTENDED_MARKER))
                     throw new InvalidDataException("新封装的 app.asar 校验失败");
 
-                File.Delete(info.AsarPath);
-                File.Move(tmpAsar, info.AsarPath);
+                File.Copy(tmpAsar, info.AsarPath, true);
+                File.Delete(tmpAsar);
             }
             catch
             {

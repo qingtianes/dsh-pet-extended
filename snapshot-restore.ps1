@@ -1,4 +1,4 @@
-# 独立模式配置的快照与恢复
+﻿# 独立模式配置的快照与恢复
 #
 # 用途：在设置页里试填 Key / 改配置之前先拍一张，弄脏了一键还原。
 #   .\snapshot-restore.ps1 -Action snap      拍照
@@ -14,11 +14,11 @@ param(
   [string]$Name,
 
   # 独立模式的 DSH_HOME（默认用项目里的 test-home）
-  [string]$Home_ = "F:\dsh-pet-extended\test-home"
+  [string]$Home_ = (Join-Path $PSScriptRoot "test-home")
 )
 
 $ErrorActionPreference = 'Stop'
-$snapRoot = Join-Path "F:\dsh-pet-extended" "snapshots"
+$snapRoot = Join-Path $PSScriptRoot "snapshots"
 
 # 要备份的配置（dsh-pet 目录下的全部配置文件；electron 那 200MB 不备份）
 $targets = @(
@@ -26,7 +26,13 @@ $targets = @(
   'dsh-pet\main-config.jsonc',
   'dsh-pet\memory.json',
   'dsh-pet\todos.json',
-  'dsh-pet\standalone-runtime.json'
+  'dsh-pet\standalone-runtime.json',
+  'dsh-pet\bridge.json',
+  'dsh-pet\bridge-prefs.json',
+  'dsh-pet\voice.json',
+  'dsh-pet\speech.json',
+  'dsh-pet\dialog.json',
+  'dsh-pet\notes.json'
 )
 
 function Do-Snap {

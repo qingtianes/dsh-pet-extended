@@ -213,10 +213,10 @@ index 0000000..995ac31
 +</html>
 diff --git a/runtime/electron-helper/chat-box.js b/runtime/electron-helper/chat-box.js
 new file mode 100644
-index 0000000..e38843d
+index 0000000..40b5224
 --- /dev/null
 +++ b/runtime/electron-helper/chat-box.js
-@@ -0,0 +1,562 @@
+@@ -0,0 +1,566 @@
 +'use strict';
 +// 独立常驻对话框的交互层。
 +//
@@ -459,7 +459,11 @@ index 0000000..e38843d
 +        const kk = Math.min(bw / iw, bh / ih);
 +        ctx.drawImage(img, bx + (bw - iw * kk) / 2, by + (bh - ih * kk) / 2, iw * kk, ih * kk);
 +      }
-+      setAttachment(encodeCanvasBudget(canvas));
++      let enc = encodeCanvasBudget(canvas);
++      if (attachmentBytes(enc.data) > IMAGE_MAX_BYTES) {
++        enc = encodeCanvasBudget(drawToCanvas(canvas, targetSize(canvas.width, canvas.height, IMAGE_MAX_SIDE)));
++      }
++      setAttachment(enc);
 +    } else {
 +      const src = shot.data ? 'data:image/jpeg;base64,' + shot.data : String(shot.dataUrl || '');
 +      if (src === '') throw new Error('没有取到画面');

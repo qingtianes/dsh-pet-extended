@@ -100,7 +100,7 @@ index 96a6b0b..3df58ee 100644
        register: registerBalanceProvider,
 diff --git a/src/host/voice/http-tts-impl.ts b/src/host/voice/http-tts-impl.ts
 new file mode 100644
-index 0000000..f08735c
+index 0000000..0c8bdc4
 --- /dev/null
 +++ b/src/host/voice/http-tts-impl.ts
 @@ -0,0 +1,557 @@
@@ -424,7 +424,7 @@ index 0000000..f08735c
 +/** Gemini：generateContent + responseModalities AUDIO，回 inline_data（base64 PCM） */
 +async function gemini(fields, text) {
 +  const base = baseOf(fields, 'gemini_tts');
-+  const model = str(fields.model) || 'gemini-3.8-flash-tts';
++  const model = str(fields.model) || 'gemini-2.5-flash-preview-tts';
 +  const key = str(fields.apiKey);
 +  const url = base + '/v1beta/models/' + encodeURIComponent(model) + ':generateContent?key=' + encodeURIComponent(key);
 +  const prefix = str(fields.prefix);

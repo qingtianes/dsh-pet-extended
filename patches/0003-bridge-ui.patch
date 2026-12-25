@@ -1257,10 +1257,10 @@ index 68c6976..a20eaf0 100644
    wireModelPicker();
 diff --git a/src/standalone/settings-page/script/bridge.ts b/src/standalone/settings-page/script/bridge.ts
 new file mode 100644
-index 0000000..b11d096
+index 0000000..f824bab
 --- /dev/null
 +++ b/src/standalone/settings-page/script/bridge.ts
-@@ -0,0 +1,438 @@
+@@ -0,0 +1,457 @@
 +/**
 + * 设置页「连接 DSH」卡片的前端脚本。
 + *
@@ -1587,22 +1587,41 @@ index 0000000..b11d096
 +                  setWhere('local');
 +                } else {
 +                  setWhere('remote');
-+                  hostEl.value = u.hostname;
++                  if (force === true || !isEditingBridgeInputs()) {
++                    hostEl.value = u.hostname;
++                  }
 +                }
 +                // 用户在填东西时绝不覆盖他的输入框（轮询会把手打的端口冲掉）
 +                if (force === true || !isEditingBridgeInputs()) {
 +                  if (u.port) portEl.value = u.port;
 +                }
++                syncCodeVisibility();
 +              } catch (e) { /* 地址不合法就不回填 */ }
 +            } else {
-+              setWhere('local');
++              var prefs = state && state.prefs && typeof state.prefs === 'object' ? state.prefs : null;
++              var savedMode = prefs && prefs.mode === 'remote' ? 'remote' : 'local';
++              var canFill = !!(prefs && (force === true || !isEditingBridgeInputs()));
++              var savedPort = canFill && typeof prefs.port === 'string' ? prefs.port.trim() : '';
++              if (savedMode === 'local' && savedPort !== '') {
++                portEl.value = savedPort;
++              }
++              setWhere(savedMode);
++              if (canFill) {
++                if (savedMode === 'remote' && typeof prefs.host === 'string') {
++                  hostEl.value = prefs.host;
++                }
++                if (savedPort !== '') {
++                  portEl.value = savedPort;
++                }
++                syncCodeVisibility();
++              }
 +            }
 +          }
 +        })
 +        .catch(function (e) {
 +          stateEl.textContent = '读取连接状态失败：' + (e && e.message ? e.message : '');
 +          setDot('bad');
-+          if (!userTouchedWhere) setWhere('local');
++          if (!userTouchedWhere && !String(hostEl.value || '').trim()) setWhere('local');
 +        })
 +        .then(function () { checking = false; });
 +    }
