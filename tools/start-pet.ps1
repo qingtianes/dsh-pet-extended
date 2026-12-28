@@ -2,7 +2,8 @@
 $ErrorActionPreference = 'SilentlyContinue'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $upstream = Join-Path $repoRoot 'upstream'
-if (-not $env:DSH_HOME) { $env:DSH_HOME = Join-Path $repoRoot 'test-home' }
+# 强制锁定到仓库自带的 test-home，避免被系统/用户级 DSH_HOME（如 DSH 桌面端目录）劫持到空配置目录
+$env:DSH_HOME = Join-Path $repoRoot 'test-home'
 $port = if ($env:DSH_PET_PORT) { [int]$env:DSH_PET_PORT } else { 18755 }
 $env:DSH_PET_PORT = [string]$port
 if (-not $env:DSH_PET_HOST) { $env:DSH_PET_HOST = '0.0.0.0' }
