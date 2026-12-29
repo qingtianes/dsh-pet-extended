@@ -784,7 +784,7 @@ index 0000000..40b5224
 +
 +input.focus();
 diff --git a/runtime/electron-helper/main.js b/runtime/electron-helper/main.js
-index f50eae8..a13f640 100644
+index f50eae8..9e348ad 100644
 --- a/runtime/electron-helper/main.js
 +++ b/runtime/electron-helper/main.js
 @@ -30,12 +30,13 @@ const {
@@ -801,7 +801,22 @@ index f50eae8..a13f640 100644
  // 必须在首次建窗前注册；registerDefaults 只作用于本进程，不持久化用户或系统偏好。
  if (process.platform === 'darwin') {
    systemPreferences.registerDefaults({ NSScreenLayoutAdjustOnWindowMove: false });
-@@ -265,12 +266,13 @@ const tray = createTray({
+@@ -251,12 +252,14 @@ const petWindows = createWindows({
+   isBridge: BRIDGE,
+   openTarget: OPEN_TARGET,
+   platform: TRAY_PLATFORM,
+   shouldReassertTopmost,
+   topmostLevel,
+   taskbarWatchdogEnabled: taskbarWatchdogEnabledFromEnv(process.env.DSH_PET_TASKBAR_WATCHDOG),
++  hostRequest: bridge.hostRequest,
++  petRoute: PET_ROUTE,
+ });
+ /** 托盘：显示开关与退出入口。 */
+ const tray = createTray({
+   app,
+   Tray,
+   Menu,
+@@ -265,12 +268,13 @@ const tray = createTray({
    callbackUrl: bridge.callbackUrl,
    isBridge: BRIDGE,
    appMode: APP_MODE,
@@ -815,7 +830,7 @@ index f50eae8..a13f640 100644
  // tray.destroy() 自身已判空、兜错并置 null，这里只补「tray 还没建好」的空函数占位。
  destroyTrayIcon = tray.destroy;
  
-@@ -324,18 +326,34 @@ app.whenReady().then(() => {
+@@ -324,23 +328,39 @@ app.whenReady().then(() => {
    if (TRAY_PLATFORM.hideDock && app.dock) app.dock.hide();
  
    // 托盘：不 await（建窗与建托盘互不依赖），内部自己等 bridge 回调服务就绪
@@ -848,10 +863,16 @@ index f50eae8..a13f640 100644
    powerMonitor.on('resume', reassertTaskbar);
    powerMonitor.on('unlock-screen', reassertTaskbar);
  
-   registerIpc({ ipcMain, petWindows, shell, openTarget: OPEN_TARGET, petRoute: PET_ROUTE });
+-  registerIpc({ ipcMain, petWindows, shell, openTarget: OPEN_TARGET, petRoute: PET_ROUTE });
++  registerIpc({ ipcMain, petWindows, shell, openTarget: OPEN_TARGET, petRoute: PET_ROUTE, hostRequest: bridge.hostRequest });
    createDisplaySync({ screen, petWindows, dpi });
+ 
+   // 冒烟自检（默认关闭）：DSH_PET_SMOKE=1 时延时截图到 DSH_PET_SMOKE_OUT 后退出，
+   // 用于验证窗口/渲染/动画链路。
+   if (process.env.DSH_PET_SMOKE === '1') {
+     runSmokeCheck({
 diff --git a/runtime/electron-helper/main/windows.js b/runtime/electron-helper/main/windows.js
-index 845049e..b2b3588 100644
+index 845049e..1e287ce 100644
 --- a/runtime/electron-helper/main/windows.js
 +++ b/runtime/electron-helper/main/windows.js
 @@ -4,12 +4,19 @@
@@ -874,7 +895,22 @@ index 845049e..b2b3588 100644
  const { TASKBAR_WATCHDOG_TICK_MS, shouldRunTaskbarWatchdog } = require('../taskbar-watchdog.js');
  
  /** 兜底通道的光标轮询间隔（ms）。 */
-@@ -224,12 +231,13 @@ function createWindows({
+@@ -41,12 +48,14 @@ function createWindows({
+   isBridge,
+   openTarget,
+   platform,
+   shouldReassertTopmost,
+   topmostLevel,
+   taskbarWatchdogEnabled,
++  hostRequest = null,
++  petRoute = '/dsh-pet-7340',
+ }) {
+   /** 窗口表：petId -> BrowserWindow */
+   const windows = new Map();
+   /** win.id -> 上一次请求的内容区矩形（"x,y,w,h"）：pet:set-bounds 的去重基准 */
+   const lastRequestedBounds = new Map();
+   /** win.id -> 最近一次设定给窗口的内容区矩形（异步 setContentBounds 尚未回读前供 ShapeInput 即时换算） */
+@@ -224,12 +233,13 @@ function createWindows({
  
    /** 启动任务栏看门狗：仅 Windows 且总开关开启；重复调用无副作用。 */
    function startTaskbarWatchdog() {
@@ -888,7 +924,7 @@ index 845049e..b2b3588 100644
  
    /** 停止看门狗：进程退出前调用，避免定时器拖住退出。 */
    function stopTaskbarWatchdog() {
-@@ -313,21 +321,151 @@ function createWindows({
+@@ -313,21 +323,164 @@ function createWindows({
          paintWhenInitiallyHidden: false,
          spellcheck: false,
        },
@@ -981,46 +1017,59 @@ index 845049e..b2b3588 100644
 +
 +  /** 最近一次从宿主配置读到的截图范围（默认全屏），供常驻对话框截屏使用。 */
 +  let cachedScreenshotScope = 'all';
++  let syncingChatBox = false;
 +
-+  /** 读宿主配置，决定要不要这个独立对话框窗口。 */
++  /** 读宿主配置，决定要不要这个独立对话框窗口（优先走 bridge.hostRequest 管道，兼容 DSH 内置插件/独立/应用三种形态）。 */
 +  async function syncChatBoxWindow(geo) {
++    if (syncingChatBox) return null;
 +    const base = process.env.DSH_PET_CONFIG_URL || '';
-+    if (base === '') return;
-+    // 探测失败（网络错误 / 超时 / 非 2xx / 返回不成形）= 不知道，不是「用户关了」：want 留着 undefined，
-+    // 不建也不关——否则宿主一慢就把框关掉，草稿和附图全丢。只有成功读到配置才赋布尔值。
-+    let want;
++    if (base === '' && typeof hostRequest !== 'function') return null;
++    syncingChatBox = true;
 +    try {
-+      const res = await fetch(base + '?pet=main', {
-+        headers: petTokenFromEnv() ? { 'x-dsh-pet-token': petTokenFromEnv() } : {},
-+        signal: AbortSignal.timeout(5000),
-+      });
-+      if (res.ok) {
-+        const cfg = await res.json();
++      // 探测失败（网络错误 / 超时 / 非 2xx / 返回不成形）= 不知道，不是「用户关了」：want 留着 undefined，
++      // 不建也不关——否则宿主一慢就把框关掉，草稿和附图全丢。只有成功读到配置才赋布尔值。
++      let want;
++      try {
++        let cfg = null;
++        if (typeof hostRequest === 'function') {
++          const resp = await hostRequest('GET', petRoute + '/config?pet=main');
++          if (resp && resp.status >= 200 && resp.status < 300) {
++            cfg = JSON.parse(resp.body || '{}');
++          }
++        } else {
++          const res = await fetch(base + '?pet=main', {
++            headers: petTokenFromEnv() ? { 'x-dsh-pet-token': petTokenFromEnv() } : {},
++            signal: AbortSignal.timeout(5000),
++          });
++          if (res.ok) cfg = await res.json();
++        }
 +        if (cfg && cfg.main) {
 +          want = cfg.main.alwaysShowChatBox === true;
 +          cachedScreenshotScope = cfg.main.screenshotScope === 'current' ? 'current' : 'all';
 +        }
++      } catch {
++        want = undefined;
 +      }
-+    } catch {
-+      want = undefined;
++      if (want === undefined) return null;
++      // 判重只看这一份句柄：之前按 windows 表找 __isChatBox，而对话框压根不进那张表
++      // → 每 5 秒轮询都会再建一个，桌面上堆出一排框（2026-11-13 实测踩到）。
++      const alive = chatBoxWindow !== null && !chatBoxWindow.isDestroyed();
++      if (want && !alive) {
++        chatBoxWindow = createChatBoxWindow(geo);
++        const win = chatBoxWindow;
++        win.on('closed', () => {
++          if (chatBoxWindow === win) chatBoxWindow = null;
++        });
++        return win;
++      }
++      if (!want && alive) {
++        chatBoxWindow.close();
++        chatBoxWindow = null;
++      }
++      return null;
++    } finally {
++      syncingChatBox = false;
 +    }
-+    if (want === undefined) return null;
-+    // 判重只看这一份句柄：之前按 windows 表找 __isChatBox，而对话框压根不进那张表
-+    // → 每 5 秒轮询都会再建一个，桌面上堆出一排框（2026-11-13 实测踩到）。
-+    const alive = chatBoxWindow !== null && !chatBoxWindow.isDestroyed();
-+    if (want && !alive) {
-+      chatBoxWindow = createChatBoxWindow(geo);
-+      const win = chatBoxWindow;
-+      win.on('closed', () => {
-+        if (chatBoxWindow === win) chatBoxWindow = null;
-+      });
-+      return win;
-+    }
-+    if (!want && alive) {
-+      chatBoxWindow.close();
-+      chatBoxWindow = null;
-+    }
-+    return null;
 +  }
 +
    /** 一只宠物一个窗口；返回窗口，泵与清理都在这里装好。 */
@@ -1040,7 +1089,7 @@ index 845049e..b2b3588 100644
      const resyncShape = () => syncWindowShape(win, { reset: true });
      const resyncAndTopmost = () => {
        resyncShape();
-@@ -407,12 +545,21 @@ function createWindows({
+@@ -407,12 +560,21 @@ function createWindows({
  
    /** 按 DSH_PET_PETS 建齐所有窗口。 */
    function createPetWindows() {
@@ -1062,7 +1111,7 @@ index 845049e..b2b3588 100644
    /**
     * 关掉当前全部宠物窗口。
     *
-@@ -426,28 +573,54 @@ function createWindows({
+@@ -426,28 +588,54 @@ function createWindows({
        } catch (e) {
          console.error('[dsh-pet-desktop-helper] window destroy failed:', String(e && e.message ? e.message : e));
        }

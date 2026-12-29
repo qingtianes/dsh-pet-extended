@@ -108,10 +108,10 @@ index 95bab50..d8afef9 100644
  `;
  }
 diff --git a/src/standalone/settings-page/script/globals.ts b/src/standalone/settings-page/script/globals.ts
-index 7da8be6..2e5e948 100644
+index 7da8be6..6772c2f 100644
 --- a/src/standalone/settings-page/script/globals.ts
 +++ b/src/standalone/settings-page/script/globals.ts
-@@ -3,23 +3,304 @@
+@@ -3,23 +3,315 @@
   *
   * 全部读写 state.globals（main 条目的全局字段），由 ./pets 的保存一并提交。
   * 卡片按 builder 数组返回，渲染时机由 ./pets 决定——这里不自己找容器。
@@ -198,11 +198,25 @@ index 7da8be6..2e5e948 100644
 +    const input = make('input', { type: secret ? 'password' : 'text', id: 'pv-' + boxId + '-' + key });
 +    input.setAttribute('data-field', key);
 +    const savedSecret = secret && values && values[key] === '__SAVED__';
++    let clearBtn = null;
 +    if (secret) {
 +      input.value = savedSecret ? '' : (values && typeof values[key] === 'string' ? values[key] : '');
 +      input.dataset.saved = savedSecret ? '1' : '';
++      input.dataset.cleared = '';
 +      input.placeholder = savedSecret ? '已保存（留空沿用，输入新值可覆盖）' : '粘贴 API Key';
 +      input.autocomplete = 'new-password';
++      if (savedSecret) {
++        clearBtn = button('清除密钥', function () {
++          input.value = '';
++          input.dataset.saved = '';
++          input.dataset.cleared = '1';
++          input.placeholder = '已清除（点保存后生效）';
++          const bag = isTts ? (state.ttsFields || (state.ttsFields = {})) : (state.sttFields || (state.sttFields = {}));
++          bag[key] = '';
++          clearBtn.hidden = true;
++          markDirty(true);
++        });
++      }
 +    } else {
 +      const shown = values && typeof values[key] === 'string' ? values[key] : dflt;
 +      if (typeof shown === 'string') input.value = shown;
@@ -210,15 +224,16 @@ index 7da8be6..2e5e948 100644
 +    input.addEventListener('input', function () {
 +      const bag = isTts ? (state.ttsFields || (state.ttsFields = {})) : (state.sttFields || (state.sttFields = {}));
 +      const trimmed = String(input.value || '').trim();
++      if (trimmed !== '') input.dataset.cleared = '';
 +      if (secret && trimmed === '' && input.dataset.saved === '1') bag[key] = '__SAVED__';
 +      else bag[key] = input.value;
 +      markDirty(true);
 +    });
-+    box.append(fieldRow(input.id, label, input));
++    box.append(fieldRow(input.id, label, clearBtn ? make('div', { class: 'row' }, [input, clearBtn]) : input));
 +  }
 +}
 +
-+/** 收集某个容器里用户填的字段（未改动的已保存密钥自动带上 __SAVED__ 占位符）。 */
++/** 收集某个容器里用户填的字段（未改动的已保存密钥自动带上 __SAVED__ 占位符；点过清除密钥则显式传空串删除）。 */
 +function collectProviderFields(boxId) {
 +  const box = document.getElementById(boxId);
 +  const out = {};
@@ -228,6 +243,7 @@ index 7da8be6..2e5e948 100644
 +    const k = inputs[i].getAttribute('data-field');
 +    const v = String(inputs[i].value || '').trim();
 +    if (v !== '') out[k] = v;
++    else if (inputs[i].dataset && inputs[i].dataset.cleared === '1') out[k] = '';
 +    else if (inputs[i].dataset && inputs[i].dataset.saved === '1') out[k] = '__SAVED__';
 +  }
 +  return out;
@@ -262,13 +278,14 @@ index 7da8be6..2e5e948 100644
 +  });
 +}
 +
-+/** 统一保存按钮调用：在 savePets 重建 DOM 之前把当前自定义 TTS / STT 填好的字段落盘。 */
++/** 统一保存按钮调用：仅当「默认条目」全局语音卡片实际挂载在 DOM 中时，才将当前 TTS / STT 选择与字段一并落盘（避免非 main 文件宠物页签保存时采集到空对象冲掉 voice.json）。 */
 +function saveCurrentProviders() {
++  if (state.entry !== 'main') return Promise.resolve([]);
 +  const tasks = [];
-+  if (typeof state.ttsProvider === 'string' && state.ttsProvider !== '') {
++  if (document.getElementById('g-tts-fields') && typeof state.ttsProvider === 'string') {
 +    tasks.push(saveProvider('voice', state.ttsProvider));
 +  }
-+  if (typeof state.sttProvider === 'string' && state.sttProvider !== '' && state.sttProvider !== 'dsh_local' && state.sttProvider !== 'deepseek' && state.sttProvider !== 'none') {
++  if (document.getElementById('g-stt-fields') && typeof state.sttProvider === 'string' && state.sttProvider !== '') {
 +    tasks.push(saveProvider('speech', state.sttProvider));
 +  }
 +  return Promise.all(tasks);
@@ -294,7 +311,7 @@ index 7da8be6..2e5e948 100644
 +  row.hidden = (state.ttsProvider || '') !== '';
 +}
 +
-+/** 挂语音/识别下拉（卡片刚被 append 后调用）。切换服务商只取该服务商自己的档案，绝不跨家串带字段。 */
++/** 挂语音/识别下拉（卡片刚被 append 后调用）。切换服务商只更新当前页面草稿并标记未保存，点「保存」才落盘。 */
 +function mountProviderSelects() {
 +  ttsSelect = mountSelect('tts-provider-host', TTS_TABLE, state.ttsProvider || '', function (v) {
 +    state.ttsProvider = v;
@@ -302,20 +319,14 @@ index 7da8be6..2e5e948 100644
 +    state.ttsFields = savedForTarget;
 +    renderProviderFields('g-tts-fields', TTS_TABLE, v, savedForTarget);
 +    syncVoiceNameRow();
-+    saveProvider('voice', v).catch(function (err) {
-+      const status = byId('pet-status');
-+      if (status) setStatus(status, (err && err.message) || '切换语音服务商失败', 'error');
-+    });
++    markDirty(true);
 +  });
 +  sttSelect = mountSelect('stt-provider-host', STT_TABLE, state.sttProvider || 'dsh_local', function (v) {
 +    state.sttProvider = v;
 +    const savedForTarget = v && state.sttProfiles && state.sttProfiles[v] ? Object.assign({}, state.sttProfiles[v]) : {};
 +    state.sttFields = savedForTarget;
 +    renderProviderFields('g-stt-fields', STT_TABLE, v, savedForTarget);
-+    saveProvider('speech', v).catch(function (err) {
-+      const status = byId('pet-status');
-+      if (status) setStatus(status, (err && err.message) || '切换语音识别失败', 'error');
-+    });
++    markDirty(true);
 +  });
 +  renderProviderFields('g-tts-fields', TTS_TABLE, state.ttsProvider || '', state.ttsFields || {});
 +  renderProviderFields('g-stt-fields', STT_TABLE, state.sttProvider || 'dsh_local', state.sttFields || {});
@@ -417,7 +428,7 @@ index 7da8be6..2e5e948 100644
      toggleRow('g-notify', '系统通知', '对话完成、生成失败、权限申请等事件弹出系统通知。', g.notificationsEnabled, (value) => setGlobal('notificationsEnabled', value)),
      toggleRow('g-notify-focused', '前台聚焦时也提醒', '开着本页、窗口在前台时照样弹通知、照样播报工作状态语音。默认关闭。', g.notifyWhenFocused, (value) => setGlobal('notifyWhenFocused', value)),
      toggleRow('g-click', '点击音效', '点击宠物时播放内置音效。', g.clickSoundEnabled, (value) => setGlobal('clickSoundEnabled', value)),
-@@ -27,12 +308,43 @@ function globalFlagsCard() {
+@@ -27,12 +319,43 @@ function globalFlagsCard() {
      toggleRow('g-auto-silent', '自动化任务静默', '定时任务触发的轮次完全静默：不显示工作状态、不播报、不弹通知；手动消息不受影响。', g.automationSilent, (value) => setGlobal('automationSilent', value)),
      toggleRow('g-whisper-image', '碎碎念配图', '碎碎念时允许模型挑一张表情包。', g.whisperImageEnabled, (value) => setGlobal('whisperImageEnabled', value)),
      toggleRow('g-chat-image', '对话配图', '对话时把表情包清单交给模型按语境选图。', g.chatImageEnabled, (value) => setGlobal('chatImageEnabled', value)),
@@ -461,7 +472,7 @@ index 7da8be6..2e5e948 100644
  function environmentCard() {
    const g = state.globals;
    const feedback = make('p', { class: 'fieldHint', text: '', hidden: true });
-@@ -76,25 +388,49 @@ function environmentCard() {
+@@ -76,25 +399,49 @@ function environmentCard() {
      feedback,
    ]);
  }
@@ -518,7 +529,7 @@ index 7da8be6..2e5e948 100644
  function balanceCard() {
    const g = state.globals;
    const providers = state.balanceProviders || [];
-@@ -232,12 +568,14 @@ function pathRows() {
+@@ -232,12 +579,14 @@ function pathRows() {
  }
  
  function advancedCard() {

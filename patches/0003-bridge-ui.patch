@@ -30,7 +30,7 @@
 #
 
 diff --git a/src/standalone/request-security.test.ts b/src/standalone/request-security.test.ts
-index e431e7f..0374d54 100644
+index e431e7f..08ef103 100644
 --- a/src/standalone/request-security.test.ts
 +++ b/src/standalone/request-security.test.ts
 @@ -169,13 +169,19 @@ test('only minimal health, settings shell and known media GET are public; public
@@ -81,7 +81,7 @@ index e431e7f..0374d54 100644
 +      }) as unknown as IncomingMessage;
 +
 +    // 1. 来自局域网地址（含 IPv4-mapped IPv6）即使伪造 Host=127.0.0.1，除 /health 外一律 403
-+    for (const remote of ['192.168.1.9', '::ffff:192.168.1.9']) {
++    for (const remote of ['192.168.1.100', '::ffff:192.168.1.100']) {
 +      assert.equal(
 +        security.authorize(remoteReq(remote, '/health'), response() as unknown as ServerResponse),
 +        true,
@@ -127,7 +127,7 @@ index e431e7f..0374d54 100644
 +  }
 +});
 diff --git a/src/standalone/request-security.ts b/src/standalone/request-security.ts
-index 8edbd2a..f257194 100644
+index 8edbd2a..29154bd 100644
 --- a/src/standalone/request-security.ts
 +++ b/src/standalone/request-security.ts
 @@ -4,12 +4,13 @@
@@ -192,7 +192,7 @@ index 8edbd2a..f257194 100644
 + *
 + * 默认只有回环（127.0.0.1 / localhost）—— 这是上游语义，也是桌宠"本机服务"的默认姿态。
 + * 第二阶段（另一台机器上的桥来推气泡）需要绑全网卡 + 允许局域网 IP 作为 Host：
-+ *   · 绑 0.0.0.0 后，NAS 访问 http://192.168.1.21:18755，Host 头就是 192.168.1.21:18755
++ *   · 绑 0.0.0.0 后，NAS 访问 http://192.168.1.20:18755，Host 头就是 192.168.1.20:18755
 + *   · 只放行**本机网卡上真实存在的 IPv4**，不放开任意 Host ——
 + *     这样仍然挡住 DNS rebinding（evil.com 解析到本机时 Host 是 evil.com，照样 403）。
 + * `DSH_PET_HOST=0.0.0.0` 才启用额外地址；默认行为一字不变。
@@ -227,7 +227,7 @@ index 8edbd2a..f257194 100644
        const port = req.socket.localPort;
 -      if (!port || (host !== `127.0.0.1:${port}` && host !== `localhost:${port}`)) {
 +      // [PATCH] 除回环外，`DSH_PET_HOST=0.0.0.0` 时也接受本机局域网 IP 作为 Host
-+      // （NAS 上的桥要访问 http://192.168.1.21:18755）。其它主机名照旧 403。
++      // （NAS 上的桥要访问 http://192.168.1.20:18755）。其它主机名照旧 403。
 +      // 按最后一个冒号切端口，不用正则：转义在多层字符串里容易丢，
 +      // 一旦变成 /:d+$/ 就会静默失配（2026-11-12 踩过：连 127.0.0.1 都被 403）。
 +      const rawHost = String(host ?? '');
@@ -248,7 +248,7 @@ index 8edbd2a..f257194 100644
        // 同一渲染器加载媒体时可能完全不带 Origin，只有这种情况才放行。
        // 字体这类强制 CORS 的子资源，Chromium 从 file:// 页面发出的是 `file://` 本身——
        // 既不是 null 也不是省略，漏掉它会让打包应用的字体一律 403。
-@@ -99,14 +153,15 @@ export function createRequestSecurity(): RequestSecurity {
+@@ -99,14 +153,18 @@ export function createRequestSecurity(): RequestSecurity {
          !fileOrigin &&
          ((req.headers.origin !== undefined && req.headers.origin !== `http://${host}`) ||
            req.headers['sec-fetch-site'] === 'cross-site')
@@ -256,6 +256,9 @@ index 8edbd2a..f257194 100644
          return rejectRequest(res, 403, '不允许跨站请求');
        }
 +      const loopback = isLoopbackRequest(req, hostName);
++      // 桌面应用 file:// 渲染端发起带 JSON 头的请求时，Chromium 网络层会先发不带自定义令牌头的 OPTIONS 预检；
++      // 仅对已通过 Host/端口校验的插件路由 fileOrigin 放行预检，随后的真实写请求仍强制校验令牌。
++      if (req.method === 'OPTIONS' && fileOrigin) return true;
        try {
 -        if (publicRead(req) && !fileOrigin) return true;
 +        if (publicRead(req, loopback) && !fileOrigin) return true;
@@ -267,7 +270,7 @@ index 8edbd2a..f257194 100644
        const fromHeader = typeof header === 'string' && TOKEN_SHAPE.test(header);
 diff --git a/src/standalone/server/bridge-handler.ts b/src/standalone/server/bridge-handler.ts
 new file mode 100644
-index 0000000..9c218c4
+index 0000000..a986bef
 --- /dev/null
 +++ b/src/standalone/server/bridge-handler.ts
 @@ -0,0 +1,401 @@
@@ -376,7 +379,7 @@ index 0000000..9c218c4
 +/**
 + * 把用户填的地址规范化成 `<...>/pet-bridge`。
 + *
-+ * 用户可能填 `192.168.1.9`、`http://192.168.1.9:3080`、`.../pet-bridge`
++ * 用户可能填 `192.168.1.100`、`http://192.168.1.100:3080`、`.../pet-bridge`
 + * 甚至误贴了 `.../pet-bridge/chat` —— 都要收敛到同一个桥根地址。
 + */
 +function normalizeBase(raw: string): string {
@@ -674,10 +677,10 @@ index 0000000..9c218c4
 +}
 diff --git a/src/standalone/server/bridge-repair.ts b/src/standalone/server/bridge-repair.ts
 new file mode 100644
-index 0000000..f9103d3
+index 0000000..a2b39bb
 --- /dev/null
 +++ b/src/standalone/server/bridge-repair.ts
-@@ -0,0 +1,173 @@
+@@ -0,0 +1,179 @@
 +/**
 + * 桥连接的自愈：验证 + 自动重新发现端口。
 + *
@@ -790,10 +793,13 @@ index 0000000..f9103d3
 +  }
 +}
 +
-+/** 把新的地址写回 bridge.json（保留密钥） */
-+async function rewriteUrl(nextUrl: string): Promise<boolean> {
++/** 把新的地址写回 bridge.json（保留密钥）；若扫描期间用户已改写过 url（如切去远程桥），绝不覆盖 */
++async function rewriteUrl(nextUrl: string, expectedPrevUrl?: string): Promise<boolean> {
 +  try {
 +    const raw = JSON.parse(await readFile(bridgeFile(), 'utf8')) as Record<string, unknown>
++    if (expectedPrevUrl !== undefined && raw.url !== expectedPrevUrl) {
++      return false
++    }
 +    raw.url = nextUrl
 +    await mkdir(petHome(), { recursive: true })
 +    await writeFile(bridgeFile(), JSON.stringify(raw, null, 2), 'utf8')
@@ -848,8 +854,11 @@ index 0000000..f9103d3
 +  const found = await scanLocalBridge(excludePort)
 +  if (found === '') return { url: saved.url, reachable: false, repaired: false }
 +
-+  const written = await rewriteUrl(found)
-+  return { url: found, reachable: true, repaired: written }
++  const written = await rewriteUrl(found, saved.url)
++  if (!written) {
++    return checkBridge()
++  }
++  return { url: found, reachable: true, repaired: true }
 +}
 diff --git a/src/standalone/server/find-bridge.ts b/src/standalone/server/find-bridge.ts
 new file mode 100644
@@ -933,13 +942,21 @@ index 0000000..9d397b0
 +  )
 +}
 diff --git a/src/standalone/server/listener.ts b/src/standalone/server/listener.ts
-index 51e5cbf..6d0dd0b 100644
+index 51e5cbf..bed8918 100644
 --- a/src/standalone/server/listener.ts
 +++ b/src/standalone/server/listener.ts
-@@ -12,24 +12,34 @@ import { settingsPage, settingsScript, settingsStyle } from '../settings-page.ts
+@@ -9,27 +9,42 @@ import { createRequestSecurity, rejectRequest, secureResponse, type RequestSecur
+ import { createServer, type IncomingMessage, type Server as HttpServer, type ServerResponse } from 'node:http';
+ import { timingSafeEqual } from 'node:crypto';
+ import { settingsPage, settingsScript, settingsStyle } from '../settings-page.ts';
  import { readChatPanelScript } from '../chat-panel-asset.ts';
  import { readSettingsIcon } from '../icon.ts';
  import { MAX_REQUEST_BYTES, MAX_SETTINGS_BYTES, boundedRequest } from '../request-body.ts';
++
++/** 对话附图与语音识别的请求体上限（与宿主 MAX_BODY_BYTES 10 MiB 对齐）。 */
++const MAX_MEDIA_REQUEST_BYTES = 10 * 1024 * 1024;
++const MEDIA_BODY_TIMEOUT_MS = 30_000;
++const MEDIA_ROUTE_RE = /^\/dsh-pet-\d+\/(?:chat|voice\/hear)(?:\/|$)/;
  import { type StandaloneLogger } from '../context.ts';
  import { DEFAULT_STANDALONE_PORT, PORT_SCAN_LIMIT } from './options.ts';
  import type { StandaloneServer, StandaloneServerOptions } from './options.ts';
@@ -972,7 +989,7 @@ index 51e5cbf..6d0dd0b 100644
        res.writeHead(204);
        res.end();
        return;
-@@ -112,12 +122,32 @@ function dispatch(
+@@ -112,12 +127,32 @@ function dispatch(
        return;
      }
      if (pathname === '/standalone-ai/models') {
@@ -1005,7 +1022,26 @@ index 51e5cbf..6d0dd0b 100644
      }
      const route = options.routes.find((candidate) => matches(candidate, pathname));
      if (!route) {
-@@ -170,12 +200,27 @@ export function createRequestListener(
+@@ -160,22 +195,44 @@ export function createRequestListener(
+     // 不记录路径、片段、查询、正文与鉴权头，避免把令牌写进日志。
+     options.logger.debug('收到本机 HTTP 请求');
+     const hasBody = req.headers['transfer-encoding'] !== undefined || Number(req.headers['content-length'] ?? 0) > 0;
+     const bodyMethod = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method ?? '');
+     // 有正文或写方法都要先走有界读取，避免插件自己无限读。
+     if ((hasBody || bodyMethod) && typeof req.on === 'function') {
+-      const limit = pathname === '/standalone-ai/settings' ? MAX_SETTINGS_BYTES : MAX_REQUEST_BYTES;
+-      void boundedRequest(req, res, limit, options.bodyTimeoutMs)
++      const isMedia = MEDIA_ROUTE_RE.test(pathname);
++      const limit =
++        pathname === '/standalone-ai/settings'
++          ? MAX_SETTINGS_BYTES
++          : isMedia
++            ? MAX_MEDIA_REQUEST_BYTES
++            : MAX_REQUEST_BYTES;
++      const timeoutMs = options.bodyTimeoutMs ?? (isMedia ? MEDIA_BODY_TIMEOUT_MS : undefined);
++      void boundedRequest(req, res, limit, timeoutMs)
+         .then((bounded) => {
+           if (bounded) route(bounded, res, pathname);
          })
          .catch((error: unknown) => fail(res, error, options.logger));
      } else route(req, res, pathname);
@@ -1033,7 +1069,7 @@ index 51e5cbf..6d0dd0b 100644
      try {
        await new Promise<void>((accept, reject) => {
          const onError = (error: Error): void => {
-@@ -185,18 +230,22 @@ async function bindFirstFree(server: HttpServer, preferred: number, logger: Stan
+@@ -185,18 +242,22 @@ async function bindFirstFree(server: HttpServer, preferred: number, logger: Stan
          const onListening = (): void => {
            server.off('error', onError);
            accept();
@@ -1179,7 +1215,7 @@ index eff13ef..1f5bff8 100644
    '})();',
  ].join('\n');
 diff --git a/src/standalone/settings-page/chrome.ts b/src/standalone/settings-page/chrome.ts
-index 2e5e1e1..7c2b134 100644
+index 2e5e1e1..5a30750 100644
 --- a/src/standalone/settings-page/chrome.ts
 +++ b/src/standalone/settings-page/chrome.ts
 @@ -27,12 +27,22 @@ export const settingsPage = `<!doctype html>
@@ -1193,7 +1229,7 @@ index 2e5e1e1..7c2b134 100644
 +<p class="cardHint">如需使用：先去 GitHub（<a id="bridge-repo-url" href="#" target="_blank" rel="noreferrer">github.com/qingtianes/dsh-pet-bridge</a>）下载桥插件，装到目标 DSH 里，再回这里连上。<br>目的是让桌宠接上你养的那条鱼 —— 你说的话进到 DSH / QQ 那个对话，回复也从那边回来，同一份记忆。</p>
 +<div class="statusRow"><span class="statusDot isWarn" id="bridge-dot" aria-hidden="true"></span><p class="status" id="bridge-state" role="status" aria-live="polite">正在检查连接…</p></div><div class="statusRow"><span class="statusDot" id="bridge-tool-dot"></span><p class="status" id="bridge-tool-state" role="status" aria-live="polite">工具通道：检查中…</p></div>
 +<div class="field"><span class="fieldLabel" id="bridge-where-label">DSH 在哪台机器</span><div id="bridge-where-host"></div></div>
-+<div class="field" id="bridge-remote-host" hidden><label for="bridge-host">地址</label><input id="bridge-host" type="text" maxlength="200" spellcheck="false" placeholder="192.168.1.9 或 your-domain.com" aria-describedby="bridge-host-note"><p class="fieldHint" id="bridge-host-note">局域网填内网 IP；用域名就填域名（域名会自动走 https）。</p></div>
++<div class="field" id="bridge-remote-host" hidden><label for="bridge-host">地址</label><input id="bridge-host" type="text" maxlength="200" spellcheck="false" placeholder="192.168.1.100 或 your-domain.com" aria-describedby="bridge-host-note"><p class="fieldHint" id="bridge-host-note">局域网填内网 IP；用域名就填域名（域名会自动走 https）。</p></div>
 +<div class="field"><label for="bridge-port">端口</label><input id="bridge-port" type="number" min="1" max="65535" inputmode="numeric" placeholder="自动查找" aria-describedby="bridge-port-note"><p class="fieldHint" id="bridge-port-note">一般不用管：选「这台电脑」时桌宠会自己查端口。查不到再手填（DSH 网页地址栏里那个数字）。</p></div>
 +<div class="field" id="bridge-code-field" hidden><label for="bridge-code">配对码</label><input id="bridge-code" type="text" inputmode="numeric" maxlength="6" autocomplete="off" placeholder="6 位数字" aria-describedby="bridge-code-note"><p class="fieldHint" id="bridge-code-link" hidden>打开这个页面就能看到：<a id="bridge-pair-url" href="#" target="_blank" rel="noreferrer"></a></p><p class="fieldHint" id="bridge-code-note"><strong>这个码由 DSH 那边生成</strong>：在 DSH 里打开桌宠桥的配对页，会看到一个 6 位数字，5 分钟内有效、用一次就作废。</p></div>
 +<div id="bridge-code-toggle-host"></div>
@@ -1257,7 +1293,7 @@ index 68c6976..a20eaf0 100644
    wireModelPicker();
 diff --git a/src/standalone/settings-page/script/bridge.ts b/src/standalone/settings-page/script/bridge.ts
 new file mode 100644
-index 0000000..f824bab
+index 0000000..c6068b7
 --- /dev/null
 +++ b/src/standalone/settings-page/script/bridge.ts
 @@ -0,0 +1,457 @@
@@ -1419,7 +1455,7 @@ index 0000000..f824bab
 +      // 从「这台电脑」切到「另一台电脑」时，端口要重置成桥的默认端口。
 +      // 为什么（2026-11-12 用户实测踩到）：本机端口是 autoFind() 自动查出来的
 +      // （这天是 7166），切到远程后那个值还留在框里 → 用户只改 IP 就点连接，
-+      // 实际去打 192.168.1.9:7166（DSH 默认在 3080）→ 必然连不上，
++      // 实际去打 192.168.1.100:7166（DSH 默认在 3080）→ 必然连不上，
 +      // 而且提示语看不出来是端口的问题。
 +      if (where === 'remote' && was !== 'remote') {
 +        portEl.value = '3080';

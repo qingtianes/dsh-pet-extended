@@ -77,7 +77,7 @@ node --test @files
 **事实（2026-12-16 实测）**：
 - `tools/start-pet.ps1` 第 6 行设了 `DSH_PET_HOST=0.0.0.0`，桌宠对局域网开放。
 - `src/standalone/request-security.ts` 第 36 行是**黑名单**：`/dsh-pet-<n>/` 下的 GET 请求，除 `whisper|chat|cursor|state|pose|notes|todos|attachment|menu/events|config/meta` 外都不要令牌。
-- 从 `192.168.1.21:18755` 不带令牌请求：`GET /dsh-pet-7340/config` 返回 200，内容是整份配置（252 个字段，含人设提示词和 `main.memory.powercontext.token`，这个令牌目前为空）。`memory/providers`、`voice/voices` 也返回 200。
+- 从 `192.168.1.20:18755` 不带令牌请求：`GET /dsh-pet-7340/config` 返回 200，内容是整份配置（252 个字段，含人设提示词和 `main.memory.powercontext.token`，这个令牌目前为空）。`memory/providers`、`voice/voices` 也返回 200。
 - 0.4.7 时就是这样（当时黑名单更短），不是这次搬迁引入的；但 0.4.14 往配置里加了令牌字段，后果变重。
 
 **两个选项**：

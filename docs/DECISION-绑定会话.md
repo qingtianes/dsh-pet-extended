@@ -10,7 +10,7 @@
 
 ```
 ❌ 不采用（作为主线）：桌宠 = 当前 DSH 的任意会话 / 最近会话历史 + 人格注入
-✅ 采用：       桌宠 = 绑定的那一个会话（如 QQBot 的 bbcb1dcc）
+✅ 采用：       桌宠 = 绑定的那一个会话（如 QQBot 的 a1b2c3d4）
 ```
 
 ---
@@ -108,7 +108,7 @@ dsh-pet 以为自己在调模型（openai-compatible）
 
 | 能力 | 现状 |
 |---|---|
-| 按 sessionId 绑定 | ✅ `binding.json` 的 `sessionIds: ["bbcb1dcc"]` |
+| 按 sessionId 绑定 | ✅ `binding.json` 的 `sessionIds: ["a1b2c3d4"]` |
 | 注入用户文本 | ✅ `injectUserText`（`agent.followup`） |
 | `pet_say` / `pet_action` / `pet_move` | ✅ 已实现并通过实测 |
 | 情绪通道（20 类） | ✅ 已实现 |

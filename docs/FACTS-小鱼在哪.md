@@ -11,7 +11,7 @@
 |---|---|---|
 | **PC 桌面端** | 本机（Electron，端口会变：13889/13651/6707/10166/12207…） | 本机在用 |
 | **PC web 端 CLI** | 本机 **:3080** | 本机在用（3080 由 svchost portproxy 转发到 127.0.0.1:3080，**它就是 DSH，不是别的服务**） |
-| **NAS DSH** | NAS `192.168.1.9:3080`，`DSH_HOME=/vol2/1000/dsh-home`，profile `web` | 小鱼的身躯 |
+| **NAS DSH** | NAS `192.168.1.100:3080`，`DSH_HOME=/vol2/1000/dsh-home`，profile `web` | 小鱼的身躯 |
 
 **PC 这两个端现在都在用**，而且**工作区可能相同 → 会话共享 → 极易记忆错乱**。
 两端的**人格没有统一**：
@@ -59,7 +59,7 @@
 
 - 目录：`E:\DHS\dafeiyu-pet-app`（dsh-pet **0.3.8** fork 的独立桌面应用）
 - 打包：`dist\DafeiyuPet\DafeiyuPet.exe`（215MB）
-- 桥：`chat.bridgeUrl = http://192.168.1.9:3080/pet-bridge/chat` ← **已从 PC 端改为接入 NAS 桥，小鱼可用**
+- 桥：`chat.bridgeUrl = http://192.168.1.100:3080/pet-bridge/chat` ← **已从 PC 端改为接入 NAS 桥，小鱼可用**
 - 语音：阿里百炼 `qwen-audio-3.1-tts-flash` + 她的克隆音色（key 在 `battle-city\tts.local.json`）
 
 **它为什么被替换**：制作时没注意更新桌宠版本（用了 0.3.8），功能过于落后。
@@ -160,7 +160,7 @@ cd E:\DHS\dafeiyu-pet-app
 
 ```
 [entry] 本地服务已启动：监听 0.0.0.0:18740
-[entry] 连接地址：http://192.168.1.21:18740/dsh-pet-7340  ← 外部（NAS 插件）填这个
+[entry] 连接地址：http://192.168.1.20:18740/dsh-pet-7340  ← 外部（NAS 插件）填这个
 [voice] 气泡→语音已接线：http://127.0.0.1:18740/dsh-pet-7340/state
 [dsh-pet-desktop-helper] tray created: pets=1 standalone=true
 ```

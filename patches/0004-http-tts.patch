@@ -100,10 +100,10 @@ index 96a6b0b..3df58ee 100644
        register: registerBalanceProvider,
 diff --git a/src/host/voice/http-tts-impl.ts b/src/host/voice/http-tts-impl.ts
 new file mode 100644
-index 0000000..0c8bdc4
+index 0000000..c1b99c0
 --- /dev/null
 +++ b/src/host/voice/http-tts-impl.ts
-@@ -0,0 +1,557 @@
+@@ -0,0 +1,571 @@
 +// @ts-nocheck
 +import { randomUUID } from 'node:crypto';
 +// [PATCH 0005] 通用 HTTP TTS：从 dafeiyu-pet-app/tts/http-tts.js 移植，
@@ -368,14 +368,22 @@ index 0000000..0c8bdc4
 +/** Azure：SSML + Ocp-Apim-Subscription-Key */
 +async function azure(fields, text) {
 +  const region = str(fields.region) || 'eastus';
++  if (!/^[a-z0-9-]+$/i.test(region)) {
++    throw new Error('Azure 区域格式无效：' + region.slice(0, 40));
++  }
 +  const url = 'https://' + region + '.tts.speech.microsoft.com/cognitiveservices/v1';
 +  const esc = (s) =>
-+    String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
++    String(s)
++      .replace(/&/g, '&amp;')
++      .replace(/</g, '&lt;')
++      .replace(/>/g, '&gt;')
++      .replace(/"/g, '&quot;')
++      .replace(/'/g, '&apos;');
 +  const rate = str(fields.rate) || '1';
 +  const volume = str(fields.volume) || '100';
 +  const pitchPct = Math.round((Number(rate) - 1) * 100);
 +  const prosody =
-+    '<prosody rate="' + (pitchPct >= 0 ? '+' : '') + pitchPct + '%" volume="' + volume + '">' + esc(text) + '</prosody>';
++    '<prosody rate="' + (pitchPct >= 0 ? '+' : '') + pitchPct + '%" volume="' + esc(volume) + '">' + esc(text) + '</prosody>';
 +  const style = str(fields.style);
 +  const inner = style
 +    ? '<mstts:express-as style="' + esc(style) + '" role="' + esc(str(fields.role) || 'Boy') + '">' + prosody + '</mstts:express-as>'
@@ -604,7 +612,14 @@ index 0000000..0c8bdc4
 +          }),
 +        )
 +      } else if (event === 'task-failed') {
-+        done(new Error('百炼合成失败：' + JSON.stringify(msg.payload || msg).slice(0, 120)))
++        const h = (msg && msg.header) || {}
++        const code = h.error_code ? String(h.error_code) : ''
++        const errMsg = h.error_message ? String(h.error_message) : ''
++        const payloadHasKeys = msg && msg.payload && typeof msg.payload === 'object' && Object.keys(msg.payload).length > 0
++        const detail = (code || errMsg)
++          ? [code, errMsg].filter(Boolean).join(': ')
++          : JSON.stringify(payloadHasKeys ? msg.payload : msg).slice(0, 160)
++        done(new Error('百炼合成失败：' + detail))
 +      } else if (event === 'task-finished') {
 +        if (chunks.length) done(null, Buffer.concat(chunks))
 +        else done(new Error('百炼没返回音频'))
@@ -612,8 +627,7 @@ index 0000000..0c8bdc4
 +    })
 +    socket.on('error', (e) => done(e instanceof Error ? e : new Error(String(e))))
 +    socket.on('close', () => {
-+      if (!settled && chunks.length) done(null, Buffer.concat(chunks))
-+      else if (!settled) done(new Error('百炼连接提前关闭'))
++      if (!settled) done(new Error('百炼连接提前关闭（未收到 task-finished，已丢弃不完整音频）'))
 +    })
 +  })
 +}

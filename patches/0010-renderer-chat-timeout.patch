@@ -15,7 +15,7 @@
 # 应用：git apply 0001..0010（按序）
 
 diff --git a/runtime/electron-helper/main/bridge.js b/runtime/electron-helper/main/bridge.js
-index 1786d2d..6484368 100644
+index 1786d2d..ef75b7d 100644
 --- a/runtime/electron-helper/main/bridge.js
 +++ b/runtime/electron-helper/main/bridge.js
 @@ -19,12 +19,15 @@ function tokenMatches(header, expected) {
@@ -34,28 +34,34 @@ index 1786d2d..6484368 100644
   * @param deps.isBridge - 是否由宿主以 bridge 模式拉起。
   * @param deps.prefix - 协议行前缀（与宿主 helper-process 的 prefix 一致）。
   * @param deps.origin - 非 bridge 模式下的宿主 HTTP 源。
-@@ -42,18 +45,26 @@ function createBridge({ isBridge, prefix, origin, token, callbackToken, onQuit }
-   function bridgeRequest(method, url, body) {
+@@ -36,24 +39,31 @@ function createBridge({ isBridge, prefix, origin, token, callbackToken, onQuit }
+   let bridgeSeq = 0;
+   /** id -> {resolve, reject}：一个请求对应宿主的一次回调应答 */
+   const bridgePending = new Map();
+   let bridgeCallbackUrl = '';
+ 
+   /** 渲染端请求 → 宿主（请求行带回调 URL）；返回宿主应答（{status, contentType?, body?, file?}），超时抛错 */
+-  function bridgeRequest(method, url, body) {
++  async function bridgeRequest(method, url, body) {
++    for (let i = 0; !bridgeCallbackUrl && i < 100; i += 1) {
++      await new Promise((r) => setTimeout(r, 20));
++    }
      return new Promise((resolve, reject) => {
        const id = ++bridgeSeq;
        bridgePending.set(id, { resolve, reject });
        process.stdout.write(prefix + JSON.stringify({ id, method, url, body, cb: bridgeCallbackUrl }) + '\n');
        // 宿主若长期不应答（进程退出/宿主动作挂起）不无限挂起：45s 兜底（LLM 生成最长 30-60s）
-+      // [PATCH] /chat 例外：桥接模式下这一条要等她那一轮真正回复，可能远超 45 秒。
-+  // 2026-11-12：她有了截图 + read_image 能力，一轮可能是
-+  //   截图 → 看图 → pet_where → pet_go → 再截图复核 → 写结论，轻松 3~5 分钟，
-+  //   超过 CHAT_TIMEOUT_MS（185s）的回合仍会报超时、回复照旧走气泡；曾单独放宽到 900s，但渲染端 send.ts 先到期，从未生效。
-+      // （会话要 resume、模型要想）。45 秒就报错会让界面显示「出错」，
-+      // 而实际上对话还在跑、气泡随后才到 —— 主人实测踩到过。
-+      // 这里给 /chat 单独时长 CHAT_TIMEOUT_MS（185s）：四处同值，桥那边的等待上限用的也是它。
++      // [PATCH] /chat 例外 185s，/voice/hear 例外 120s
 +      const isChat = typeof url === 'string' && url.indexOf('/chat') >= 0;
++      const isHear = typeof url === 'string' && url.indexOf('/voice/hear') >= 0;
++      const timeoutMs = isChat ? CHAT_TIMEOUT_MS : isHear ? 120000 : 45000;
        setTimeout(() => {
          const p = bridgePending.get(id);
          if (!p) return;
          bridgePending.delete(id);
          p.reject(new Error('bridge request timeout'));
 -      }, 45000).unref?.();
-+      }, isChat ? CHAT_TIMEOUT_MS : 45000).unref?.();
++      }, timeoutMs).unref?.();
      });
    }
  

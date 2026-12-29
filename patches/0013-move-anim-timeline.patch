@@ -149,10 +149,10 @@ index c2b0d97..754b0f1 100644
      /* 轻量轮询失败静默：下一拍再试 */
      return false;
 diff --git a/runtime/electron-helper/main/ipc.js b/runtime/electron-helper/main/ipc.js
-index 25b4ffe..01cf139 100644
+index 25b4ffe..518adc2 100644
 --- a/runtime/electron-helper/main/ipc.js
 +++ b/runtime/electron-helper/main/ipc.js
-@@ -6,12 +6,15 @@ const { decideWindowIgnore } = require('../pointer-target.js');
+@@ -6,22 +6,25 @@ const { decideWindowIgnore } = require('../pointer-target.js');
   * 渲染端到主进程的 ipc：窗口跟随、飞行状态、碰撞转发、穿透翻转、输入租约，以及非桌面形态的「打开网站」。
   *
   * 唯一的窗口状态入口是 windows 模块导出的方法与 state；本模块不自己存任何状态。
@@ -168,7 +168,18 @@ index 25b4ffe..01cf139 100644
   * @param deps.ipcMain - Electron ipcMain。
   * @param deps.petWindows - 窗口能力（state 与方法）。
   * @param deps.shell - Electron shell（打开站点）。
-@@ -128,12 +131,210 @@ function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute }) {
+  * @param deps.openTarget - 菜单首项的去向：只有 web 形态在打开站点后补一次浏览器激活；桌面形态的唤窗口不经主进程（见 host/reveal.ts）。
+  * @param deps.petRoute - 宠物路由前缀。
+  */
+-function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute }) {
++function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute = '/dsh-pet-7340', hostRequest = null }) {
+   // 宠物窗口跟随：renderer 逐帧上报窗口内容区位置/尺寸
+   ipcMain.on('pet:set-bounds', (event, bounds) => {
+     const win = BrowserWindow.fromWebContents(event.sender);
+     if (!win || win.isDestroyed()) return;
+     const x = Number(bounds?.x);
+     const y = Number(bounds?.y);
+@@ -128,12 +131,246 @@ function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute }) {
      petWindows.syncWindowShape?.(win);
    });
  
@@ -208,17 +219,30 @@ index 25b4ffe..01cf139 100644
 +   * @param channel - 'chat' | 'hear'
 +   * @param body - 原样透传的 JSON
 +   */
-+  const chatBoxRequest = (channel) => async (event, body) => {
++  const chatBoxRequest = (channel) => async (_event, body) => {
 +    const base = process.env.DSH_PET_CONFIG_URL || '';
-+    if (base === '') return { ok: false, reason: 'no-base', message: '没有配置地址' };
++    if (base === '' && typeof hostRequest !== 'function') return { ok: false, reason: 'no-base', message: '没有配置地址' };
 +    if (channel === 'hear') {
++      const payloadStr = JSON.stringify(Object.assign({ language: 'zh' }, body || {}));
++      if (typeof hostRequest === 'function') {
++        try {
++          const resp = await hostRequest('POST', petRoute + '/voice/hear', payloadStr);
++          const json = resp && resp.body ? JSON.parse(resp.body) : null;
++          if (!json || typeof json !== 'object') {
++            return { ok: false, reason: 'bad-response', message: '识别返回不是 JSON（HTTP ' + (resp ? resp.status : 0) + '）' };
++          }
++          return json;
++        } catch (e) {
++          return { ok: false, reason: 'network', message: String((e && e.message) || e) };
++        }
++      }
 +      const target = hearTarget();
 +      if (!target) return { ok: false, reason: 'no-base', message: '没有可用的识别地址' };
 +      try {
 +        const res = await fetch(target.url, {
 +          method: 'POST',
 +          headers: Object.assign({ 'content-type': 'application/json' }, target.headers),
-+          body: JSON.stringify(Object.assign({ language: 'zh' }, body || {})),
++          body: payloadStr,
 +          signal: AbortSignal.timeout(120000),
 +        });
 +        const json = await res.json().catch(() => null);
@@ -233,12 +257,22 @@ index 25b4ffe..01cf139 100644
 +    const activePetId = petWindows.state.windows.has('main')
 +      ? 'main'
 +      : ([...petWindows.state.windows.keys()][0] || 'main');
++    const relUrl = petRoute + '/chat?pet=' + encodeURIComponent(activePetId) + '&surface=desktop';
++    const payload = body || {};
++    if (typeof hostRequest === 'function') {
++      try {
++        const resp = await hostRequest('POST', relUrl, JSON.stringify(payload));
++        const json = resp && resp.body ? JSON.parse(resp.body) : null;
++        if (!json || typeof json !== 'object') {
++          return { ok: false, reason: 'bad-response', message: '宿主返回不是 JSON（HTTP ' + (resp ? resp.status : 0) + '）' };
++        }
++        return json;
++      } catch (e) {
++        return { ok: false, reason: 'network', message: String((e && e.message) || e) };
++      }
++    }
 +    const url = base.replace(/\/config$/, '/chat?pet=' + encodeURIComponent(activePetId) + '&surface=desktop');
 +    const token = chatBoxToken();
-+    // 识别要带语言：本机的 sensevoice 拿到空语言会直接拒（2026-11-13 实测
-+    // "Speech provider sensevoice-local does not support language:"）。
-+    // 中文场景先固定 zh；要支持别的语种时从配置读。
-+    const payload = channel === 'hear' ? Object.assign({ language: 'zh' }, body || {}) : (body || {});
 +    try {
 +      const res = await fetch(url, {
 +        method: 'POST',
@@ -280,10 +314,23 @@ index 25b4ffe..01cf139 100644
 +  /** 点小 X：先读当前 pets 列表再把 alwaysShowChatBox 写回 false（PUT /config 校验要求非空 pets）。 */
 +  ipcMain.handle('pet:chatbox-disable', async () => {
 +    const base = process.env.DSH_PET_CONFIG_URL || '';
-+    if (base === '') return { ok: false, message: '没有配置地址' };
-+    const token = chatBoxToken();
-+    const authHeaders = token ? { 'x-dsh-pet-token': token } : {};
++    if (base === '' && typeof hostRequest !== 'function') return { ok: false, message: '没有配置地址' };
 +    try {
++      if (typeof hostRequest === 'function') {
++        const curResp = await hostRequest('GET', petRoute + '/config');
++        const curJson = curResp && curResp.body ? JSON.parse(curResp.body) : null;
++        const pets = curJson && curJson.main && Array.isArray(curJson.main.pets) ? curJson.main.pets : null;
++        if (!pets || pets.length === 0) return { ok: false, message: '读取宠物配置失败，无法关闭常驻开关' };
++        const putResp = await hostRequest('PUT', petRoute + '/config?pet=main', JSON.stringify({ pets, alwaysShowChatBox: false }));
++        const json = putResp && putResp.body ? JSON.parse(putResp.body) : null;
++        const okStatus = Boolean(putResp && putResp.status >= 200 && putResp.status < 300);
++        if (json && typeof json === 'object') {
++          return json.ok === false ? json : Object.assign({ ok: okStatus }, json);
++        }
++        return { ok: okStatus };
++      }
++      const token = chatBoxToken();
++      const authHeaders = token ? { 'x-dsh-pet-token': token } : {};
 +      const curRes = await fetch(base, { headers: authHeaders, signal: AbortSignal.timeout(10000) });
 +      const curJson = await curRes.json().catch(() => null);
 +      const pets = curJson && curJson.main && Array.isArray(curJson.main.pets) ? curJson.main.pets : null;
@@ -379,7 +426,7 @@ index 25b4ffe..01cf139 100644
      win.focus();
      win.webContents.focus();
    });
-@@ -199,29 +400,89 @@ function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute }) {
+@@ -199,29 +436,89 @@ function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute }) {
      focusDesktopApp(scheme).catch((error) => {
        console.warn('[dsh-pet-desktop-helper] focus host failed:', error && error.message);
      });
@@ -507,7 +554,7 @@ index 4f66f44..068ec7c 100644
      this.sleepSet = null;
      this.sleepPhase = null;
 diff --git a/runtime/electron-helper/sprite/menu.js b/runtime/electron-helper/sprite/menu.js
-index 5d3cec3..69ec375 100644
+index 5d3cec3..1dc1d9b 100644
 --- a/runtime/electron-helper/sprite/menu.js
 +++ b/runtime/electron-helper/sprite/menu.js
 @@ -10,12 +10,15 @@
@@ -562,7 +609,7 @@ index 5d3cec3..69ec375 100644
      // 焦点在输入框里是正常粘贴，抢了会把文字粘丢——那种情况弹窗自己会接
      const active = document.activeElement;
      if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable)) return;
-@@ -284,27 +289,88 @@ Object.assign(PetSprite.prototype, {
+@@ -284,27 +289,107 @@ Object.assign(PetSprite.prototype, {
        void this.chatMount.setImageFile(file);
        return;
      }
@@ -637,29 +684,48 @@ index 5d3cec3..69ec375 100644
 +      const dh = ih * k;
 +      ctx.drawImage(img, boxX + (boxW - dw) / 2, boxY + (boxH - dh) / 2, dw, dh);
 +    }
-+    const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
-+    const base64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
++    const encodeWithinBudget = (srcCanvas) => {
++      const maxBytes = 640 * 1024;
++      const qualities = [0.85, 0.75, 0.65, 0.55];
++      for (let i = 0; i < qualities.length; i += 1) {
++        const du = srcCanvas.toDataURL('image/jpeg', qualities[i]);
++        const b64 = du.slice(du.indexOf(',') + 1);
++        const sz = Math.floor((b64.length * 3) / 4);
++        if (sz <= maxBytes || i === qualities.length - 1) {
++          return { du, b64, sz, w: srcCanvas.width, h: srcCanvas.height };
++        }
++      }
++    };
++    let enc = encodeWithinBudget(canvas);
++    if (enc.sz > 640 * 1024 && Math.max(canvas.width, canvas.height) > 2048) {
++      const ratio = 2048 / Math.max(canvas.width, canvas.height);
++      const small = document.createElement('canvas');
++      small.width = Math.max(1, Math.round(canvas.width * ratio));
++      small.height = Math.max(1, Math.round(canvas.height * ratio));
++      small.getContext('2d').drawImage(canvas, 0, 0, small.width, small.height);
++      enc = encodeWithinBudget(small);
++    }
      return {
 -      base64: shot.data,
 -      mediaType: shot.mediaType,
 -      bytes: shot.bytes,
 -      width: shot.width,
 -      height: shot.height,
-+      base64,
++      base64: enc.b64,
 +      mediaType: 'image/jpeg',
-+      bytes: Math.floor((base64.length * 3) / 4),
-+      width: canvas.width,
-+      height: canvas.height,
++      bytes: enc.sz,
++      width: enc.w,
++      height: enc.h,
        resized: true,
 -      previewUrl: 'data:' + shot.mediaType + ';base64,' + shot.data,
-+      previewUrl: dataUrl,
++      previewUrl: enc.du,
      };
    },
  
    /** 截图快捷键：弹窗开着就把图塞进当前弹窗，没开就带着图打开；截不到也开弹窗把原因写出来。 */
    async screenshotFromShortcut() {
      let encoded;
-@@ -324,12 +390,19 @@ Object.assign(PetSprite.prototype, {
+@@ -324,12 +409,19 @@ Object.assign(PetSprite.prototype, {
        this.chatMount.setEncoded(encoded);
        return;
      }
@@ -679,7 +745,7 @@ index 5d3cec3..69ec375 100644
        this.chatMount = null;
        return; // 已开着：先关旧的
      }
-@@ -349,16 +422,27 @@ Object.assign(PetSprite.prototype, {
+@@ -349,16 +441,27 @@ Object.assign(PetSprite.prototype, {
        ...(encoded ? { initialEncoded: encoded } : {}),
        // 截屏：主进程取宠物所在屏的一帧（JPEG base64），形状与浏览器侧一致
        capture: () => this.captureEncoded(),
@@ -707,7 +773,7 @@ index 5d3cec3..69ec375 100644
          window.__dshPetDebug.chatOpen = false;
          this.syncInputBusy(); // 弹窗关：交还常规判定（菜单还开着的话仍保持忙）
          if (!this.menuOpen) this.setInteractive(false); // 无菜单时恢复命中区穿透
-@@ -368,12 +452,13 @@ Object.assign(PetSprite.prototype, {
+@@ -368,12 +471,13 @@ Object.assign(PetSprite.prototype, {
      this.chatOpen = true; // 穿透守卫：弹窗期间整窗保持可交互
      window.__dshPetDebug.chatOpen = true;
      this.syncInputBusy();

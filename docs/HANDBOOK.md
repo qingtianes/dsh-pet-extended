@@ -114,7 +114,7 @@ node tools\test-square-8dir.mjs run       # 只跑
   源仓库    E:\DHS\dsh-pet-bridge\lib\
   运行中    E:\dsh-home\profiles\desktop\node_modules\dsh-pet-bridge\lib\
 重载：给 E:\dsh-home\profiles\desktop\cordis.patch.yml 追加一行 "# reload-HH:mm:ss"
-工具签名：execute(args, ctx) —— ctx.agent 用来判定"是不是绑定会话"，三个工具都要接 ctx
+工具签名：execute(args, ctx) —— ctx.agent 用来判定"是不是绑定会话"，7 个工具（pet_say / pet_action / pet_move / pet_where / pet_go / pet_hug / pet_screenshot）都要接 ctx
 ```
 
 **poke（戳一下）**：5 秒内连戳 **3 次**才算被戳；渲染端 `sprite/input.js notifyPoke()`
@@ -203,7 +203,7 @@ render(args, res)
 
 配套约定（本项目的做法）：
 - `pet_where`  → 报 像素坐标 / 归一化 / 朝向 / 画布尺寸 / 一步多少像素
-- `pet_move`   → 报 方向 / Δpx / 落点px / 用的动画 / 是否被边界挡住
+- `pet_move`   → 报 方向 / 步态（走或跑） / 步长px（相对发步，不轮询回报落点坐标；读落点用 `pet_where`，闭环到位用 `pet_go`）
 - `pet_action` → 报 动作名 / 是否播完
 这样模型可以"读 → 算 → 走 → 再读"闭环，不必靠猜。
 

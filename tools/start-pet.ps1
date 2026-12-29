@@ -1,4 +1,4 @@
-﻿# 大肥鱼桌宠（补丁版）启动器：没在跑则隐藏启动；起来后或已在跑都救回主屏；不双开。
+﻿# 大肥鱼桌宠（补丁版）启动器：没在跑则隐藏启动并等待本机探活就绪；不双开（桌宠找回位置请在系统托盘菜单点「回到初始位置」）。
 $ErrorActionPreference = 'SilentlyContinue'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $upstream = Join-Path $repoRoot 'upstream'
@@ -19,14 +19,4 @@ if (-not $listening) {
 }
 for ($i = 0; $i -lt 30; $i++) {
   try { Invoke-RestMethod -Uri "http://127.0.0.1:$port/health" -TimeoutSec 2 | Out-Null; break } catch { Start-Sleep -Milliseconds 500 }
-}
-$runtimePath = Join-Path $env:DSH_HOME 'dsh-pet\standalone-runtime.json'
-$tok = ''
-if (Test-Path $runtimePath) {
-  try { $tok = (Get-Content $runtimePath -Raw | ConvertFrom-Json).token } catch {}
-}
-if ($tok) {
-  try {
-    Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$port/dsh-pet-7340/rescue?pet=main" -Headers @{ 'x-dsh-pet-token' = $tok; 'content-type' = 'application/json' } -Body '{}' -TimeoutSec 8 | Out-Null
-  } catch {}
 }

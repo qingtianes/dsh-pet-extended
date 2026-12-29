@@ -26,7 +26,6 @@ $targets = @(
   'dsh-pet\main-config.jsonc',
   'dsh-pet\memory.json',
   'dsh-pet\todos.json',
-  'dsh-pet\standalone-runtime.json',
   'dsh-pet\bridge.json',
   'dsh-pet\bridge-prefs.json',
   'dsh-pet\voice.json',

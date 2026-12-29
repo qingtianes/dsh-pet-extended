@@ -14,6 +14,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
+import { execFileSync } from 'node:child_process'
 
 const TARGET_VERSION = '0.4.14'
 const EXTENDED_MARKER = '0.4.14-ext'
@@ -84,10 +85,11 @@ function readAsarEntry(asarPath, relPath) {
   }
 }
 
-function flatten(node, prefix, map) {
+function flatten(node, prefix, map, unpackedDirs) {
+  if (prefix && node.unpacked) unpackedDirs.add(prefix)
   for (const [name, child] of Object.entries(node.files || {})) {
     const rel = prefix ? `${prefix}/${name}` : name
-    if (child.files) flatten(child, rel, map)
+    if (child.files) flatten(child, rel, map, unpackedDirs)
     else map.set(rel, { fromOrig: true, ...child })
   }
 }
@@ -115,7 +117,7 @@ function walkDir(root, prefix = '') {
   return out
 }
 
-function writeAsar(origPath, origDataStart, entries, outPath) {
+function writeAsar(origPath, origDataStart, entries, outPath, unpackedDirs = new Set()) {
   const keys = [...entries.keys()].sort()
   const root = { files: {} }
   const dataList = []
@@ -143,8 +145,10 @@ function writeAsar(origPath, origDataStart, entries, outPath) {
     }
     const parts = rel.split('/')
     let cur = root
+    let dirRel = ''
     for (let i = 0; i < parts.length - 1; i++) {
-      cur.files[parts[i]] ||= { files: {} }
+      dirRel = dirRel ? `${dirRel}/${parts[i]}` : parts[i]
+      cur.files[parts[i]] ||= unpackedDirs.has(dirRel) ? { unpacked: true, files: {} } : { files: {} }
       cur = cur.files[parts[i]]
     }
     cur.files[parts[parts.length - 1]] = leaf
@@ -253,12 +257,27 @@ if (cmd === 'inspect') {
   process.exit(0)
 }
 
+function resignMacAppIfNeeded(targetAsar) {
+  if (process.platform !== 'darwin') return
+  const norm = targetAsar.replace(/\\/g, '/')
+  const idx = norm.indexOf('.app/Contents/Resources/app.asar')
+  if (idx < 0) return
+  const appBundlePath = targetAsar.slice(0, idx + 4)
+  try {
+    execFileSync('codesign', ['--force', '--deep', '--sign', '-', appBundlePath], { stdio: 'ignore' })
+    console.log(`✓ 已重签 macOS 应用包（ad-hoc）：${appBundlePath}`)
+  } catch {
+    // 系统无 codesign 时静默跳过
+  }
+}
+
 if (cmd === 'restore') {
   if (!fs.existsSync(backupPath)) throw new Error(`未找到原版备份：${backupPath}`)
   // 还原前先验备份本身；不干净就停手并保留 .orig，绝不删掉它再宣称还原成功。
   assertCleanOriginal(readPkg(backupPath, 'app.asar.orig '), 'app.asar.orig ')
   fs.copyFileSync(backupPath, asarPath)
   fs.unlinkSync(backupPath)
+  resignMacAppIfNeeded(asarPath)
   console.log(`✓ 已还原官方原版：${asarPath}`)
   process.exit(0)
 }
@@ -285,7 +304,8 @@ if (!fs.existsSync(backupPath)) {
 
 const { header, dataStart } = readAsarHeader(backupPath)
 const map = new Map()
-flatten(header, '', map)
+const unpackedDirs = new Set()
+flatten(header, '', map, unpackedDirs)
 
 for (const k of [...map.keys()]) {
   if ((k.startsWith('lib/') && k.endsWith('.js')) || k.startsWith('runtime/electron-helper/')) {
@@ -310,6 +330,15 @@ origPkg.dshPetExtended = EXTENDED_MARKER
 map.set('package.json', { fromOrig: false, bytes: Buffer.from(JSON.stringify(origPkg), 'utf8') })
 
 const tmpPath = `${asarPath}.tmp`
-writeAsar(backupPath, dataStart, map, tmpPath)
-fs.renameSync(tmpPath, asarPath)
+try {
+  writeAsar(backupPath, dataStart, map, tmpPath, unpackedDirs)
+  fs.copyFileSync(tmpPath, asarPath)
+  fs.unlinkSync(tmpPath)
+} catch (err) {
+  try {
+    if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath)
+  } catch {}
+  throw err
+}
+resignMacAppIfNeeded(asarPath)
 console.log(`✓ 已打上加强补丁（覆盖 ${count} 个代码文件，保留全部原版素材）：${asarPath}`)

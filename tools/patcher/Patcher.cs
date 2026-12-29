@@ -188,9 +188,13 @@ namespace DshPetExtendedPatcher
             return null;
         }
 
-        public static void FlattenFiles(Dictionary<string, object> dirNode, string prefix, Dictionary<string, AsarFileEntry> map)
+        public static void FlattenFiles(Dictionary<string, object> dirNode, string prefix, Dictionary<string, AsarFileEntry> map, HashSet<string> unpackedDirs = null)
         {
             if (dirNode == null || !dirNode.ContainsKey("files")) return;
+            if (!string.IsNullOrEmpty(prefix) && unpackedDirs != null && dirNode.ContainsKey("unpacked") && Convert.ToBoolean(dirNode["unpacked"]))
+            {
+                unpackedDirs.Add(prefix);
+            }
             Dictionary<string, object> files = dirNode["files"] as Dictionary<string, object>;
             if (files == null) return;
 
@@ -203,7 +207,7 @@ namespace DshPetExtendedPatcher
 
                 if (child.ContainsKey("files"))
                 {
-                    FlattenFiles(child, rel, map);
+                    FlattenFiles(child, rel, map, unpackedDirs);
                 }
                 else
                 {
@@ -237,7 +241,7 @@ namespace DshPetExtendedPatcher
             entry.Size = child.ContainsKey("size") ? Convert.ToInt64(child["size"]) : 0;
         }
 
-        public static void WriteArchive(string originalAsarPath, long origDataStart, Dictionary<string, AsarFileEntry> entries, string outputAsarPath)
+        public static void WriteArchive(string originalAsarPath, long origDataStart, Dictionary<string, AsarFileEntry> entries, string outputAsarPath, HashSet<string> unpackedDirs = null)
         {
             List<string> sortedKeys = new List<string>(entries.Keys);
             sortedKeys.Sort(StringComparer.Ordinal);
@@ -289,7 +293,7 @@ namespace DshPetExtendedPatcher
                         dataOrder.Add(new KeyValuePair<string, AsarFileEntry>(rel, entry));
                         nextOffset += size;
                     }
-                    InsertIntoTree(root, rel, node);
+                    InsertIntoTree(root, rel, node, unpackedDirs);
                 }
 
                 JavaScriptSerializer ser = CreateSerializer();
@@ -337,16 +341,20 @@ namespace DshPetExtendedPatcher
             }
         }
 
-        private static void InsertIntoTree(Dictionary<string, object> root, string relPath, Dictionary<string, object> leaf)
+        private static void InsertIntoTree(Dictionary<string, object> root, string relPath, Dictionary<string, object> leaf, HashSet<string> unpackedDirs)
         {
             string[] parts = relPath.Split('/');
             Dictionary<string, object> cur = root;
+            string dirRel = "";
             for (int i = 0; i < parts.Length - 1; i++)
             {
+                dirRel = i == 0 ? parts[0] : (dirRel + "/" + parts[i]);
                 Dictionary<string, object> files = (Dictionary<string, object>)cur["files"];
                 if (!files.ContainsKey(parts[i]))
                 {
                     Dictionary<string, object> dir = new Dictionary<string, object>();
+                    if (unpackedDirs != null && unpackedDirs.Contains(dirRel))
+                        dir["unpacked"] = true;
                     dir["files"] = new Dictionary<string, object>();
                     files[parts[i]] = dir;
                 }
@@ -569,10 +577,11 @@ namespace DshPetExtendedPatcher
 
         public static bool IsPetRunningInDir(string dir)
         {
+            Process[] procs = null;
             try
             {
                 string normDir = Path.GetFullPath(dir).TrimEnd('\\') + "\\";
-                Process[] procs = Process.GetProcessesByName("dsh-pet");
+                procs = Process.GetProcessesByName("dsh-pet");
                 for (int i = 0; i < procs.Length; i++)
                 {
                     try
@@ -585,6 +594,16 @@ namespace DshPetExtendedPatcher
                 }
             }
             catch { }
+            finally
+            {
+                if (procs != null)
+                {
+                    for (int i = 0; i < procs.Length; i++)
+                    {
+                        try { if (procs[i] != null) procs[i].Dispose(); } catch { }
+                    }
+                }
+            }
             return false;
         }
 
@@ -639,7 +658,8 @@ namespace DshPetExtendedPatcher
             long origDataStart;
             Dictionary<string, object> origHeader = AsarCodec.ReadHeader(info.BackupPath, out origDataStart);
             Dictionary<string, AsarFileEntry> fileMap = new Dictionary<string, AsarFileEntry>(StringComparer.Ordinal);
-            AsarCodec.FlattenFiles(origHeader, "", fileMap);
+            HashSet<string> unpackedDirs = new HashSet<string>(StringComparer.Ordinal);
+            AsarCodec.FlattenFiles(origHeader, "", fileMap, unpackedDirs);
 
             // Clean old lib/*.js and runtime/electron-helper/** (keep runtime/bootstrap.mjs & assets/**)
             List<string> toRemove = new List<string>();
@@ -696,7 +716,7 @@ namespace DshPetExtendedPatcher
             if (File.Exists(tmpAsar)) File.Delete(tmpAsar);
             try
             {
-                AsarCodec.WriteArchive(info.BackupPath, origDataStart, fileMap, tmpAsar);
+                AsarCodec.WriteArchive(info.BackupPath, origDataStart, fileMap, tmpAsar, unpackedDirs);
                 // Sanity check the newly written archive header
                 long verifyStart;
                 AsarCodec.ReadHeader(tmpAsar, out verifyStart);
@@ -745,6 +765,16 @@ namespace DshPetExtendedPatcher
             log("正在从 resources\\app.asar.orig 还原官方原版 …");
             File.Copy(info.BackupPath, info.AsarPath, true);
             File.Delete(info.BackupPath);
+            string lanCmd = Path.Combine(info.Dir, "启动桌宠-允许局域网桥接.cmd");
+            if (File.Exists(lanCmd))
+            {
+                try
+                {
+                    File.Delete(lanCmd);
+                    log("已清理附加脚本：启动桌宠-允许局域网桥接.cmd");
+                }
+                catch { }
+            }
             log("还原完成！已恢复为官方原版 dsh-pet。");
         }
     }

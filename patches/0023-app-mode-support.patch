@@ -88,10 +88,10 @@ index 1c555f6..70c9ad9 100644
   * 桌面可见宠物清单（[{id,size}]）。
   * 与 `src/host/index.ts` 的 isDesktopVisible 同口径：display 含 desktop/both 才建窗。
 diff --git a/src/app/router.test.ts b/src/app/router.test.ts
-index a540389..79806ca 100644
+index a540389..6602bd8 100644
 --- a/src/app/router.test.ts
 +++ b/src/app/router.test.ts
-@@ -196,6 +196,24 @@ test('设置页对话面板脚本：产物缺失时 → 404 并提示重新构
+@@ -196,6 +196,106 @@ test('设置页对话面板脚本：产物缺失时 → 404 并提示重新构
      assert.equal(response.status, 404);
      assert.match(await response.text(), /重新构建/);
    } finally {
@@ -116,11 +116,109 @@ index a540389..79806ca 100644
 +    await server.close();
 +  }
 +});
++
++test('app router answers file:// CORS preflight OPTIONS on plugin routes while keeping unauthenticated writes blocked and allowing >1MiB media bodies', async () => {
++  let receivedBytes = 0;
++  const server = await start([
++    {
++      kind: 'prefix',
++      path: '/dsh-pet-7340',
++      handler: async (req, res) => {
++        const chunks: Buffer[] = [];
++        for await (const chunk of req) chunks.push(Buffer.from(chunk as Buffer));
++        receivedBytes = Buffer.concat(chunks).length;
++        res.writeHead(200, { 'content-type': 'application/json' });
++        res.end(JSON.stringify({ ok: true, bytes: receivedBytes }));
++      },
++    },
++  ]);
++  try {
++    // 1. file:// renderer OPTIONS preflight (no token yet) on plugin route -> 204 with full CORS headers
++    const preflight = await fetch(server.base + '/dsh-pet-7340/chat', {
++      method: 'OPTIONS',
++      headers: {
++        Origin: 'null',
++        'Sec-Fetch-Site': 'cross-site',
++        'Access-Control-Request-Method': 'POST',
++        'Access-Control-Request-Headers': 'content-type',
++      },
++    });
++    assert.equal(preflight.status, 204);
++    assert.equal(preflight.headers.get('access-control-allow-origin'), '*');
++    assert.match(preflight.headers.get('access-control-allow-headers') ?? '', /content-type/i);
++    assert.match(preflight.headers.get('access-control-allow-methods') ?? '', /POST/);
++
++    // 2. Web origin OPTIONS or settings route OPTIONS from Origin: null -> still 403
++    assert.equal(
++      (
++        await fetch(server.base + '/dsh-pet-7340/chat', {
++          method: 'OPTIONS',
++          headers: { Origin: 'https://evil.test', 'Sec-Fetch-Site': 'cross-site' },
++        })
++      ).status,
++      403,
++    );
++    assert.equal(
++      (
++        await fetch(server.base + '/standalone-ai/settings', {
++          method: 'OPTIONS',
++          headers: { Origin: 'null', 'Sec-Fetch-Site': 'cross-site' },
++        })
++      ).status,
++      403,
++    );
++
++    // 3. Actual POST from Origin: null without token -> still 403
++    assert.equal(
++      (
++        await fetch(server.base + '/dsh-pet-7340/chat', {
++          method: 'POST',
++          headers: { Origin: 'null', 'Sec-Fetch-Site': 'cross-site', 'Content-Type': 'application/json' },
++          body: '{"text":"hi"}',
++        })
++      ).status,
++      403,
++    );
++    assert.equal(receivedBytes, 0);
++
++    // 4. Media routes (/chat and /voice/hear) accept > 1 MiB payloads up to 10 MiB
++    const bigPayload = JSON.stringify({ audio: 'A'.repeat(MAX_REQUEST_BYTES + 200_000) });
++    for (const mediaPath of ['/dsh-pet-7340/chat', '/dsh-pet-7340/voice/hear']) {
++      const res = await fetch(server.base + mediaPath, {
++        method: 'POST',
++        headers: { 'X-DSH-Pet-Token': server.security.token, 'Content-Type': 'application/json' },
++        body: bigPayload,
++      });
++      assert.equal(res.status, 200, `${mediaPath} should accept >1MiB media payload`);
++      const json = (await res.json()) as { ok: boolean; bytes: number };
++      assert.equal(json.ok, true);
++      assert.equal(json.bytes, Buffer.byteLength(bigPayload));
++    }
++  } finally {
++    await server.close();
++  }
++});
 diff --git a/src/app/router.ts b/src/app/router.ts
-index 3a4140a..3dd5eed 100644
+index 3a4140a..934efc8 100644
 --- a/src/app/router.ts
 +++ b/src/app/router.ts
-@@ -18,12 +18,16 @@ import {
+@@ -8,22 +8,31 @@
+  */
+ 
+ import { createServer } from 'node:http';
+ import type { IncomingMessage, ServerResponse } from 'node:http';
+ import type { AddressInfo } from 'node:net';
+ import type { RegisteredRoute } from '../standalone/context.ts';
+-import { boundedRequest, MAX_REQUEST_BYTES, MAX_SETTINGS_BYTES } from '../standalone/request-body.ts';
++import { BODY_TIMEOUT_MS, boundedRequest, MAX_REQUEST_BYTES, MAX_SETTINGS_BYTES } from '../standalone/request-body.ts';
++
++/** 对话附图（≤5 MiB 原图 base64）与语音识别（≤7 MiB WAV base64）的请求体上限，与宿主路由层对齐。 */
++const MAX_MEDIA_REQUEST_BYTES = 10 * 1024 * 1024;
++const MEDIA_BODY_TIMEOUT_MS = 30_000;
++const MEDIA_ROUTE_RE = /^\/dsh-pet-\d+\/(?:chat|voice\/hear)(?:\/|$)/;
+ import { rejectRequest, type RequestSecurity } from '../standalone/request-security.ts';
+ import {
+   balanceHandler,
    modelsHandler,
    settingsHandler,
    testHandler,
@@ -137,7 +235,7 @@ index 3a4140a..3dd5eed 100644
  
  /** 路由依赖：安全校验、AI 处理器与两个页面的数据源，全部注入以脱离 Electron 测试。 */
  interface RouterDeps {
-@@ -31,12 +35,16 @@ interface RouterDeps {
+@@ -31,12 +40,16 @@ interface RouterDeps {
    ai?: StandaloneServerOptions['ai'];
    log(message: string): void;
    status(port: number): unknown;
@@ -154,7 +252,7 @@ index 3a4140a..3dd5eed 100644
   * 启动本机服务并返回实际端口与关闭函数。
   *
   * 只监听 127.0.0.1 的随机端口；请求体在进入处理器前先按路由限长读取。
-@@ -47,18 +55,24 @@ export function startRouter(
+@@ -47,18 +60,24 @@ export function startRouter(
  ): Promise<{ port: number; close: () => Promise<void> }> {
    const settings = settingsHandler(deps.ai);
    const chatPanelScript = deps.chatPanelScript ?? readChatPanelScript;
@@ -180,7 +278,29 @@ index 3a4140a..3dd5eed 100644
    const server = createServer((req, res) => {
      let url: URL;
      try {
-@@ -123,12 +137,20 @@ export function startRouter(
+@@ -73,13 +92,20 @@ export function startRouter(
+         : url.pathname === candidate.path || url.pathname.startsWith(`${candidate.path}/`),
+     );
+     // 只有插件路由接受来自 file 渲染端的请求，且仍需它自己的凭证。
+     if (!deps.security.authorize(req, res, !!route)) return;
+     const method = req.method ?? 'GET';
+     if (method === 'OPTIONS') {
+-      res.writeHead(204);
++      const corsHeaders: Record<string, string> = route
++        ? {
++            'access-control-allow-origin': '*',
++            'access-control-allow-methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
++            'access-control-allow-headers': 'content-type, x-dsh-pet-token',
++          }
++        : {};
++      res.writeHead(204, corsHeaders);
+       res.end();
+       return;
+     }
+ 
+     const dispatch = async (request: IncomingMessage): Promise<void> => {
+       const assets: Record<string, readonly [string, string]> = {
+@@ -123,12 +149,20 @@ export function startRouter(
          if (asset) sendText(res, 200, asset[1], asset[0]);
          else if (url.pathname === '/health')
            sendText(res, 200, 'application/json', JSON.stringify(deps.status(boundPort)));
@@ -201,10 +321,34 @@ index 3a4140a..3dd5eed 100644
          return;
        }
        if (!route) {
-@@ -157,25 +179,43 @@ export function startRouter(
+@@ -142,40 +176,64 @@ export function startRouter(
+     };
+ 
+     const hasBody = req.headers['transfer-encoding'] !== undefined || Number(req.headers['content-length'] ?? 0) > 0;
+     const bodyMethod = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method);
+     void (async () => {
+       if (hasBody || bodyMethod) {
+-        const limit = url.pathname === '/standalone-ai/settings' ? MAX_SETTINGS_BYTES : MAX_REQUEST_BYTES;
+-        const bounded = await boundedRequest(req, res, limit);
++        const isMedia = MEDIA_ROUTE_RE.test(url.pathname);
++        const limit =
++          url.pathname === '/standalone-ai/settings'
++            ? MAX_SETTINGS_BYTES
++            : isMedia
++              ? MAX_MEDIA_REQUEST_BYTES
++              : MAX_REQUEST_BYTES;
++        const bounded = await boundedRequest(req, res, limit, isMedia ? MEDIA_BODY_TIMEOUT_MS : BODY_TIMEOUT_MS);
+         if (bounded) await dispatch(bounded);
+       } else await dispatch(req);
+     })().catch(() => {
+       // 请求体、地址与抛出的值都可能带凭证：日志保持笼统。
+       deps.log('本机接口处理失败');
+       if (!res.headersSent) rejectRequest(res, 500, '接口暂时无法处理请求');
+       else res.end();
      });
    });
-   server.requestTimeout = 10000;
+-  server.requestTimeout = 10000;
++  server.requestTimeout = 35000;
    server.headersTimeout = 10000;
    server.on('clientError', (_error, socket) => socket.destroy());
  
