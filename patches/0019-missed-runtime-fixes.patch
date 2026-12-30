@@ -1,6 +1,6 @@
 # Patch 0019 —— 补回两个漏网文件的修复
 #
-# 上游版本：dsh-pet 0.4.14
+# 上游版本：dsh-pet 0.4.15
 #
 # 症状：这两个文件的改动不在任何补丁里，全新安装后修复静默消失：
 #   · constants.js      __dshPetDebug.errors 无上限，长期运行（尤其渲染端
@@ -33,10 +33,10 @@ index 37d6cd5..2269615 100644
 +  if (list.length > 50) list.splice(0, list.length - 50);
  });
 diff --git a/runtime/electron-helper/main/displays.js b/runtime/electron-helper/main/displays.js
-index 2620aee..d12e6b8 100644
+index e3ab317..d8a767e 100644
 --- a/runtime/electron-helper/main/displays.js
 +++ b/runtime/electron-helper/main/displays.js
-@@ -60,12 +60,23 @@ function createDisplaySync({ screen, petWindows, dpi }) {
+@@ -63,12 +63,23 @@ function createDisplaySync({ screen, petWindows, dpi, onDisplaysChanged }) {
      for (const win of petWindows.state.windows.values()) {
        if (win.isDestroyed()) continue;
        // 显示器拓扑变化同样是任务栏按钮重建的时机

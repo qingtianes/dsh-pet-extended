@@ -1,6 +1,6 @@
 # Patch 0015 —— 聊天弹窗「截取屏幕」范围与常驻对话框做成全局开关
 #
-# 上游版本：dsh-pet 0.4.14
+# 上游版本：dsh-pet 0.4.15
 # 需求（主人 2026-11-12）：桌宠设置 →「全局开关」卡片里加一项，跟「默认对话对象」同一张卡；
 #   多屏用户截全桌面，单屏/低配用户可切回只截当前屏。
 # 落点：
@@ -73,7 +73,7 @@ index fb3c7f0..4b62d49 100644
  function mergePets(
    basePets: Record<string, unknown>[],
 diff --git a/src/host/config/save.ts b/src/host/config/save.ts
-index 3a8ce93..47d9865 100644
+index 9c7e065..a6308cb 100644
 --- a/src/host/config/save.ts
 +++ b/src/host/config/save.ts
 @@ -86,12 +86,17 @@ export function saveUserConfig(
@@ -94,7 +94,7 @@ index 3a8ce93..47d9865 100644
    const nwf = o.notifyWhenFocused;
    if (nwf !== undefined && typeof nwf !== 'boolean') return null;
    // 点击音效开关（全局布尔，与 notificationsEnabled 同语义）：传了必须是布尔，没传走透传保留
-@@ -205,12 +210,14 @@ export function saveUserConfig(
+@@ -211,12 +216,14 @@ export function saveUserConfig(
        },
      };
    };
@@ -109,7 +109,7 @@ index 3a8ce93..47d9865 100644
    if (nte !== undefined) outConfig.nameTooltipEnabled = nte;
    if (aus !== undefined) outConfig.automationSilent = aus;
    if (mn !== undefined) outConfig.menu = mn;
-@@ -240,12 +247,14 @@ export function saveUserConfig(
+@@ -248,12 +255,14 @@ export function saveUserConfig(
    if (nps !== undefined) outConfig.notePanelScale = Number(nps);
    // 透传保留：请求体未携带的顶层字段，从 existing（磁盘现有用户文件）原样带回——
    // 设置页只提交 pets(+全局开关+physics+模型+对话历史条数)，手改的 whisperPrompt/memes/... 借此保住。
@@ -125,7 +125,7 @@ index 3a8ce93..47d9865 100644
    if (aus !== undefined) bodyOwned.add('automationSilent');
    if (mn !== undefined) bodyOwned.add('menu');
 diff --git a/src/host/config/validate.ts b/src/host/config/validate.ts
-index f1b114e..2b58f37 100644
+index 0d526ac..7e678db 100644
 --- a/src/host/config/validate.ts
 +++ b/src/host/config/validate.ts
 @@ -212,12 +212,18 @@ export function topFieldValid(key: string, value: unknown): boolean {
@@ -148,7 +148,7 @@ index f1b114e..2b58f37 100644
        return typeof value === 'boolean';
      case 'clickSoundEnabled':
 diff --git a/src/shared/types.ts b/src/shared/types.ts
-index ab82e03..7c6dae7 100644
+index 361691a..8c8dcda 100644
 --- a/src/shared/types.ts
 +++ b/src/shared/types.ts
 @@ -109,12 +109,14 @@ export interface Pet {
@@ -167,15 +167,15 @@ index ab82e03..7c6dae7 100644
    animations?: Animations;
    animationWeights?: Weights;
 diff --git a/src/standalone/settings-page/script/pets.ts b/src/standalone/settings-page/script/pets.ts
-index ed8b5ab..0095af6 100644
+index e528427..387b4bf 100644
 --- a/src/standalone/settings-page/script/pets.ts
 +++ b/src/standalone/settings-page/script/pets.ts
-@@ -55,12 +55,14 @@ function pickGlobals(main) {
-     automationSilent: source.automationSilent === true,
-     whisperImageEnabled: source.whisperImageEnabled === true,
+@@ -57,12 +57,14 @@ function pickGlobals(main) {
      chatImageEnabled: source.chatImageEnabled === true,
      chatAnimationEnabled: source.chatAnimationEnabled === true,
      confineToScreen: source.confineToScreen === true,
+     alwaysOnTop: source.alwaysOnTop !== false,
+     showInTaskbar: source.showInTaskbar === true,
      trayEnabled: source.trayEnabled !== false,
 +    // 桌面常驻对话框（2026-11-13）：关掉时桌面上不显示那个常驻输入框
 +    alwaysShowChatBox: source.alwaysShowChatBox === true,
@@ -185,7 +185,7 @@ index ed8b5ab..0095af6 100644
      speechProvider: typeof source.speechProvider === 'string' ? source.speechProvider : '',
      // 余额服务商：空串是有效值（= 跟随当前对话服务商），与上面 speechProvider 的空值语义不同，照常提交
      balanceProvider: typeof source.balanceProvider === 'string' ? source.balanceProvider : '',
-@@ -81,12 +83,13 @@ function pickGlobals(main) {
+@@ -83,12 +85,13 @@ function pickGlobals(main) {
      // 笔记面板缩放：0/缺失都不可用（会被夹到下限），所以只认正数，其余回落到 1。
      notePanelScale:
        Number.isFinite(Number(source.notePanelScale)) && Number(source.notePanelScale) > 0
@@ -199,12 +199,12 @@ index ed8b5ab..0095af6 100644
  function initDrafts(config) {
    state.config = config;
    state.globals = pickGlobals(config.main);
-@@ -157,12 +160,13 @@ function petsBody() {
-     automationSilent: state.globals.automationSilent,
-     whisperImageEnabled: state.globals.whisperImageEnabled,
+@@ -161,12 +164,13 @@ function petsBody() {
      chatImageEnabled: state.globals.chatImageEnabled,
      chatAnimationEnabled: state.globals.chatAnimationEnabled,
      confineToScreen: state.globals.confineToScreen,
+     alwaysOnTop: state.globals.alwaysOnTop,
+     showInTaskbar: state.globals.showInTaskbar,
      trayEnabled: state.globals.trayEnabled,
 +    alwaysShowChatBox: state.globals.alwaysShowChatBox,
      voiceEnabled: state.globals.voiceEnabled,
@@ -213,7 +213,7 @@ index ed8b5ab..0095af6 100644
      voiceWhisperEnabled: state.globals.voiceWhisperEnabled,
      voiceTodoEnabled: state.globals.voiceTodoEnabled,
      voiceNotifyEnabled: state.globals.voiceNotifyEnabled,
-@@ -177,12 +181,13 @@ function petsBody() {
+@@ -181,12 +185,13 @@ function petsBody() {
      physics: physicsBody(),
      font: state.globals.font,
      chatMemoryRounds: state.globals.chatMemoryRounds,

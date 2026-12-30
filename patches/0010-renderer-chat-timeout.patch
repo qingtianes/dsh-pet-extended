@@ -1,6 +1,6 @@
 # Patch 0010 —— 渲染端 /chat 请求超时从 45s 放宽到 185s
 #
-# 上游版本：dsh-pet 0.4.14
+# 上游版本：dsh-pet 0.4.15
 #
 # 现象：从桌宠对话框发消息，界面报「出错」（日志 'bridge request timeout'），
 #       但实际对话已经通了、气泡随后也出来了 —— 看起来自相矛盾。
@@ -15,10 +15,10 @@
 # 应用：git apply 0001..0010（按序）
 
 diff --git a/runtime/electron-helper/main/bridge.js b/runtime/electron-helper/main/bridge.js
-index 1786d2d..ef75b7d 100644
+index 5d6fb0d..7d79495 100644
 --- a/runtime/electron-helper/main/bridge.js
 +++ b/runtime/electron-helper/main/bridge.js
-@@ -19,12 +19,15 @@ function tokenMatches(header, expected) {
+@@ -33,12 +33,15 @@ function tokenMatches(header, expected) {
    if (!expected) return false;
    const got = Buffer.from(String(header ?? ''), 'utf8');
    const want = Buffer.from(expected, 'utf8');
@@ -34,11 +34,11 @@ index 1786d2d..ef75b7d 100644
   * @param deps.isBridge - 是否由宿主以 bridge 模式拉起。
   * @param deps.prefix - 协议行前缀（与宿主 helper-process 的 prefix 一致）。
   * @param deps.origin - 非 bridge 模式下的宿主 HTTP 源。
-@@ -36,24 +39,31 @@ function createBridge({ isBridge, prefix, origin, token, callbackToken, onQuit }
-   let bridgeSeq = 0;
-   /** id -> {resolve, reject}：一个请求对应宿主的一次回调应答 */
-   const bridgePending = new Map();
-   let bridgeCallbackUrl = '';
+@@ -57,24 +60,31 @@ function createBridge({ isBridge, prefix, origin, token, callbackToken, onQuit }
+   let markCallbackReady;
+   const callbackReady = new Promise((resolve) => {
+     markCallbackReady = resolve;
+   });
  
    /** 渲染端请求 → 宿主（请求行带回调 URL）；返回宿主应答（{status, contentType?, body?, file?}），超时抛错 */
 -  function bridgeRequest(method, url, body) {

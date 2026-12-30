@@ -1,6 +1,6 @@
 # Patch 0003 —— 设置页「连接 DSH」：人能一键连上自己的小鱼
 #
-# 上游版本：dsh-pet 0.4.14
+# 上游版本：dsh-pet 0.4.15
 #
 # 落点：
 #   src/standalone/server/bridge-handler.ts   （新增）保存/读取桥连接
@@ -942,7 +942,7 @@ index 0000000..9d397b0
 +  )
 +}
 diff --git a/src/standalone/server/listener.ts b/src/standalone/server/listener.ts
-index 51e5cbf..877ba8f 100644
+index 51e5cbf..1f20d60 100644
 --- a/src/standalone/server/listener.ts
 +++ b/src/standalone/server/listener.ts
 @@ -4,45 +4,100 @@
@@ -988,7 +988,7 @@ index 51e5cbf..877ba8f 100644
 +    if (parent === dir) break;
 +    dir = parent;
 +  }
-+  return { version: '0.4.14', extendedVersion: '' };
++  return { version: '0.4.15', extendedVersion: '' };
 +}
 +
 +const PET_VERSIONS = readPetPackageVersions();
@@ -1289,7 +1289,7 @@ index eff13ef..1f5bff8 100644
    '})();',
  ].join('\n');
 diff --git a/src/standalone/settings-page/chrome.ts b/src/standalone/settings-page/chrome.ts
-index 2e5e1e1..f81ebc8 100644
+index 2e5e1e1..f2a3320 100644
 --- a/src/standalone/settings-page/chrome.ts
 +++ b/src/standalone/settings-page/chrome.ts
 @@ -6,33 +6,76 @@
@@ -1328,7 +1328,7 @@ index 2e5e1e1..f81ebc8 100644
 +    if (parent === dir) break;
 +    dir = parent;
 +  }
-+  return '本体 v0.4.14';
++  return '本体 v0.4.15';
 +}
 +
 +const SETTINGS_VERSION_LABEL = readSettingsVersionLabel();

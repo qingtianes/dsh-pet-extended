@@ -5,12 +5,12 @@
   1. 清理 upstream/lib 下的旧 chunk 后重新执行两步构建（npx tsdown + npm run build:desktop-core）
   2. 只打包 lib/*.js 与 runtime/electron-helper/** 为 payload.zip（约 2 MB，不含 assets/ 与 node_modules/）
   3. 使用 Windows 内置 .NET Framework 4.x csc.exe 将 Patcher.cs + payload.zip 编译成单文件 EXE：
-     dist/dsh-pet-extended-patcher-0.4.14.exe
+     dist/dsh-pet-extended-patcher-0.4.15.exe
 #>
 param(
   [string]$UpstreamDir = (Join-Path (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path 'upstream'),
   [string]$OutDir = (Join-Path (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path 'dist'),
-  [string]$Version = '0.4.14',
+  [string]$Version = '0.4.15',
   [switch]$SkipBuild
 )
 

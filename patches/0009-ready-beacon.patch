@@ -1,6 +1,6 @@
 # Patch 0009 —— 渲染端就绪报到 + 启动即自愈连桥 + 语音/识别多槽路由接线
 #
-# 上游版本：dsh-pet 0.4.14
+# 上游版本：dsh-pet 0.4.15
 #
 # 解决的现象：桌宠刚启动那十几秒，桥推来的气泡看不到。
 #   原因不是丢包 —— HTTP 能回 200，但 Electron 窗口还在加载、渲染端画不出来，
@@ -164,10 +164,10 @@ index 0000000..69747da
 +  }
 +}
 diff --git a/src/host/index.ts b/src/host/index.ts
-index 65b8ded..2308028 100644
+index 04a4ae1..21c9f34 100644
 --- a/src/host/index.ts
 +++ b/src/host/index.ts
-@@ -32,14 +32,33 @@ import { ensureCommandCodeProvider } from './balance/providers/commandcode.ts';
+@@ -33,14 +33,33 @@ import { ensureCommandCodeProvider } from './balance/providers/commandcode.ts';
  import { ensureOpencodeGoProvider } from './balance/providers/opencode-go.ts';
  import { listBalanceProviders } from './balance/index.ts';
  import { ensureDeepseekAsrProvider } from './voice/builtin-deepseek-asr.ts';
@@ -200,14 +200,14 @@ index 65b8ded..2308028 100644
  import { TODO_FILE_NAME, TodoStore } from './todo/store.ts';
  import { NOTE_FILE_NAME, NoteStore } from './note/store.ts';
  import { join } from 'node:path';
- import type { PetRouteDeps } from './routes/types.ts';
-@@ -194,42 +213,98 @@ export function apply(ctx: any): void {
-     ...balancePoll,
+ import { PACKAGE_ROOT } from './paths.ts';
+@@ -206,42 +225,98 @@ export function apply(ctx: any): void {
      ...desktopHelper,
      ...sessionNotify,
      ctx,
      todos,
      notes,
+     downloadAnimations: animationDownload.download,
 +    // [PATCH 0009] 渲染端第一次轮询 /state 时向桥报到（桥据此决定何时开始推气泡）
 +    onSurfaceAlive: () => {
 +      // 报到只是旁路：失败（桥没起/网络抖动/代码 bug）绝不能让宿主崩掉
@@ -336,10 +336,10 @@ index 2a59e03..a475f44 100644
      const current = state.read();
      // 两者都没传 → 立刻返回；已经有新东西 → 也立刻返回（别白等一整个 timeout）。
 diff --git a/src/host/routes/types.ts b/src/host/routes/types.ts
-index 1d05e2f..53571c5 100644
+index eda0027..e1a2a8e 100644
 --- a/src/host/routes/types.ts
 +++ b/src/host/routes/types.ts
-@@ -73,12 +73,17 @@ export type RouteHandler = (deps: PetRouteDeps, input: RouteInput) => Promise<Ro
+@@ -74,12 +74,17 @@ export type RouteHandler = (deps: PetRouteDeps, input: RouteInput) => Promise<Ro
   */
  export interface PetRouteDeps {
    /** 配置路径集（内置默认 + 用户主配置 + 文件宠物目录）。 */
@@ -357,7 +357,7 @@ index 1d05e2f..53571c5 100644
    readonly pageVisibility: PageVisibilityStore;
    /** 待办清单（单个 JSON 文件，读改写串行）。 */
    readonly todos: TodoStore;
-@@ -153,13 +158,18 @@ export interface PetRouteDeps {
+@@ -156,13 +161,18 @@ export interface PetRouteDeps {
    readonly readMemory: () => Promise<Record<string, Record<string, { messages: ChatMemoryMessage[] }>>>;
    /** 对话记忆文件路径。 */
    readonly memoryPath: string;

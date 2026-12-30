@@ -17,8 +17,8 @@ namespace DshPetExtendedPatcher
 {
     internal static class Program
     {
-        public const string TARGET_UPSTREAM_VERSION = "0.4.14";
-        public const string EXTENDED_MARKER = "0.4.14-ext.7";
+        public const string TARGET_UPSTREAM_VERSION = "0.4.15";
+        public const string EXTENDED_MARKER = "0.4.15-ext.1";
         public const string PAYLOAD_RESOURCE_NAME = "dsh-pet-extended-payload.zip";
 
         [DllImport("user32.dll")]
@@ -471,7 +471,7 @@ namespace DshPetExtendedPatcher
             string asarPath = Path.Combine(resolvedDir, "resources", "app.asar");
             if (!File.Exists(asarPath))
             {
-                // 许多用户解压后会多一层外层文件夹（如 dsh-pet-win-x64\dsh-pet-0.4.14-win-x64），自动向下探一层
+                // 许多用户解压后会多一层外层文件夹（如 dsh-pet-win-x64\dsh-pet-0.4.15-win-x64），自动向下探一层
                 try
                 {
                     string[] subs = Directory.GetDirectories(resolvedDir);
@@ -843,7 +843,7 @@ namespace DshPetExtendedPatcher
 
             Label sub = new Label();
             sub.Text =
-                "三边配套：原版桌宠 (dsh-pet 0.4.14) ＋ 加强补丁 (dsh-pet-extended) ＋ DSH 桥插件 (dsh-pet-bridge)\r\n" +
+                "三边配套：原版桌宠 (dsh-pet 0.4.15) ＋ 加强补丁 (dsh-pet-extended) ＋ DSH 桥插件 (dsh-pet-bridge)\r\n" +
                 "仅覆盖纯代码层、不改动原版动画素材；首次安装自动备份 app.asar.orig，随时可一键还原官方原版。";
             sub.ForeColor = Color.FromArgb(88, 100, 118);
             sub.AutoSize = false;
@@ -856,7 +856,7 @@ namespace DshPetExtendedPatcher
             links.Location = new Point(15, 96);
             links.Size = new Size(contentWidth, 28);
             links.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-            links.Controls.Add(MakeLink("① 官方原版绿色包下载", "https://github.com/PC2005-cloud/dsh-pet/releases/tag/v0.4.14"));
+            links.Controls.Add(MakeLink("① 官方原版绿色包下载", "https://github.com/PC2005-cloud/dsh-pet/releases/tag/v0.4.15"));
             links.Controls.Add(MakeLink("② 加强补丁仓库 (dsh-pet-extended)", "https://github.com/qingtianes/dsh-pet-extended"));
             links.Controls.Add(MakeLink("③ DSH 桥插件 (dsh-pet-bridge)", "https://github.com/qingtianes/dsh-pet-bridge"));
             header.Controls.Add(links);
@@ -871,7 +871,7 @@ namespace DshPetExtendedPatcher
             body.Dock = DockStyle.Fill;
 
             Label lblDir = new Label();
-            lblDir.Text = "请选择已解压的官方 dsh-pet 0.4.14 绿色包目录（包含 dsh-pet.exe，或外层解压目录）：";
+            lblDir.Text = "请选择已解压的官方 dsh-pet 0.4.15 绿色包目录（包含 dsh-pet.exe，或外层解压目录）：";
             lblDir.AutoSize = true;
             lblDir.Location = new Point(18, 14);
             body.Controls.Add(lblDir);
@@ -896,7 +896,7 @@ namespace DshPetExtendedPatcher
             lblStatus.Size = new Size(contentWidth, 30);
             lblStatus.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             lblStatus.ForeColor = Color.FromArgb(90, 102, 120);
-            lblStatus.Text = "请选择已解压的官方 dsh-pet 0.4.14 目录。";
+            lblStatus.Text = "请选择已解压的官方 dsh-pet 0.4.15 目录。";
             body.Controls.Add(lblStatus);
 
             chkLanLauncher = new CheckBox();
@@ -951,7 +951,7 @@ namespace DshPetExtendedPatcher
             txtLog.ScrollBars = ScrollBars.Vertical;
             txtLog.BackColor = Color.White;
             txtLog.Font = new Font("Consolas", 9f);
-            txtLog.Text = "就绪。步骤：1) 下载并解压原版 dsh-pet-win-x64.zip (0.4.14)  2) 选择该目录  3) 点「安装 / 更新加强补丁」。\r\n";
+            txtLog.Text = "就绪。步骤：1) 下载并解压原版 dsh-pet-win-x64.zip (0.4.15)  2) 选择该目录  3) 点「安装 / 更新加强补丁」。\r\n";
             body.Controls.Add(txtLog);
 
             Controls.Add(body);

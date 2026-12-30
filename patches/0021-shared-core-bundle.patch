@@ -1,6 +1,6 @@
 # Patch 0021 —— 打包产物 runtime/electron-helper/shared-core.js（含右键对话收窗与 185s 超时）
 #
-# 上游版本：dsh-pet 0.4.14
+# 上游版本：dsh-pet 0.4.15
 # 落点：runtime/electron-helper/shared-core.js
 #       （由 src/shared 打包出的 classic script，Electron 直接加载它；
 #         源码侧改动在补丁 0013 的 src/shared/chat/dialog.ts + sprite/menu.js）
@@ -55,10 +55,10 @@
 #   · 网页端桌宠卡片的对话弹窗行为不变（仍等回执成功才关）
 
 diff --git a/runtime/electron-helper/shared-core.js b/runtime/electron-helper/shared-core.js
-index e1d3698..5e18eb2 100644
+index 9c183ab..dc10922 100644
 --- a/runtime/electron-helper/shared-core.js
 +++ b/runtime/electron-helper/shared-core.js
-@@ -1549,13 +1549,14 @@ function buildMenuTree(animations) {
+@@ -1570,13 +1570,14 @@ function buildMenuTree(animations) {
  	const groups = [];
  	const pools = [
  		["待机", animations.idle],
@@ -74,7 +74,7 @@ index e1d3698..5e18eb2 100644
  		children: pool.map(leaf)
  	});
  	const cats = (animations.categories ?? []).filter((c) => c.actions.length > 0);
-@@ -2775,23 +2776,22 @@ function chatDialogPosition(bounds, anchor, width, height) {
+@@ -2796,23 +2797,22 @@ function chatDialogPosition(bounds, anchor, width, height) {
  		y: Math.max(bounds.y, Math.min(anchor.y, bounds.y + bounds.h - height))
  	};
  }
@@ -100,7 +100,7 @@ index e1d3698..5e18eb2 100644
  	const o = raw;
  	if (o.ok !== true) return {
  		ok: false,
-@@ -2829,25 +2829,42 @@ function bindSend(binding) {
+@@ -2850,25 +2850,42 @@ function bindSend(binding) {
  			return;
  		}
  		const text = binding.input.value.trim();
@@ -151,7 +151,7 @@ index e1d3698..5e18eb2 100644
  	const ime = createCompositionWatch();
  	binding.input.addEventListener("compositionstart", ime.start);
  	binding.input.addEventListener("compositionend", () => ime.end(performance.now()));
-@@ -2905,31 +2922,41 @@ function mountChatDialog(opts) {
+@@ -2926,31 +2943,41 @@ function mountChatDialog(opts) {
  	const close = () => {
  		if (closed) return;
  		closed = true;
@@ -197,7 +197,7 @@ index e1d3698..5e18eb2 100644
  	window.addEventListener("resize", refreshLayout);
  	if (opts.initialImage) dom.setImageFile(opts.initialImage);
  	if (opts.initialEncoded) dom.setEncoded(opts.initialEncoded);
-@@ -3925,13 +3952,14 @@ function readAnim(leaf$1) {
+@@ -3946,13 +3973,14 @@ function readAnim(leaf$1) {
  	const url = typeof d.url === "string" && d.url ? d.url : void 0;
  	if (name === void 0 && url === void 0) return null;
  	return {
@@ -213,24 +213,42 @@ index e1d3698..5e18eb2 100644
  	if (!leaf$1.data || typeof leaf$1.data !== "object") return null;
  	const d = leaf$1.data;
  	if (d.locked === false) return { locked: false };
-@@ -3959,29 +3987,66 @@ function readSleep(leaf$1) {
+@@ -3980,39 +4008,95 @@ function readSleep(leaf$1) {
  		end: d.end
  	};
  }
  function readPosition(leaf$1) {
  	if (!leaf$1.data || typeof leaf$1.data !== "object") return null;
  	const d = leaf$1.data;
-+	if (d.mode !== "instant" && d.mode !== "spring" && d.mode !== "line") return null;
+-	if (typeof d.x !== "number" || !Number.isFinite(d.x)) return null;
+-	if (typeof d.y !== "number" || !Number.isFinite(d.y)) return null;
+ 	if (d.mode !== "instant" && d.mode !== "spring" && d.mode !== "line") return null;
+-	if (d.anim !== void 0) {
+-		if (d.mode !== "line" || typeof d.anim !== "string" || d.anim === "" || d.anim === "random") return null;
++	const rawAnim = d.anim;
++	let anim;
++	if (rawAnim !== void 0) {
++		if (typeof rawAnim !== "string" || rawAnim.trim() === "" || rawAnim === "random") return null;
++		anim = rawAnim.trim();
++	}
++	const loop = d.loop === true ? true : void 0;
++	const extra = {
++		...anim === void 0 ? {} : { anim },
++		...loop === void 0 ? {} : { loop }
++	};
 +	const relDx = typeof d.dx === "number" && Number.isFinite(d.dx) ? d.dx : void 0;
 +	const relDy = typeof d.dy === "number" && Number.isFinite(d.dy) ? d.dy : void 0;
 +	if (relDx !== void 0 && relDy !== void 0) {
-+		const relAnim = typeof d.anim === "string" && d.anim.trim() !== "" ? d.anim.trim() : void 0;
-+		const relLoop = d.loop === true ? true : void 0;
-+		const relExtra = {
-+			...relAnim === void 0 ? {} : { anim: relAnim },
-+			...relLoop === void 0 ? {} : { loop: relLoop }
-+		};
 +		if (d.mode === "line") {
++			if (anim !== void 0 && d.duration === void 0) return {
++				x: 0,
++				y: 0,
++				dx: relDx,
++				dy: relDy,
++				mode: "line",
++				duration: 0,
++				...extra
++			};
 +			if (typeof d.duration !== "number" || !Number.isFinite(d.duration) || d.duration < 0) return null;
 +			return {
 +				x: 0,
@@ -239,24 +257,41 @@ index e1d3698..5e18eb2 100644
 +				dy: relDy,
 +				mode: "line",
 +				duration: d.duration,
-+				...relExtra
++				...extra
 +			};
 +		}
-+		return {
++		if (anim !== void 0) return null;
+ 		return {
 +			x: 0,
 +			y: 0,
 +			dx: relDx,
 +			dy: relDy,
 +			mode: d.mode,
 +			duration: 0,
-+			...relExtra
++			...extra
 +		};
 +	}
- 	if (typeof d.x !== "number" || !Number.isFinite(d.x)) return null;
- 	if (typeof d.y !== "number" || !Number.isFinite(d.y)) return null;
--	if (d.mode !== "instant" && d.mode !== "spring" && d.mode !== "line") return null;
-+	const anim = typeof d.anim === "string" && d.anim.trim() !== "" ? d.anim.trim() : void 0;
-+	const loop = d.loop === true ? true : void 0;
++	if (typeof d.x !== "number" || !Number.isFinite(d.x)) return null;
++	if (typeof d.y !== "number" || !Number.isFinite(d.y)) return null;
++	if (anim !== void 0) {
++		if (d.mode !== "line") return null;
++		if (d.duration === void 0) return {
+ 			x: d.x,
+ 			y: d.y,
+ 			mode: "line",
+ 			duration: 0,
+-			anim: d.anim
++			...extra
++		};
++		if (typeof d.duration !== "number" || !Number.isFinite(d.duration) || d.duration < 0) return null;
++		return {
++			x: d.x,
++			y: d.y,
++			mode: "line",
++			duration: d.duration,
++			...extra
+ 		};
+ 	}
  	if (d.mode === "line") {
  		if (typeof d.duration !== "number" || !Number.isFinite(d.duration) || d.duration < 0) return null;
  		return {
@@ -265,8 +300,7 @@ index e1d3698..5e18eb2 100644
  			mode: "line",
 -			duration: d.duration
 +			duration: d.duration,
-+			...anim === void 0 ? {} : { anim },
-+			...loop === void 0 ? {} : { loop }
++			...extra
  		};
  	}
  	return {
@@ -275,8 +309,7 @@ index e1d3698..5e18eb2 100644
  		mode: d.mode,
 -		duration: 0
 +		duration: 0,
-+		...anim === void 0 ? {} : { anim },
-+		...loop === void 0 ? {} : { loop }
++		...extra
  	};
  }
  function readThrow(leaf$1) {

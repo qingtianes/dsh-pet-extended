@@ -1,6 +1,6 @@
 # Patch 0016 —— 桌面常驻对话框（独立窗口）
 #
-# 上游版本：dsh-pet 0.4.14
+# 上游版本：dsh-pet 0.4.15
 # 需求（主人 2026-11-13）：
 #   1. 桌面上常驻一个对话输入框：可拖动、可关闭、外观与右键「对话」那个弹窗一致。
 #      它是**独立窗口**（不是挂在宠物窗口里的 DOM）—— 挂宠物身上会跟着宠物跑。
@@ -784,7 +784,7 @@ index 0000000..40b5224
 +
 +input.focus();
 diff --git a/runtime/electron-helper/main.js b/runtime/electron-helper/main.js
-index f50eae8..9131148 100644
+index de4e7cb..c2ad785 100644
 --- a/runtime/electron-helper/main.js
 +++ b/runtime/electron-helper/main.js
 @@ -30,12 +30,13 @@ const {
@@ -801,22 +801,22 @@ index f50eae8..9131148 100644
  // 必须在首次建窗前注册；registerDefaults 只作用于本进程，不持久化用户或系统偏好。
  if (process.platform === 'darwin') {
    systemPreferences.registerDefaults({ NSScreenLayoutAdjustOnWindowMove: false });
-@@ -251,12 +252,14 @@ const petWindows = createWindows({
-   isBridge: BRIDGE,
-   openTarget: OPEN_TARGET,
+@@ -255,12 +256,14 @@ const petWindows = createWindows({
    platform: TRAY_PLATFORM,
+   alwaysOnTopEnabled: () => alwaysOnTopEnabledFromEnv(process.env.DSH_PET_ALWAYS_ON_TOP),
    shouldReassertTopmost,
    topmostLevel,
    taskbarWatchdogEnabled: taskbarWatchdogEnabledFromEnv(process.env.DSH_PET_TASKBAR_WATCHDOG),
+   showInTaskbarEnabled: () => showInTaskbarFromEnv(process.env.DSH_PET_SHOW_IN_TASKBAR),
 +  hostRequest: BRIDGE || APP_MODE ? bridge.hostRequest : null,
 +  petRoute: PET_ROUTE,
  });
- /** 托盘：显示开关与退出入口。 */
- const tray = createTray({
-   app,
-   Tray,
-   Menu,
-@@ -265,12 +268,13 @@ const tray = createTray({
+ /** 桌面「指定位置」：仅在选点期间存在的透明选点窗。 */
+ const positionPicker = createPositionPicker({
+   BrowserWindow,
+   petWindows,
+   helperDir: __dirname,
+@@ -276,12 +279,13 @@ const tray = createTray({
    callbackUrl: bridge.callbackUrl,
    isBridge: BRIDGE,
    appMode: APP_MODE,
@@ -830,7 +830,7 @@ index f50eae8..9131148 100644
  // tray.destroy() 自身已判空、兜错并置 null，这里只补「tray 还没建好」的空函数占位。
  destroyTrayIcon = tray.destroy;
  
-@@ -324,23 +328,46 @@ app.whenReady().then(() => {
+@@ -336,23 +340,47 @@ app.whenReady().then(() => {
    if (TRAY_PLATFORM.hideDock && app.dock) app.dock.hide();
  
    // 托盘：不 await（建窗与建托盘互不依赖），内部自己等 bridge 回调服务就绪
@@ -863,23 +863,24 @@ index f50eae8..9131148 100644
    powerMonitor.on('resume', reassertTaskbar);
    powerMonitor.on('unlock-screen', reassertTaskbar);
  
--  registerIpc({ ipcMain, petWindows, shell, openTarget: OPEN_TARGET, petRoute: PET_ROUTE });
+-  registerIpc({ ipcMain, petWindows, shell, openTarget: OPEN_TARGET, petRoute: PET_ROUTE, positionPicker });
 +  registerIpc({
 +    ipcMain,
 +    petWindows,
 +    shell,
 +    openTarget: OPEN_TARGET,
 +    petRoute: PET_ROUTE,
++    positionPicker,
 +    hostRequest: BRIDGE || APP_MODE ? bridge.hostRequest : null,
 +  });
-   createDisplaySync({ screen, petWindows, dpi });
+   createDisplaySync({ screen, petWindows, dpi, onDisplaysChanged: () => positionPicker.cancelActive() });
  
    // 冒烟自检（默认关闭）：DSH_PET_SMOKE=1 时延时截图到 DSH_PET_SMOKE_OUT 后退出，
    // 用于验证窗口/渲染/动画链路。
    if (process.env.DSH_PET_SMOKE === '1') {
      runSmokeCheck({
 diff --git a/runtime/electron-helper/main/windows.js b/runtime/electron-helper/main/windows.js
-index 845049e..1e287ce 100644
+index 211d8ab..45ac01e 100644
 --- a/runtime/electron-helper/main/windows.js
 +++ b/runtime/electron-helper/main/windows.js
 @@ -4,12 +4,19 @@
@@ -902,13 +903,13 @@ index 845049e..1e287ce 100644
  const { TASKBAR_WATCHDOG_TICK_MS, shouldRunTaskbarWatchdog } = require('../taskbar-watchdog.js');
  
  /** 兜底通道的光标轮询间隔（ms）。 */
-@@ -41,12 +48,14 @@ function createWindows({
-   isBridge,
-   openTarget,
+@@ -45,12 +52,14 @@ function createWindows({
    platform,
    shouldReassertTopmost,
+   alwaysOnTopEnabled,
    topmostLevel,
    taskbarWatchdogEnabled,
+   showInTaskbarEnabled,
 +  hostRequest = null,
 +  petRoute = '/dsh-pet-7340',
  }) {
@@ -917,11 +918,11 @@ index 845049e..1e287ce 100644
    /** win.id -> 上一次请求的内容区矩形（"x,y,w,h"）：pet:set-bounds 的去重基准 */
    const lastRequestedBounds = new Map();
    /** win.id -> 最近一次设定给窗口的内容区矩形（异步 setContentBounds 尚未回读前供 ShapeInput 即时换算） */
-@@ -224,12 +233,13 @@ function createWindows({
- 
-   /** 启动任务栏看门狗：仅 Windows 且总开关开启；重复调用无副作用。 */
-   function startTaskbarWatchdog() {
-     if (taskbarWatchdogTimer || !shouldRunTaskbarWatchdog(process.platform, taskbarWatchdogEnabled)) return;
+@@ -234,12 +243,13 @@ function createWindows({
+       showInTaskbarEnabled() ||
+       !shouldRunTaskbarWatchdog(process.platform, taskbarWatchdogEnabled)
+     )
+       return;
      taskbarWatchdogTimer = setInterval(() => {
        for (const win of windows.values()) reassertTaskbar(win);
 +      reassertTaskbar(chatBoxWindow); // 常驻对话框不在 windows 表里（见 chatBoxWindow），单独重申；null 时内部跳过
@@ -931,7 +932,7 @@ index 845049e..1e287ce 100644
  
    /** 停止看门狗：进程退出前调用，避免定时器拖住退出。 */
    function stopTaskbarWatchdog() {
-@@ -313,21 +323,164 @@ function createWindows({
+@@ -323,23 +333,166 @@ function createWindows({
          paintWhenInitiallyHidden: false,
          spellcheck: false,
        },
@@ -1080,10 +1081,12 @@ index 845049e..1e287ce 100644
 +  }
 +
    /** 一只宠物一个窗口；返回窗口，泵与清理都在这里装好。 */
-   function createPetWindow(pet, geo, scale) {
-     const win = new BrowserWindow(windowOptions(petWindowSize(pet.size * scale), geo.hull));
-     win.setAlwaysOnTop(true, topmostLevel(process.platform));
-     win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+   function createPetWindow(pet, geo, scale, alwaysOnTop, showInTaskbar) {
+     const win = new BrowserWindow(windowOptions(petWindowSize(pet.size * scale), geo.hull, alwaysOnTop, showInTaskbar));
+     if (alwaysOnTop) {
+       win.setAlwaysOnTop(true, topmostLevel(process.platform));
+       win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+     }
      // 被遮挡的窗口默认暂停渲染，表现成「消失」；关掉后台节流让它持续渲染
      win.webContents.setBackgroundThrottling(false);
      // 屏蔽 Electron 默认右键菜单：右键菜单由渲染端统一自绘，绝无双菜单
@@ -1093,32 +1096,32 @@ index 845049e..1e287ce 100644
      // 页面级缩放与渲染端 CONFIG.scale 同源；show:false 的窗口 zoomFactor 不生效，须加载后设置
      win.webContents.on('did-finish-load', () => win.webContents.setZoomFactor(scale));
      setWindowIgnore(win, true);
-     const resyncShape = () => syncWindowShape(win, { reset: true });
-     const resyncAndTopmost = () => {
-       resyncShape();
-@@ -407,12 +560,21 @@ function createWindows({
- 
-   /** 按 DSH_PET_PETS 建齐所有窗口。 */
+     /**
+      * Windows 10 的非置顶透明分层窗首次显示会被合成成一整块白色，直到一次分层属性变化迫使 DWM 重合成。
+      * 走穿透的唯一出口翻转再恢复，最终状态不变；默认置顶与其它平台不做这次额外切换。
+@@ -435,12 +588,21 @@ function createWindows({
    function createPetWindows() {
      const geo = deskGeometry();
      const scale = dpi.petScale();
-     for (const pet of petsFromEnv()) windows.set(pet.id, createPetWindow(pet, geo, scale));
-+  // 独立常驻对话框：按配置决定建不建（异步，不阻塞宠物窗口）
-+  void syncChatBoxWindow(geo);
-+  // 之后每 5 秒对一次：用户在设置页改开关不用重启桌宠，窗口自己出现/消失
-+  if (chatBoxTimer === null) {
-+    chatBoxTimer = setInterval(() => {
-+      void syncChatBoxWindow(deskGeometry());
-+    }, 5000);
-+    chatBoxTimer.unref?.();
-+  }
+     const alwaysOnTop = alwaysOnTopEnabled();
+     const showInTaskbar = showInTaskbarEnabled();
+     for (const pet of petsFromEnv()) windows.set(pet.id, createPetWindow(pet, geo, scale, alwaysOnTop, showInTaskbar));
++    // 独立常驻对话框：按配置决定建不建（异步，不阻塞宠物窗口）
++    void syncChatBoxWindow(geo);
++    // 之后每 5 秒对一次：用户在设置页改开关不用重启桌宠，窗口自己出现/消失
++    if (chatBoxTimer === null) {
++      chatBoxTimer = setInterval(() => {
++        void syncChatBoxWindow(deskGeometry());
++      }, 5000);
++      chatBoxTimer.unref?.();
++    }
      startTaskbarWatchdog();
    }
  
    /**
     * 关掉当前全部宠物窗口。
     *
-@@ -426,28 +588,54 @@ function createWindows({
+@@ -454,28 +616,54 @@ function createWindows({
        } catch (e) {
          console.error('[dsh-pet-desktop-helper] window destroy failed:', String(e && e.message ? e.message : e));
        }
@@ -1174,7 +1177,7 @@ index 845049e..1e287ce 100644
    };
  }
 diff --git a/runtime/electron-helper/preload.js b/runtime/electron-helper/preload.js
-index cf04a55..197df77 100644
+index 19ba90c..530c779 100644
 --- a/runtime/electron-helper/preload.js
 +++ b/runtime/electron-helper/preload.js
 @@ -38,12 +38,25 @@ contextBridge.exposeInMainWorld('petBridge', {
@@ -1237,16 +1240,16 @@ index cf04a55..197df77 100644
    onPointerLeft(cb) {
      ipcRenderer.on('pet:pointer-left', () => cb());
    },
- });
+   // 「指定位置」选点：宠物窗向主进程请求打开临时透明选点窗，结果由主进程回传宠物窗。
 diff --git a/src/client/settings.ts b/src/client/settings.ts
-index b4167a9..7b11475 100644
+index 214f69c..3de8b01 100644
 --- a/src/client/settings.ts
 +++ b/src/client/settings.ts
-@@ -229,12 +229,14 @@ export function makePetConfigSection(
-     // 对话动作联动开关（全局）：同上，随「保存」一起提交；初值仅占位，加载成功后由成品值覆盖。
-     const [chatAnimation, setChatAnimation] = useState(true);
-     // 抛掷锁定开关（全局）：切换只改本地状态，随「保存」一起提交。
-     const [confineScreen, setConfineScreen] = useState(false);
+@@ -235,12 +235,14 @@ export function makePetConfigSection(
+     // 桌面窗口置顶开关（全局）：false 时允许其他应用遮挡；随「保存」提交并重建窗口。
+     const [alwaysOnTop, setAlwaysOnTop] = useState(true);
+     // 在任务栏显示桌宠窗口（全局）：默认关闭；Windows 10 直播/录屏捕获需要时开启，随「保存」提交并重建窗口。
+     const [showInTaskbar, setShowInTaskbar] = useState(false);
      // 系统托盘开关（全局）：随「保存」一起提交；宿主半侧据此决定建不建托盘、没桌面宠物时还值不值得常驻 Helper。
      const [trayEnabled, setTrayEnabled] = useState(true);
 +    // [PATCH 0016] 桌面常驻对话框开关（全局）：随「保存」一起提交。
@@ -1257,12 +1260,12 @@ index b4167a9..7b11475 100644
      const [voiceName, setVoiceName] = useState('');
      // 播放音量（全局系数 0–1）：初值 1 是内置默认（最大音量），加载后由成品值覆盖。
      const [voiceVolume, setVoiceVolume] = useState(1);
-@@ -297,12 +299,13 @@ export function makePetConfigSection(
-         if (patch.menu !== undefined) setMenu(patch.menu);
-         if (patch.whisperImageEnabled !== undefined) setWhisperImage(patch.whisperImageEnabled);
+@@ -305,12 +307,13 @@ export function makePetConfigSection(
          if (patch.chatImageEnabled !== undefined) setChatImage(patch.chatImageEnabled);
          if (patch.chatAnimationEnabled !== undefined) setChatAnimation(patch.chatAnimationEnabled);
          if (patch.confineToScreen !== undefined) setConfineScreen(patch.confineToScreen);
+         if (patch.alwaysOnTop !== undefined) setAlwaysOnTop(patch.alwaysOnTop);
+         if (patch.showInTaskbar !== undefined) setShowInTaskbar(patch.showInTaskbar);
          if (patch.trayEnabled !== undefined) setTrayEnabled(patch.trayEnabled);
 +        setAlwaysShowChatBox(patch.alwaysShowChatBox === true);
          if (patch.voiceEnabled !== undefined) setVoiceEnabled(patch.voiceEnabled);
@@ -1271,12 +1274,12 @@ index b4167a9..7b11475 100644
          if (patch.voiceWhisperEnabled !== undefined) setVoiceWhisperEnabled(patch.voiceWhisperEnabled);
          if (patch.voiceTodoEnabled !== undefined) setVoiceTodoEnabled(patch.voiceTodoEnabled);
          if (patch.voiceNotifyEnabled !== undefined) setVoiceNotifyEnabled(patch.voiceNotifyEnabled);
-@@ -374,12 +377,13 @@ export function makePetConfigSection(
-       notifyWhenFocused,
-       clickSoundEnabled: clickSound,
+@@ -384,12 +387,13 @@ export function makePetConfigSection(
        nameTooltipEnabled: nameTooltip,
        automationSilent,
        confineToScreen: confineScreen,
+       alwaysOnTop,
+       showInTaskbar,
        trayEnabled,
 +      alwaysShowChatBox,
      };
@@ -1285,12 +1288,12 @@ index b4167a9..7b11475 100644
        chatImageEnabled: chatImage,
        chatAnimationEnabled: chatAnimation,
      };
-@@ -391,12 +395,13 @@ export function makePetConfigSection(
-       notifyWhenFocused: setNotifyWhenFocused,
-       clickSoundEnabled: setClickSound,
+@@ -403,12 +407,13 @@ export function makePetConfigSection(
        nameTooltipEnabled: setNameTooltip,
        automationSilent: setAutomationSilent,
        confineToScreen: setConfineScreen,
+       alwaysOnTop: setAlwaysOnTop,
+       showInTaskbar: setShowInTaskbar,
        trayEnabled: setTrayEnabled,
 +      alwaysShowChatBox: setAlwaysShowChatBox,
        whisperImageEnabled: setWhisperImage,
@@ -1299,12 +1302,12 @@ index b4167a9..7b11475 100644
      };
      const setGlobalFlag = (key: GlobalFlagKey, value: boolean): void => flagSetters[key](value);
      const setChatFlag = (key: ChatFlagKey, value: boolean): void => flagSetters[key](value);
-@@ -431,12 +436,13 @@ export function makePetConfigSection(
-         menu,
-         whisperImageEnabled: whisperImage,
+@@ -445,12 +450,13 @@ export function makePetConfigSection(
          chatImageEnabled: chatImage,
          chatAnimationEnabled: chatAnimation,
          confineToScreen: confineScreen,
+         alwaysOnTop,
+         showInTaskbar,
          trayEnabled,
 +        alwaysShowChatBox,
          voiceEnabled,
@@ -1313,12 +1316,12 @@ index b4167a9..7b11475 100644
          voiceVolume,
          voiceWhisperEnabled,
          voiceTodoEnabled,
-@@ -502,12 +508,13 @@ export function makePetConfigSection(
-         setNotifyWhenFocused(next.notifyWhenFocused);
-         setClickSound(next.clickSoundEnabled);
+@@ -518,12 +524,13 @@ export function makePetConfigSection(
          setNameTooltip(next.nameTooltipEnabled);
          setAutomationSilent(next.automationSilent);
          setConfineScreen(next.confineToScreen);
+         setAlwaysOnTop(next.alwaysOnTop);
+         setShowInTaskbar(next.showInTaskbar);
          setTrayEnabled(next.trayEnabled);
 +        setAlwaysShowChatBox(next.alwaysShowChatBox);
        }, next);
@@ -1327,12 +1330,12 @@ index b4167a9..7b11475 100644
      // 语音播报卡：卡里的字段名与配置字段不同名，逐项摊开。
      const resetVoice = (next: VoiceCardDefaults): void => {
        resetCard(
-@@ -603,12 +610,13 @@ export function makePetConfigSection(
-             notifyWhenFocused: defaults.notifyWhenFocused ?? globalFlags.notifyWhenFocused,
-             clickSoundEnabled: defaults.clickSoundEnabled ?? globalFlags.clickSoundEnabled,
+@@ -621,12 +628,13 @@ export function makePetConfigSection(
              nameTooltipEnabled: defaults.nameTooltipEnabled ?? globalFlags.nameTooltipEnabled,
              automationSilent: defaults.automationSilent ?? globalFlags.automationSilent,
              confineToScreen: defaults.confineToScreen ?? globalFlags.confineToScreen,
+             alwaysOnTop: defaults.alwaysOnTop ?? globalFlags.alwaysOnTop,
+             showInTaskbar: defaults.showInTaskbar ?? globalFlags.showInTaskbar,
              trayEnabled: defaults.trayEnabled ?? globalFlags.trayEnabled,
 +            alwaysShowChatBox: defaults.alwaysShowChatBox ?? false,
            };
@@ -1342,15 +1345,15 @@ index b4167a9..7b11475 100644
          : {
              enabled: defaults.voiceEnabled ?? voiceEnabled,
 diff --git a/src/client/settings/config/http.test.ts b/src/client/settings/config/http.test.ts
-index f1b819e..58d5e70 100644
+index 705b252..2d7a4c3 100644
 --- a/src/client/settings/config/http.test.ts
 +++ b/src/client/settings/config/http.test.ts
-@@ -230,12 +230,13 @@ describe('buildSaveBody —— 请求体字段', () => {
-       menu: [],
-       whisperImageEnabled: false,
+@@ -232,12 +232,13 @@ describe('buildSaveBody —— 请求体字段', () => {
        chatImageEnabled: false,
        chatAnimationEnabled: false,
        confineToScreen: false,
+       alwaysOnTop: true,
+       showInTaskbar: true,
        trayEnabled: true,
 +      alwaysShowChatBox: false,
        voiceEnabled: true,
@@ -1359,13 +1362,13 @@ index f1b819e..58d5e70 100644
        physics: {},
        whisperModel: { provider: '', model: '' },
        chatModel: { provider: '', model: '' },
-@@ -243,12 +244,13 @@ describe('buildSaveBody —— 请求体字段', () => {
-       chatImageLimit: 10,
+@@ -246,12 +247,13 @@ describe('buildSaveBody —— 请求体字段', () => {
        notePanelScale: 1,
        font: {},
        animationWeights: { idle: 10, turn: 5, move: 5 },
      } as unknown as SaveFields;
      assert.deepEqual(Object.keys(buildSaveBody(fields)).sort(), [
+       'alwaysOnTop',
 +      'alwaysShowChatBox',
        'animationWeights',
        'automationSilent',
@@ -1374,15 +1377,15 @@ index f1b819e..58d5e70 100644
        'chatImageEnabled',
        'chatImageLimit',
 diff --git a/src/client/settings/config/http.ts b/src/client/settings/config/http.ts
-index fb9ff09..8db316e 100644
+index 9ed3699..59d1151 100644
 --- a/src/client/settings/config/http.ts
 +++ b/src/client/settings/config/http.ts
-@@ -45,12 +45,14 @@ export interface SaveFields {
-   whisperImageEnabled: boolean;
-   chatImageEnabled: boolean;
-   /** 对话动作联动开关。 */
-   chatAnimationEnabled: boolean;
+@@ -49,12 +49,14 @@ export interface SaveFields {
    confineToScreen: boolean;
+   /** 桌面宠物窗口置顶开关：false = 允许其他窗口遮挡。 */
+   alwaysOnTop: boolean;
+   /** 在任务栏显示桌宠窗口：false（默认）= 隐藏任务栏按钮，true = 保留（Windows 10 直播/录屏捕获需要）。 */
+   showInTaskbar: boolean;
    trayEnabled: boolean;
 +  /** 桌面常驻对话框开关。 */
 +  alwaysShowChatBox: boolean;
@@ -1392,12 +1395,12 @@ index fb9ff09..8db316e 100644
    voiceName?: string;
    /** 播放音量系数：0–1 的小数，1 = 最大音量，0 = 静音。 */
    voiceVolume: number;
-@@ -104,12 +106,13 @@ export function buildSaveBody(fields: SaveFields): Record<string, unknown> {
-     menu: fields.menu,
-     whisperImageEnabled: fields.whisperImageEnabled,
+@@ -110,12 +112,13 @@ export function buildSaveBody(fields: SaveFields): Record<string, unknown> {
      chatImageEnabled: fields.chatImageEnabled,
      chatAnimationEnabled: fields.chatAnimationEnabled,
      confineToScreen: fields.confineToScreen,
+     alwaysOnTop: fields.alwaysOnTop,
+     showInTaskbar: fields.showInTaskbar,
      trayEnabled: fields.trayEnabled,
 +    alwaysShowChatBox: fields.alwaysShowChatBox,
      voiceEnabled: fields.voiceEnabled,
@@ -1407,7 +1410,7 @@ index fb9ff09..8db316e 100644
      voiceTodoEnabled: fields.voiceTodoEnabled,
      voiceNotifyEnabled: fields.voiceNotifyEnabled,
 diff --git a/src/client/settings/config/read.ts b/src/client/settings/config/read.ts
-index 2392090..7f828ea 100644
+index d18876a..dc0d1c6 100644
 --- a/src/client/settings/config/read.ts
 +++ b/src/client/settings/config/read.ts
 @@ -19,12 +19,13 @@ export interface MainConfigPatch {
@@ -1424,7 +1427,7 @@ index 2392090..7f828ea 100644
    /** 自动化任务静默；缺省表示这次响应里没有可信值。 */
    automationSilent?: boolean;
    /** 一级右键菜单的选显与顺序；缺省或空数组表示默认。 */
-@@ -113,12 +114,13 @@ export function readMainConfig(merged: MergedConfig): MainConfigPatch | null {
+@@ -117,12 +118,13 @@ export function readMainConfig(merged: MergedConfig): MainConfigPatch | null {
      // 位置深拷贝：编辑列表与容器手里的成品列表必须是两份数据。
      pets: pets.map((pet) => ({ ...pet, position: { ...pet.position } })),
    };
@@ -1439,15 +1442,15 @@ index 2392090..7f828ea 100644
    if (Array.isArray(main.menu)) {
      patch.menu = main.menu.filter((item): item is string => typeof item === 'string');
 diff --git a/src/client/settings/global-card.test.ts b/src/client/settings/global-card.test.ts
-index 7fb912f..34679c5 100644
+index cde8ce6..e07a70b 100644
 --- a/src/client/settings/global-card.test.ts
 +++ b/src/client/settings/global-card.test.ts
-@@ -31,12 +31,13 @@ const allOff: GlobalFlags = {
-   notifyWhenFocused: false,
-   clickSoundEnabled: false,
+@@ -33,12 +33,13 @@ const allOff: GlobalFlags = {
    nameTooltipEnabled: false,
    automationSilent: false,
    confineToScreen: false,
+   alwaysOnTop: false,
+   showInTaskbar: false,
    trayEnabled: false,
 +  alwaysShowChatBox: false,
  };
@@ -1456,31 +1459,31 @@ index 7fb912f..34679c5 100644
  const boxes = (tree: unknown): Node[] => flatten(tree).filter((node) => node.tag === 'input');
  
  describe('GlobalCard —— 全局开关卡', () => {
-@@ -44,16 +45,16 @@ describe('GlobalCard —— 全局开关卡', () => {
+@@ -46,16 +47,16 @@ describe('GlobalCard —— 全局开关卡', () => {
      const tree = GlobalCard({
        busy: false,
        values: { ...allOff, notificationsEnabled: true, trayEnabled: true },
        onChange: () => {},
      } as never);
      const found = boxes(tree);
--    assert.equal(found.length, 7);
-+    assert.equal(found.length, 8);
+-    assert.equal(found.length, 9);
++    assert.equal(found.length, 10);
      assert.deepEqual(
        found.map((box) => box.props.checked),
--      [true, false, false, false, false, false, true],
-+      [true, false, false, false, false, false, true, false],
+-      [true, false, false, false, false, false, false, false, true],
++      [true, false, false, false, false, false, false, false, true, false],
      );
    });
  
    test('每个开关回传自己的配置字段名', () => {
      const seen: Array<[string, boolean]> = [];
      const tree = GlobalCard({
-@@ -71,12 +72,13 @@ describe('GlobalCard —— 全局开关卡', () => {
-         'notifyWhenFocused',
+@@ -75,12 +76,13 @@ describe('GlobalCard —— 全局开关卡', () => {
          'clickSoundEnabled',
          'nameTooltipEnabled',
-         'automationSilent',
          'confineToScreen',
+         'alwaysOnTop',
+         'showInTaskbar',
          'trayEnabled',
 +        'alwaysShowChatBox',
        ],
@@ -1489,17 +1492,40 @@ index 7fb912f..34679c5 100644
        seen.every(([, value]) => value === true),
        '回传的必须是布尔值，不是事件对象',
      );
+@@ -100,20 +102,20 @@ describe('GlobalCard —— 全局开关卡', () => {
+     assert.deepEqual(
+       groupNodes.map((group) => group.props['aria-label']),
+       ['globalGroupNotify', 'globalGroupInteraction', 'globalGroupDesktop'],
+     );
+     assert.deepEqual(
+       groupNodes.map((group) => flatten(group).filter((node) => node.tag === 'input').length),
+-      [3, 2, 4],
++      [3, 2, 5],
+     );
+     assert.deepEqual(
+       groupNodes.map((group) => {
+         const items = flatten(group).find((node) => node.props.className === 'dsh-pet-cfg__globalItems');
+         return items === undefined ? -1 : flatten(items).filter((node) => node.tag === 'input').length;
+       }),
+-      [3, 2, 4],
++      [3, 2, 5],
+     );
+     assert.deepEqual(
+       groupNodes.map(
+         (group) =>
+           flatten(group).find((node) => node.props.className === 'dsh-pet-cfg__globalGroupTitle')?.props.children,
+       ),
 diff --git a/src/client/settings/global-card.ts b/src/client/settings/global-card.ts
-index ee93fc9..7b1e743 100644
+index 696e03b..8a37952 100644
 --- a/src/client/settings/global-card.ts
 +++ b/src/client/settings/global-card.ts
-@@ -14,13 +14,14 @@ export type GlobalFlagKey =
-   | 'notificationsEnabled'
-   | 'notifyWhenFocused'
+@@ -16,13 +16,14 @@ export type GlobalFlagKey =
    | 'clickSoundEnabled'
    | 'nameTooltipEnabled'
    | 'automationSilent'
    | 'confineToScreen'
+   | 'alwaysOnTop'
+   | 'showInTaskbar'
 -  | 'trayEnabled';
 +  | 'trayEnabled'
 +  | 'alwaysShowChatBox';
@@ -1509,41 +1535,41 @@ index ee93fc9..7b1e743 100644
  
  /** 全局开关卡的输入。 */
  export interface GlobalCardProps {
-@@ -42,12 +43,13 @@ const TOGGLES: Array<{ key: GlobalFlagKey; label: string }> = [
-   { key: 'notifyWhenFocused', label: 'notifyWhenFocusedToggle' },
-   { key: 'clickSoundEnabled', label: 'clickSoundToggle' },
-   { key: 'nameTooltipEnabled', label: 'nameTooltipToggle' },
-   { key: 'automationSilent', label: 'automationSilentToggle' },
-   { key: 'confineToScreen', label: 'confineToggle' },
-   { key: 'trayEnabled', label: 'trayToggle' },
-+  { key: 'alwaysShowChatBox', label: 'chatBoxToggle' },
+@@ -62,12 +63,13 @@ const GROUPS: ReadonlyArray<{
+     title: 'globalGroupDesktop',
+     toggles: [
+       { key: 'confineToScreen', label: 'confineToggle' },
+       { key: 'alwaysOnTop', label: 'alwaysOnTopToggle' },
+       { key: 'showInTaskbar', label: 'showInTaskbarToggle' },
+       { key: 'trayEnabled', label: 'trayToggle' },
++      { key: 'alwaysShowChatBox', label: 'chatBoxToggle' },
+     ],
+   },
  ];
  
  /**
   * 造全局开关卡。
-  *
-  * @param rt - 注入的 react 能力与翻译函数。
 diff --git a/src/client/settings/locales/de.ts b/src/client/settings/locales/de.ts
-index 6a6c9c5..efc87e0 100644
+index efa1b9b..acd26f9 100644
 --- a/src/client/settings/locales/de.ts
 +++ b/src/client/settings/locales/de.ts
-@@ -163,12 +163,15 @@ export const de: Record<Key, string> = {
-   chatAnimationToggleHint:
-     'Wenn an, enthält die Chat-Anfrage die Liste der spielbaren Animationen (alle Aktionen unter animations.categories): Hält das Modell die Zeile für eine tatsächliche Aufführung, spielt das Pet sie sofort; sonst antwortet es nur mit Text. Token: Jede Nachricht führt die ganze Liste mit; aus = es wird nichts angehängt. Globaler Standard für alle Pets (ein Pet-Pack kann ihn in seiner eigenen Konfigurationsdatei überschreiben).',
-   confineToggle: 'Auf aktuellen Bildschirm begrenzen',
-   confineToggleHint:
-     'Mehrere Monitore: Wenn an, bleibt das Pet auf dem Bildschirm, auf dem es sich gerade befindet – ein geworfenes Pet prallt nur innerhalb des Bildschirms ab, auf dem es losgelassen wurde (Bildschirmfugen wirken als Wände, es fliegt nicht zum Nachbarmonitor), und autonomes Umherlaufen bleibt auf dem aktuellen Bildschirm (ein Schritt über die Fuge wird einfach verworfen). Aus = Überqueren der Bildschirme wie gewohnt. Nur Desktop-Modus – das Browser-Overlay bleibt ohnehin im Viewport.',
+@@ -151,12 +151,15 @@ export const de: Record<Key, string> = {
+   alwaysOnTopToggle: 'Immer im Vordergrund',
+   alwaysOnTopToggleHint: 'Wenn aktiv, liegt das Fenster über anderen; aus = kann es normal verdeckt werden.',
+   showInTaskbarToggle: 'In der Taskleiste anzeigen',
+   showInTaskbarToggleHint:
+     'Zeigt Desktop-Pet-Fenster in der Taskleiste. Windows-10-Capture-Programme benötigen die Taskleisten-Schaltfläche zum Aufnehmen; ohne Bedarf ausgeschaltet lassen.',
    trayToggle: 'System-Tray',
 +  chatBoxToggle: 'Immer sichtbares Chat-Feld',
 +  chatBoxToggleHint:
 +    'Zeigt ein verschiebbares eigenständiges Chat-Eingabefeld dauerhaft auf dem Desktop an; ein Klick auf × oben rechts schließt es und deaktiviert diesen Schalter. Nur Desktop-Modus.',
    trayToggleHint:
-     'Zeigt im Desktop-Modus ein Tray-Symbol (Windows: Infobereich, macOS: Menüleiste). Es listet alle Pets der Konfiguration und schaltet die Anzeige um – auch für Pets, die gerade nicht auf dem Desktop sind und kein Fenster zum Rechtsklicken haben. Ohne Tray lässt sich ein Pet nur über den Browser (Einstellungsseite oder Rechtsklick auf das Web-Pet) zurück auf den Desktop holen. Windows blendet das Symbol ohnehin in die „ausgeblendeten Symbole" aus. Nur Desktop-Modus.',
+     'Zeigt ein Symbol im System-Tray, mit dem sich die Anzeigeposition der Pets umschalten lässt. Wird kein Pet auf dem Desktop angezeigt, startet der Tray nach einem Neustart von DSH nicht; unter „Anzeige“ muss mindestens ein Pet wieder angezeigt werden.',
    voiceTitle: 'Sprachausgabe',
-   voiceHint:
-     'Vier Schalter und eine Stimme: Jede Art von Sprachausgabe hat ihren eigenen Schalter, keiner hängt von einem anderen ab. Standardmäßig alle aus; wird beim „Speichern" in die Benutzerkonfiguration geschrieben (kein sofortiges Schreiben).',
+   voiceHint: 'Vier Spracharten mit eigenen Schaltern; Stimme und Lautstärke gelten für alle.',
    voiceEnabled: 'Manuelles Flüstern sprechen',
-@@ -344,12 +347,14 @@ export const de: Record<Key, string> = {
+   voiceEnabledHint: 'Liest manuell ausgelöste Flüstersätze und Chat-Antworten vor.',
+@@ -301,12 +304,14 @@ export const de: Record<Key, string> = {
      'Plugin-Benutzerdaten: eigene Konfiguration main-config.jsonc, Chat-Gedächtnis memory.json, eigene Animations-Assets main-animation/, Datei-Pets pet/',
    'storage.electron':
      'Electron-Laufzeit für das Desktop-Pet (groß; wird beim nächsten Start des Desktop-Modus automatisch neu heruntergeladen)',
@@ -1559,26 +1585,26 @@ index 6a6c9c5..efc87e0 100644
      '1. Zuerst DSH beenden (das Desktop-Pet beendet sich mit); die obigen Dateien nicht löschen, während das Pet läuft.',
    uninstallStep2:
 diff --git a/src/client/settings/locales/es.ts b/src/client/settings/locales/es.ts
-index f95e55f..5cdb353 100644
+index 59cad1b..971c876 100644
 --- a/src/client/settings/locales/es.ts
 +++ b/src/client/settings/locales/es.ts
-@@ -166,12 +166,15 @@ export const es: Record<Key, string> = {
-   chatAnimationToggleHint:
-     'Cuando está activado, la petición de chat lleva la lista de animaciones que se pueden representar (todas las acciones de animations.categories): si el modelo considera que la frase realmente representa una, la mascota la ejecuta en el acto; si no, responde solo con texto. Tokens: cada mensaje lleva la lista completa; desactivado no se adjunta nada. Valor predeterminado global para todas las mascotas (un pet pack puede sobrescribirlo en su propio archivo de configuración).',
-   confineToggle: 'Limitar a la pantalla actual',
-   confineToggleHint:
-     'Varios monitores: cuando está activado, la mascota solo se mueve dentro de la pantalla en la que está: una mascota lanzada rebota únicamente dentro de la pantalla donde se soltó (las uniones entre pantallas actúan como muros, así que nunca vuela al monitor vecino), y el vagabundeo autónomo solo camina dentro de la pantalla actual (el paso que cruzaría la unión se cancela). Desactívalo para permitir vuelos y caminatas entre pantallas. Solo afecta al modo escritorio: el overlay del navegador ya se queda dentro del viewport.',
+@@ -157,12 +157,15 @@ export const es: Record<Key, string> = {
+   alwaysOnTopToggleHint:
+     'Activado, está por encima de otras ventanas; desactivado, puede quedar tapada con normalidad.',
+   showInTaskbarToggle: 'Mostrar en la barra de tareas',
+   showInTaskbarToggleHint:
+     'Muestra las ventanas de las mascotas en la barra de tareas. Las aplicaciones de captura de Windows 10 necesitan ese botón; no hace falta activarlo si no lo usas.',
    trayToggle: 'Bandeja del sistema',
 +  chatBoxToggle: 'Caja de chat siempre visible',
 +  chatBoxToggleHint:
 +    'Mantiene una ventana independiente y arrastrable de entrada de chat en el escritorio; hacer clic en la × superior derecha la cierra y desactiva este interruptor. Solo afecta al modo escritorio.',
    trayToggleHint:
-     'Muestra un icono en la bandeja (área de notificaciones en Windows, barra de menús en macOS) cuando el modo escritorio está activo. Lista todas las mascotas de la configuración y alterna cada una entre escritorio y web/ninguno, incluidas las que ahora no están en el escritorio y no tienen ventana donde hacer clic derecho. Con esto desactivado, para devolver una mascota al escritorio hay que abrir el navegador (la página de configuración o el clic derecho sobre la mascota web). Windows ya oculta los iconos de terceros en «iconos ocultos». Solo afecta al modo escritorio.',
+     'Muestra un icono en la bandeja del sistema para cambiar la ubicación de cada mascota. Si no se muestra ninguna mascota en el escritorio, la bandeja no se iniciará al reiniciar DSH; restablece la visualización de al menos una mascota en «Visualización».',
    voiceTitle: 'Voz',
-   voiceHint:
-     'Cuatro interruptores y una voz: cada tipo de locución tiene su propio interruptor y ninguno depende de otro. Todo desactivado por defecto; se escribe en la configuración del usuario al "Guardar" (nunca al instante).',
+   voiceHint: 'Los cuatro tipos de voz tienen su propio interruptor y comparten la voz y el volumen.',
    voiceEnabled: 'Locutar susurros manuales',
-@@ -349,12 +352,14 @@ export const es: Record<Key, string> = {
+   voiceEnabledHint: 'Lee en voz alta los susurros manuales y las respuestas del chat.',
+@@ -309,12 +312,14 @@ export const es: Record<Key, string> = {
    'storage.electron':
      'Runtime de Electron que usa la mascota de escritorio (grande; se vuelve a descargar automáticamente la próxima vez que se active el modo escritorio)',
    'storage.desktopCache':
@@ -1594,26 +1620,26 @@ index f95e55f..5cdb353 100644
      '1. Cierra DSH primero (la mascota de escritorio se cierra con él); no borres estos archivos mientras la mascota esté en ejecución.',
    uninstallStep2:
 diff --git a/src/client/settings/locales/fr.ts b/src/client/settings/locales/fr.ts
-index c2c4a55..4207526 100644
+index e858866..4570651 100644
 --- a/src/client/settings/locales/fr.ts
 +++ b/src/client/settings/locales/fr.ts
-@@ -164,12 +164,15 @@ export const fr: Record<Key, string> = {
-   chatAnimationToggleHint:
-     "Une fois activé, la requête de discussion transporte la liste des animations jouables (toutes les actions de animations.categories) : si le modèle estime que la réplique joue réellement l'une d'elles, le compagnon la joue immédiatement ; sinon il répond seulement en texte. Tokens : chaque message transporte toute la liste ; désactivé, rien n'est ajouté. Valeur par défaut globale pour tous les compagnons (un pet pack peut la surcharger dans son propre fichier de configuration).",
-   confineToggle: "Limiter à l'écran actuel",
-   confineToggleHint:
-     "Multi-écrans : une fois activé, le compagnon reste sur l'écran où il se trouve — un compagnon lancé ne rebondit que sur l'écran du relâchement (les jointures d'écrans font office de murs, il ne passe pas sur l'écran voisin) et l'errance autonome ne se fait que sur l'écran actuel (tout pas qui franchirait la jointure est annulé). Désactivé, il traverse les écrans comme d'habitude. Mode bureau uniquement — l'overlay du navigateur reste de toute façon dans la zone visible.",
+@@ -155,12 +155,15 @@ export const fr: Record<Key, string> = {
+   alwaysOnTopToggleHint:
+     'Activé, le compagnon reste au-dessus des autres fenêtres ; désactivé, il peut être masqué normalement.',
+   showInTaskbarToggle: 'Afficher dans la barre des tâches',
+   showInTaskbarToggleHint:
+     'Affiche les fenêtres des compagnons dans la barre des tâches. Les logiciels de capture Windows 10 ont besoin de ce bouton ; ne l’activez pas sans ce besoin.',
    trayToggle: 'Zone de notification',
 +  chatBoxToggle: 'Champ de chat permanent',
 +  chatBoxToggleHint:
 +    'Affiche en permanence une fenêtre de saisie de chat indépendante et déplaçable sur le bureau ; cliquer sur la croix × en haut à droite la ferme et désactive cette option. Mode bureau uniquement.',
    trayToggleHint:
-     "Affiche une icône dans la zone de notification (barre de menus sur macOS) dès que le mode bureau démarre. Elle liste tous les compagnons de la configuration et permet de basculer chacun entre bureau et web / aucun — y compris ceux qui ne sont pas sur le bureau et n'ont donc aucune fenêtre à cliquer droit. Une fois désactivée, ramener un compagnon sur le bureau exige d'ouvrir le navigateur (la page de configuration, ou un clic droit sur le compagnon web). Windows range déjà ces icônes dans le panneau « icônes masquées ». Mode bureau uniquement.",
+     "Affiche une icône dans la zone de notification pour changer l'affichage de chaque compagnon. Si aucun compagnon n'est affiché sur le bureau, la zone de notification ne démarrera pas après le redémarrage de DSH ; rétablissez l'affichage d'au moins un compagnon dans « Affichage ».",
    voiceTitle: 'Synthèse vocale',
-   voiceHint:
-     "Quatre interrupteurs et une voix : chaque type de parole a son propre interrupteur, aucun ne dépend d'un autre. Tout est désactivé par défaut et écrit dans la configuration utilisateur lors de l'enregistrement (jamais immédiatement).",
+   voiceHint: 'Les quatre types de parole ont chacun leur interrupteur ; la voix et le volume sont partagés.',
    voiceEnabled: 'Lire les murmures manuels',
-@@ -349,12 +352,14 @@ export const fr: Record<Key, string> = {
+   voiceEnabledHint: 'Lit les murmures déclenchés manuellement et les réponses de discussion.',
+@@ -309,12 +312,14 @@ export const fr: Record<Key, string> = {
    'storage.electron':
      'Runtime Electron du compagnon de bureau (volumineux ; retéléchargé automatiquement au prochain démarrage du mode bureau)',
    'storage.desktopCache':
@@ -1629,26 +1655,26 @@ index c2c4a55..4207526 100644
    uninstallStep1:
      "1. Quittez d'abord DSH (le compagnon de bureau s'arrête avec lui) ; ne supprimez pas ces fichiers pendant que le compagnon tourne.",
 diff --git a/src/client/settings/locales/ja.ts b/src/client/settings/locales/ja.ts
-index e798936..729ef0d 100644
+index 38ac4b0..ff75771 100644
 --- a/src/client/settings/locales/ja.ts
 +++ b/src/client/settings/locales/ja.ts
-@@ -161,12 +161,15 @@ export const ja: Record<Key, string> = {
-   chatAnimationToggleHint:
-     'オンにすると、チャット時に演じられるアニメーション一覧（animations.categories の全アクション）をモデルに渡します。この一言が実際にその動作を演じているとモデルが判断したときだけ、ペットがその場で演じます。合うものがなければ文字だけの返答になります。トークン：メッセージごとに一覧全体を添付します。オフなら 1 つも添付しません。グローバル既定で全ペット共通（pet pack は自分の設定ファイルで上書き可）。',
-   confineToggle: '現在の画面に固定',
-   confineToggleHint:
-     'マルチディスプレイの場合：オンにすると、ペットは現在いる画面の中だけで動きます。投げたペットは離したときの画面内でだけ跳ね（画面の境目は壁として扱われ、隣の画面へは飛びません）、自動での徘徊も現在いる画面内だけを歩きます（境目を越える一歩はその場でキャンセル）。オフにすると従来どおり画面をまたいで飛んだり歩いたりします。デスクトップモードのみに影響します。ブラウザのオーバーレイは元々ビューポート内だけで動きます。',
+@@ -149,12 +149,15 @@ export const ja: Record<Key, string> = {
+   alwaysOnTopToggle: '常に最前面に表示',
+   alwaysOnTopToggleHint: 'オンにするとほかのウィンドウより前面に表示され、オフにすると通常どおり隠れます。',
+   showInTaskbarToggle: 'タスクバーに表示',
+   showInTaskbarToggleHint:
+     'デスクトップペットのウィンドウをタスクバーに表示します。Windows 10 の配信・録画ソフトでキャプチャするにはタスクバーボタンが必要です。通常はオンにする必要はありません。',
    trayToggle: 'システムトレイ',
 +  chatBoxToggle: '常駐チャット欄',
 +  chatBoxToggleHint:
 +    'デスクトップ上にドラッグ可能な独立チャット入力欄を常時表示します。右上の × をクリックすると閉じ、このスイッチもオフになります。デスクトップモードのみに影響します。',
    trayToggleHint:
-     'デスクトップモード起動後、通知領域（macOS ではメニューバー）にアイコンを常駐させ、設定に含まれるすべてのペットを一覧表示します。チェックを入れると、そのペットの表示位置を切り替えられます——現在デスクトップに表示されておらず、右クリックできるウィンドウがないペットも含みます。オフにすると、ペットをデスクトップに戻すにはブラウザで設定ページを開くか、Web 側のペットを右クリックするしかありません。Windows では元々「隠れたアイコン」に折りたたまれます。デスクトップモードのみに影響します。',
+     'システムトレイにアイコンを表示し、各ペットの表示位置を切り替えられます。どのペットもデスクトップに表示されていない場合、DSH の再起動後にトレイは起動しません。「表示位置」で少なくとも1匹をデスクトップに表示し直してください。',
    voiceTitle: '音声読み上げ',
-   voiceHint:
-     'ペットが音を出すための4つのスイッチと声質：音声の種類ごとに独立したスイッチがあり、どれも他のスイッチには従いません。デフォルトはすべてオフで、「保存」時にユーザー設定へ書き込まれます（即時書き込みはしません）。',
+   voiceHint: '4種類の音声にはそれぞれスイッチがあり、声質と音量は共通です。',
    voiceEnabled: '手動ひとりごとの読み上げ',
-@@ -337,12 +340,14 @@ export const ja: Record<Key, string> = {
+   voiceEnabledHint: '手動で実行したひとりごととチャットの返信を読み上げます。',
+@@ -296,12 +299,14 @@ export const ja: Record<Key, string> = {
    'storage.electron':
      'デスクトップペットが使う Electron ランタイム（サイズが大きい。削除すると次回デスクトップモード起動時に自動で再ダウンロードされます）',
    'storage.desktopCache':
@@ -1664,26 +1690,26 @@ index e798936..729ef0d 100644
    uninstallStep1:
      '1. まず DSH を終了します（デスクトップペットも一緒に終了します）。ペットの実行中に上記のファイルを削除しないでください。',
 diff --git a/src/client/settings/locales/pt.ts b/src/client/settings/locales/pt.ts
-index 6c84070..f5c714e 100644
+index 2d9cd51..2c9d8e8 100644
 --- a/src/client/settings/locales/pt.ts
 +++ b/src/client/settings/locales/pt.ts
-@@ -163,12 +163,15 @@ export const pt: Record<Key, string> = {
-   chatAnimationToggleHint:
-     'Quando ligado, o pedido de conversa leva a lista de animações que podem ser encenadas (todas as ações de animations.categories): se o modelo considerar que a frase realmente encena uma delas, o pet a executa na hora; caso contrário responde só com texto. Tokens: cada mensagem leva a lista inteira; desligado não acrescenta nada. Valor padrão global para todos os pets (um pet pack pode substituí-lo no próprio arquivo de configuração).',
-   confineToggle: 'Fixar na tela atual',
-   confineToggleHint:
-     'Vários monitores: quando ligado, o pet fica dentro da tela em que está — um pet arremessado quica só na tela onde foi solto (as emendas entre telas viram paredes, ele não voa para a tela vizinha), e o passeio autônomo só anda dentro da tela atual (o passo que cruzaria a emenda é cancelado). Desligado, ele cruza telas normalmente. Só afeta o modo desktop — o overlay do navegador já fica dentro da viewport.',
+@@ -151,12 +151,15 @@ export const pt: Record<Key, string> = {
+   alwaysOnTopToggle: 'Sempre visível por cima',
+   alwaysOnTopToggleHint: 'Quando ativado, fica acima das outras janelas; desativado, pode ser coberto normalmente.',
+   showInTaskbarToggle: 'Mostrar na barra de tarefas',
+   showInTaskbarToggleHint:
+     'Mostra as janelas dos pets na barra de tarefas. Programas de captura do Windows 10 precisam desse botão; não é necessário ativar sem esse uso.',
    trayToggle: 'Bandeja do sistema',
 +  chatBoxToggle: 'Caixa de chat sempre visível',
 +  chatBoxToggleHint:
 +    'Mantém uma janela independente e arrastável de entrada de chat na área de trabalho; clicar no × no canto superior direito a fecha e desativa esta opção. Só afeta o modo desktop.',
    trayToggleHint:
-     'Mostra um ícone na área de notificação (barra de menus no macOS) quando o modo desktop inicia. Ele lista todos os pets da configuração e alterna a exibição de cada um — inclusive os que estão fora do desktop agora e não têm janela para clicar com o botão direito. Sem ele, para trazer um pet de volta ao desktop é preciso abrir o navegador (a página de configuração, ou clicar com o botão direito no pet na web). O Windows já esconde ícones de terceiros na gaveta "ícones ocultos". Só afeta o modo desktop.',
+     'Mostra um ícone na bandeja do sistema para alternar a exibição de cada pet. Se nenhum pet estiver sendo exibido no desktop, a bandeja não será iniciada após reiniciar o DSH; exiba novamente pelo menos um pet em "Exibição".',
    voiceTitle: 'Voz',
-   voiceHint:
-     'Quatro interruptores e uma voz: cada tipo de fala tem o próprio interruptor e nenhum depende de outro. Tudo desligado por padrão; gravado na configuração do usuário ao "Salvar" (nunca na hora).',
+   voiceHint: 'Os quatro tipos de fala têm interruptores próprios e compartilham voz e volume.',
    voiceEnabled: 'Falar sussurros manuais',
-@@ -345,12 +348,14 @@ export const pt: Record<Key, string> = {
+   voiceEnabledHint: 'Lê em voz alta sussurros acionados manualmente e respostas da conversa.',
+@@ -300,12 +303,14 @@ export const pt: Record<Key, string> = {
    'storage.electron':
      'Runtime Electron usado pelo pet do desktop (grande; é baixado de novo automaticamente na próxima vez que o modo desktop iniciar)',
    'storage.desktopCache':
@@ -1699,26 +1725,26 @@ index 6c84070..f5c714e 100644
      '1. Feche o DSH primeiro (o pet do desktop fecha junto); não apague os arquivos acima com o pet em execução.',
    uninstallStep2: '2. Remova o plugin em si (no terminal; isto também o tira da camada de bundle do profile):',
 diff --git a/src/client/settings/locales/ru.ts b/src/client/settings/locales/ru.ts
-index c399524..069f399 100644
+index f6bf118..51863a9 100644
 --- a/src/client/settings/locales/ru.ts
 +++ b/src/client/settings/locales/ru.ts
-@@ -164,12 +164,15 @@ export const ru: Record<Key, string> = {
-   chatAnimationToggleHint:
-     'Если включено, запрос чата несёт список анимаций, которые можно сыграть (все действия из animations.categories): если модель считает, что реплика действительно изображает одно из них, питомец сразу его играет; иначе отвечает только текстом. Токены: каждое сообщение несёт весь список; при выключении не добавляется ничего. Глобальное значение по умолчанию для всех питомцев (pet pack может переопределить его в своём файле конфигурации).',
-   confineToggle: 'Не выходить за текущий экран',
-   confineToggleHint:
-     'Несколько мониторов: если включено, питомец остаётся в пределах экрана, на котором находится — брошенный питомец отскакивает только внутри экрана, где его отпустили (стыки экранов работают как стены, он не улетает на соседний монитор), а самостоятельные прогулки тоже идут только в пределах текущего экрана (шаг, пересекающий стык, просто отменяется). Если выключено, он свободно летает и ходит между экранами. Только настольный режим — браузерный оверлей и так остаётся в пределах окна.',
+@@ -152,12 +152,15 @@ export const ru: Record<Key, string> = {
+   alwaysOnTopToggle: 'Поверх всех окон',
+   alwaysOnTopToggleHint: 'Включено — питомец поверх других окон; выключено — окна могут его перекрывать.',
+   showInTaskbarToggle: 'Показывать на панели задач',
+   showInTaskbarToggleHint:
+     'Показывает окна питомцев на панели задач. Программы захвата в Windows 10 нуждаются в этой кнопке для записи; без такой необходимости включать не нужно.',
    trayToggle: 'Системный трей',
 +  chatBoxToggle: 'Постоянное поле чата',
 +  chatBoxToggleHint:
 +    'Держит на рабочем столе отдельное перетаскиваемое окно ввода чата; нажатие × в правом верхнем углу закрывает его и отключает этот переключатель. Только настольный режим.',
    trayToggleHint:
-     'В настольном режиме в области уведомлений (на macOS — в строке меню) постоянно показывается значок со всеми питомцами из конфига: галочка переключает место отображения, включая питомцев, которых сейчас нет на рабочем столе и у которых нет окна для правого клика. Если выключить, вернуть питомца на рабочий стол можно только через браузер (страница настроек или правый клик по питомцу на веб-странице). Windows и так сворачивает такие значки в «скрытые». Только настольный режим.',
+     'Значок в системном трее для переключения места показа питомцев. Если ни один питомец не отображается на рабочем столе, после перезапуска DSH трей не запустится; снова включите показ хотя бы одного питомца в «Отображение».',
    voiceTitle: 'Голосовое озвучивание',
-   voiceHint:
-     'Четыре переключателя и голос: у каждого типа озвучивания свой переключатель, ни один не зависит от другого. По умолчанию всё выключено; записывается в пользовательский конфиг по «Сохранить» (без немедленной записи).',
+   voiceHint: 'У каждого из четырёх типов озвучивания свой переключатель; голос и громкость общие.',
    voiceEnabled: 'Озвучивать ручной шёпот',
-@@ -345,12 +348,14 @@ export const ru: Record<Key, string> = {
+   voiceEnabledHint: 'Озвучивать шёпот, запущенный вручную, и ответы в чате.',
+@@ -299,12 +302,14 @@ export const ru: Record<Key, string> = {
      'Пользовательские данные плагина: свой конфиг main-config.jsonc, память чата memory.json, свои анимации main-animation/, файловые питомцы pet/',
    'storage.electron':
      'Среда выполнения Electron для настольного питомца (большая; при следующем включении настольного режима скачается заново)',

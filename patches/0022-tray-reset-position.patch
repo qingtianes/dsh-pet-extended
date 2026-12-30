@@ -1,6 +1,6 @@
 # Patch 0022 —— 系统托盘驻留图标新增「回到初始位置」入口
 #
-# 上游版本：dsh-pet 0.4.14
+# 上游版本：dsh-pet 0.4.15
 # 需求：防止用户把桌宠拖丢到屏幕外、多屏拔屏后找不回，或被别的窗口遮挡时找不到右键菜单。
 #       原版只在宠物本体的右键菜单里有「回到初始位置」（goHome），走丢时根本点不到宠物本体。
 #
@@ -20,7 +20,7 @@
 #   0016  runtime/electron-helper/preload.js       暴露 petBridge.onResetPosition
 
 diff --git a/runtime/electron-helper/main/tray.js b/runtime/electron-helper/main/tray.js
-index c6895ce..8980cfb 100644
+index c6895ce..55bf347 100644
 --- a/runtime/electron-helper/main/tray.js
 +++ b/runtime/electron-helper/main/tray.js
 @@ -23,12 +23,13 @@ const autostart = require('./autostart.js');
@@ -75,7 +75,7 @@ index c6895ce..8980cfb 100644
 +        /* 尝试下一候选路径 */
 +      }
 +    }
-+    return '本体 v0.4.14';
++    return '本体 v0.4.15';
 +  }
 +
 +  const versionLabel = readVersionLabel();
@@ -171,7 +171,7 @@ index f59bb81..023f108 100644
  // 第二道守卫（issue #403）：位置没变就不重发 setContentBounds。窗口骑在两块缩放不同的屏上时，
  // 系统会在带内翻转 backing scale，每次翻转都发一次 resize；而 position() 会原样再发一遍同一个
 diff --git a/src/host/desktop-tray.test.ts b/src/host/desktop-tray.test.ts
-index 4d2efd0..0f47e94 100644
+index 4d2efd0..e599957 100644
 --- a/src/host/desktop-tray.test.ts
 +++ b/src/host/desktop-tray.test.ts
 @@ -20,31 +20,36 @@ interface TrayModule {
@@ -278,10 +278,10 @@ index 4d2efd0..0f47e94 100644
 +    });
 +    await tray.start();
 +    assert.equal(tooltips.length, 1);
-+    assert.match(tooltips[0] ?? '', /本体 v0\.4\.14 · 加强版 ext\.\d+/);
-+    const verItem = lastMenu(menus).find((entry) => typeof entry.label === 'string' && entry.label.includes('本体 v0.4.14'));
++    assert.match(tooltips[0] ?? '', /本体 v0\.4\.15 · 加强版 ext\.\d+/);
++    const verItem = lastMenu(menus).find((entry) => typeof entry.label === 'string' && entry.label.includes('本体 v0.4.15'));
 +    assert.ok(verItem, '托盘右键菜单应含只读版本行');
 +    assert.equal(verItem.enabled, false, '版本行必须为只读灰字（enabled: false）');
-+    assert.match(verItem.label, /本体 v0\.4\.14 · 加强版 ext\.\d+/);
++    assert.match(verItem.label, /本体 v0\.4\.15 · 加强版 ext\.\d+/);
 +  });
 +});

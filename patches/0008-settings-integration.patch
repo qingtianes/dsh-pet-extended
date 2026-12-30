@@ -1,6 +1,6 @@
 # Patch 0008 —— 把语音与对话开关并进上游设置卡片（保留 0.4.14 余额/环境/记忆/DeepSeek 音色）
 #
-# 上游版本：dsh-pet 0.4.14
+# 上游版本：dsh-pet 0.4.15
 #
 # 之前的做法是另开「语音朗读」「语音识别」两张独立卡片 —— 结构是错的：
 # 上游**本来就有**「语音」卡片（globals.ts 的 voiceCard），那才是补语音输出的地方。
@@ -19,6 +19,77 @@
 #
 # 应用：git apply 0001..0008（按序）&& npx tsdown
 
+diff --git a/src/standalone/settings-page/globals.test.ts b/src/standalone/settings-page/globals.test.ts
+index 3f8209c..08d63d1 100644
+--- a/src/standalone/settings-page/globals.test.ts
++++ b/src/standalone/settings-page/globals.test.ts
+@@ -12,15 +12,17 @@ import { globalsScript } from './script/globals.ts';
+ import { petsScript } from './script/pets.ts';
+ import { widgetsScript } from './script/widgets.ts';
+ 
+ interface FakeNode {
+   nodeType: number;
+   attrs: Record<string, string>;
++  style: Record<string, string>;
+   children: FakeNode[];
+   setAttribute(name: string, value: string): void;
+   addEventListener(): void;
++  querySelector(selector: string): FakeNode | null;
+   append(...kids: FakeNode[]): void;
+ }
+ 
+ interface Probe {
+   state: { globals: Record<string, unknown>; pets: Record<string, unknown[]> };
+   pickGlobals(main: Record<string, unknown>): Record<string, unknown>;
+@@ -30,17 +32,21 @@ interface Probe {
+ 
+ /** 最小假 DOM：只够脚本创建节点并渲染全局开关卡。 */
+ function probe(): Probe {
+   const node = (): FakeNode => ({
+     nodeType: 1,
+     attrs: {},
++    style: {},
+     children: [],
+     setAttribute(name, value) {
+       this.attrs[name] = String(value);
+     },
+     addEventListener() {},
++    querySelector() {
++      return null;
++    },
+     append(...kids) {
+       this.children.push(...kids.filter(Boolean));
+     },
+   });
+   const document = {
+     createElement: node,
+@@ -58,22 +64,26 @@ function probe(): Probe {
+       corners: [],
+       physics: {},
+       font: {},
+       weights: { idle: 10, turn: 5, move: 5 },
+       powerContextProviderId: POWERCONTEXT_MEMORY_ID,
+     }),
++    'function createSelect() { const btn = make("button", {}); const root = make("div", { class: "customSelect" }, [btn]); root.firstElementChild = btn; return { root, setValue: () => {} }; }',
++    'function radioRow() { return make("label", { class: "radioRow" }); }',
++    'function mountProviderSelects() {}',
+     widgetsScript(),
+     globalsScript(),
+     petsScript(),
+     'globalThis.__probe = { state, pickGlobals, petsBody, globalFlagsCard };',
+   ].join('\n');
+   const context: Record<string, unknown> = {
+     document,
+     location: { hash: '' },
+     history: { replaceState() {} },
+     URLSearchParams,
++    setTimeout: () => 0,
+   };
+   runInNewContext(script, context);
+   return context.__probe as Probe;
+ }
+ 
+ function walk(node: FakeNode, out: FakeNode[] = []): FakeNode[] {
 diff --git a/src/standalone/settings-page/script/boot.ts b/src/standalone/settings-page/script/boot.ts
 index 95bab50..19c88db 100644
 --- a/src/standalone/settings-page/script/boot.ts
@@ -181,7 +252,7 @@ index 95bab50..19c88db 100644
  `;
  }
 diff --git a/src/standalone/settings-page/script/globals.ts b/src/standalone/settings-page/script/globals.ts
-index 7da8be6..6772c2f 100644
+index 12fd042..5cf7b82 100644
 --- a/src/standalone/settings-page/script/globals.ts
 +++ b/src/standalone/settings-page/script/globals.ts
 @@ -3,23 +3,315 @@
@@ -501,12 +572,12 @@ index 7da8be6..6772c2f 100644
      toggleRow('g-notify', '系统通知', '对话完成、生成失败、权限申请等事件弹出系统通知。', g.notificationsEnabled, (value) => setGlobal('notificationsEnabled', value)),
      toggleRow('g-notify-focused', '前台聚焦时也提醒', '开着本页、窗口在前台时照样弹通知、照样播报工作状态语音。默认关闭。', g.notifyWhenFocused, (value) => setGlobal('notifyWhenFocused', value)),
      toggleRow('g-click', '点击音效', '点击宠物时播放内置音效。', g.clickSoundEnabled, (value) => setGlobal('clickSoundEnabled', value)),
-@@ -27,12 +319,43 @@ function globalFlagsCard() {
-     toggleRow('g-auto-silent', '自动化任务静默', '定时任务触发的轮次完全静默：不显示工作状态、不播报、不弹通知；手动消息不受影响。', g.automationSilent, (value) => setGlobal('automationSilent', value)),
-     toggleRow('g-whisper-image', '碎碎念配图', '碎碎念时允许模型挑一张表情包。', g.whisperImageEnabled, (value) => setGlobal('whisperImageEnabled', value)),
+@@ -29,12 +321,43 @@ function globalFlagsCard() {
      toggleRow('g-chat-image', '对话配图', '对话时把表情包清单交给模型按语境选图。', g.chatImageEnabled, (value) => setGlobal('chatImageEnabled', value)),
      toggleRow('g-chat-anim', '对话动作联动', '对话时让模型挑一个动作当场表演。', g.chatAnimationEnabled, (value) => setGlobal('chatAnimationEnabled', value)),
      toggleRow('g-confine', '锁定在当前屏幕', '抛掷与自主漫游只在当前所在的这块屏幕里活动。', g.confineToScreen, (value) => setGlobal('confineToScreen', value)),
+     toggleRow('g-always-on-top', '窗口置顶', '开启时桌面宠物始终浮在其他窗口之上；关闭后可被其他窗口正常遮挡。', g.alwaysOnTop, (value) => setGlobal('alwaysOnTop', value)),
+     toggleRow('g-show-in-taskbar', '显示任务栏', '在任务栏显示桌宠窗口。Windows 10 的直播/录屏软件需要任务栏按钮才能捕获桌宠；没有这类需求时无需开启。', g.showInTaskbar, (value) => setGlobal('showInTaskbar', value)),
      toggleRow('g-tray', '系统托盘图标', '桌面模式常驻托盘；关掉后只能从任务栏找回。', g.trayEnabled, (value) => setGlobal('trayEnabled', value)),
 +    // 桌面常驻对话框（2026-11-13 主人要求）：桌面一直显示一个可拖动的输入框；
 +    // 点它右上角的小 X 会把这个开关自动关掉（状态同步，不是两份）。
@@ -545,7 +616,7 @@ index 7da8be6..6772c2f 100644
  function environmentCard() {
    const g = state.globals;
    const feedback = make('p', { class: 'fieldHint', text: '', hidden: true });
-@@ -76,25 +399,49 @@ function environmentCard() {
+@@ -78,25 +401,49 @@ function environmentCard() {
      feedback,
    ]);
  }
@@ -602,7 +673,7 @@ index 7da8be6..6772c2f 100644
  function balanceCard() {
    const g = state.globals;
    const providers = state.balanceProviders || [];
-@@ -232,12 +579,14 @@ function pathRows() {
+@@ -234,12 +581,14 @@ function pathRows() {
  }
  
  function advancedCard() {

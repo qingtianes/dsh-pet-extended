@@ -1,6 +1,6 @@
 # Patch 0013 —— 移动按动画时间轴驱动（复刻 2026-11-09 定稿的移动系统）
 #
-# 上游版本：dsh-pet 0.4.14
+# 上游版本：dsh-pet 0.4.15
 # 背景：上游走路系统只插值 X（walk.ts 里 Y 恒取起始值），竖向/斜向只能"漂移"。
 #       旧加强版的做法是 moveByAnimation：位移按【动画元素的时间轴】推进，
 #       起手原地 → 迈步段推进 → 收势到位，两者同时结束。
@@ -39,10 +39,10 @@
 #   随后回复气泡 + 说话动画照旧；桥超时的话会弹一条气泡说明原因（不再无声）。
 
 diff --git a/runtime/electron-helper/events.js b/runtime/electron-helper/events.js
-index c2b0d97..754b0f1 100644
+index 93d2078..cd8d3d0 100644
 --- a/runtime/electron-helper/events.js
 +++ b/runtime/electron-helper/events.js
-@@ -401,26 +401,41 @@ function applyWorkStatusLeaf(leaf) {
+@@ -401,27 +401,39 @@ function applyWorkStatusLeaf(leaf) {
   *  没给 facing 就保持宠物当前朝向；给了则跳过「文字类动画点播前强制朝左」的修正。 */
  function applyAnimLeaf(petId, leaf) {
    const hit = S.readAnim(leaf);
@@ -61,32 +61,30 @@ index c2b0d97..754b0f1 100644
    }
  }
  
- /** 位置指令叶子 → 对应宠物挪过去；复用 sprite.moveToCenter，只分发、不重写运动学。 */
+ /** 位置指令叶子 → 对应宠物挪过去；带 anim 时复用 sprite 的视频计时走位，找不到动作退化为立即到位。 */
  function applyPositionLeaf(petId, leaf) {
    const hit = S.readPosition(leaf);
    if (!hit) return;
    for (const s of sprites) {
--    if (s.pet.id === petId) s.moveToCenter(hit.x, hit.y, hit.mode, hit.duration);
 +    // [PATCH 0013] hit.anim = 要边播边走的动画名：
-+    //   给了 → moveByAnimation（换源播动画 + 按动画时间轴推进位移，旧加强版同款）
++    //   给了 → moveByAnimation（换源播动画 + 按动画时间轴/实测窗口推进位移，兼容跨池动画与 loop）
 +    //   没给 → moveToCenter（纯坐标插值，instant/spring/line）
-+    if (s.pet.id !== petId) continue;
+     if (s.pet.id !== petId) continue;
+-    if (hit.anim !== undefined) {
 +    s.lastCommandAt = Date.now(); // [PATCH] 外部命令：15 秒内不随机移动/转向
 +    // [PATCH] 相对位移优先：叶子只带 dx/dy，渲染端按实时位置换算
 +    if (typeof hit.dx === 'number' && typeof hit.dy === 'number' && typeof s.moveByCenterDelta === 'function') {
 +      s.moveByCenterDelta(hit.dx, hit.dy, hit.anim, hit.loop === true);
 +    } else if (typeof hit.anim === 'string' && hit.anim !== '' && typeof s.moveByAnimation === 'function') {
 +      s.moveByAnimation(hit.x, hit.y, hit.anim, hit.loop === true);
-+    } else {
-+      s.moveToCenter(hit.x, hit.y, hit.mode, hit.duration);
-+    }
++    } else if (hit.anim !== undefined) {
+       if (!s.moveToCenterWithAnimation(hit.x, hit.y, hit.anim)) s.moveToCenter(hit.x, hit.y, 'line', 0);
+     } else {
+       s.moveToCenter(hit.x, hit.y, hit.mode, hit.duration);
+     }
    }
  }
- 
- /** 抛掷指令叶子 → 按角度/力度飞出去；初速换算在 shared，下游全是既有抛掷物理。 */
- function applyThrowLeaf(petId, leaf) {
-   const hit = S.readThrow(leaf);
-@@ -491,34 +506,39 @@ async function pollStateOnce() {
+@@ -496,34 +508,39 @@ async function pollStateOnce() {
          if (entry && entry.sleep && entry.sleep.data !== null) applySleepLeaf(petId, entry.sleep);
        }
        return true;
@@ -149,10 +147,10 @@ index c2b0d97..754b0f1 100644
      /* 轻量轮询失败静默：下一拍再试 */
      return false;
 diff --git a/runtime/electron-helper/main/ipc.js b/runtime/electron-helper/main/ipc.js
-index 25b4ffe..9cf6cba 100644
+index ebf29cf..cd63fc0 100644
 --- a/runtime/electron-helper/main/ipc.js
 +++ b/runtime/electron-helper/main/ipc.js
-@@ -6,22 +6,25 @@ const { decideWindowIgnore } = require('../pointer-target.js');
+@@ -6,23 +6,26 @@ const { decideWindowIgnore } = require('../pointer-target.js');
   * 渲染端到主进程的 ipc：窗口跟随、飞行状态、碰撞转发、穿透翻转、输入租约，以及非桌面形态的「打开网站」。
   *
   * 唯一的窗口状态入口是 windows 模块导出的方法与 state；本模块不自己存任何状态。
@@ -170,17 +168,18 @@ index 25b4ffe..9cf6cba 100644
   * @param deps.shell - Electron shell（打开站点）。
   * @param deps.openTarget - 菜单首项的去向：只有 web 形态在打开站点后补一次浏览器激活；桌面形态的唤窗口不经主进程（见 host/reveal.ts）。
   * @param deps.petRoute - 宠物路由前缀。
+  * @param deps.positionPicker - 「指定位置」临时选点窗。
   */
--function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute }) {
-+function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute = '/dsh-pet-7340', hostRequest = null }) {
+-function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute, positionPicker }) {
++function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute = '/dsh-pet-7340', positionPicker, hostRequest = null }) {
    // 宠物窗口跟随：renderer 逐帧上报窗口内容区位置/尺寸
    ipcMain.on('pet:set-bounds', (event, bounds) => {
      const win = BrowserWindow.fromWebContents(event.sender);
      if (!win || win.isDestroyed()) return;
      const x = Number(bounds?.x);
      const y = Number(bounds?.y);
-@@ -128,12 +131,252 @@ function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute }) {
-     petWindows.syncWindowShape?.(win);
+@@ -141,12 +144,252 @@ function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute, positio
+     positionPicker?.cancel(event.sender);
    });
  
    // 文本输入框拿到 DOM 焦点不等于窗口拿到键盘焦点：窗口是 showInactive 显示的，从不主动请求焦点，
@@ -432,7 +431,7 @@ index 25b4ffe..9cf6cba 100644
      win.focus();
      win.webContents.focus();
    });
-@@ -199,29 +442,89 @@ function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute }) {
+@@ -212,29 +455,89 @@ function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute, positio
      focusDesktopApp(scheme).catch((error) => {
        console.warn('[dsh-pet-desktop-helper] focus host failed:', error && error.message);
      });
@@ -539,10 +538,10 @@ index 25b4ffe..9cf6cba 100644
  
  module.exports = { registerIpc };
 diff --git a/runtime/electron-helper/sprite/init.js b/runtime/electron-helper/sprite/init.js
-index 4f66f44..068ec7c 100644
+index b8a247a..53669e8 100644
 --- a/runtime/electron-helper/sprite/init.js
 +++ b/runtime/electron-helper/sprite/init.js
-@@ -112,12 +112,16 @@ Object.assign(PetSprite.prototype, {
+@@ -113,12 +113,16 @@ Object.assign(PetSprite.prototype, {
      this.bubbleSlot = 'none'; // 当前显示的气泡槽位（renderBubble 写）：点击处理据此分清翻页与跳会话
      this.prevWorkState = null; // 上一档状态（气泡只在状态变化时点亮/收起）
      this.prevWorkTick = 0;
@@ -560,7 +559,7 @@ index 4f66f44..068ec7c 100644
      this.sleepSet = null;
      this.sleepPhase = null;
 diff --git a/runtime/electron-helper/sprite/menu.js b/runtime/electron-helper/sprite/menu.js
-index 5d3cec3..1dc1d9b 100644
+index 39bbcc0..04d03c7 100644
 --- a/runtime/electron-helper/sprite/menu.js
 +++ b/runtime/electron-helper/sprite/menu.js
 @@ -10,12 +10,15 @@
@@ -579,7 +578,7 @@ index 5d3cec3..1dc1d9b 100644
      if (d.active || d.dragging || this.justDragged || this.menuOpen || this.menuPending) return;
      e.preventDefault();
      // 打开菜单要等余额服务商目录：坐标必须在事件对象还有效时取出，连按右键也不叠开第二个。
-@@ -193,12 +196,18 @@ Object.assign(PetSprite.prototype, {
+@@ -198,12 +201,18 @@ Object.assign(PetSprite.prototype, {
      // 回执归属：这一段若来自第三方点播，编号跟着换源走（自播动画传 null）
      const playbackId = typeof leaf.playbackId === 'string' && leaf.playbackId ? leaf.playbackId : null;
      // 文字类（noMirror）朝右是镜像的：点播前强制朝左，避免文字镜像。keepFacing 时跳过（显式值优先）。
@@ -598,7 +597,7 @@ index 5d3cec3..1dc1d9b 100644
        if (moved === false) this.playOnce(leaf.anim, playbackId);
        // moved === true = 已有移动/抛掷在进行中（没换源）：本段不会真的播起来 → 如实回 failed/busy
        else if (moved === true && playbackId) this.reportPlayback(playbackId, 'failed', 'busy');
-@@ -264,16 +273,12 @@ Object.assign(PetSprite.prototype, {
+@@ -295,16 +304,12 @@ Object.assign(PetSprite.prototype, {
        })
        .catch((e) => {
          console.warn('[dsh-pet] 菜单碎碎念异常', e);
@@ -615,7 +614,7 @@ index 5d3cec3..1dc1d9b 100644
      // 焦点在输入框里是正常粘贴，抢了会把文字粘丢——那种情况弹窗自己会接
      const active = document.activeElement;
      if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable)) return;
-@@ -284,27 +289,107 @@ Object.assign(PetSprite.prototype, {
+@@ -315,27 +320,107 @@ Object.assign(PetSprite.prototype, {
        void this.chatMount.setImageFile(file);
        return;
      }
@@ -731,7 +730,7 @@ index 5d3cec3..1dc1d9b 100644
    /** 截图快捷键：弹窗开着就把图塞进当前弹窗，没开就带着图打开；截不到也开弹窗把原因写出来。 */
    async screenshotFromShortcut() {
      let encoded;
-@@ -324,12 +409,19 @@ Object.assign(PetSprite.prototype, {
+@@ -355,12 +440,19 @@ Object.assign(PetSprite.prototype, {
        this.chatMount.setEncoded(encoded);
        return;
      }
@@ -751,7 +750,7 @@ index 5d3cec3..1dc1d9b 100644
        this.chatMount = null;
        return; // 已开着：先关旧的
      }
-@@ -349,16 +441,27 @@ Object.assign(PetSprite.prototype, {
+@@ -380,16 +472,27 @@ Object.assign(PetSprite.prototype, {
        ...(encoded ? { initialEncoded: encoded } : {}),
        // 截屏：主进程取宠物所在屏的一帧（JPEG base64），形状与浏览器侧一致
        capture: () => this.captureEncoded(),
@@ -779,7 +778,7 @@ index 5d3cec3..1dc1d9b 100644
          window.__dshPetDebug.chatOpen = false;
          this.syncInputBusy(); // 弹窗关：交还常规判定（菜单还开着的话仍保持忙）
          if (!this.menuOpen) this.setInteractive(false); // 无菜单时恢复命中区穿透
-@@ -368,12 +471,13 @@ Object.assign(PetSprite.prototype, {
+@@ -399,12 +502,13 @@ Object.assign(PetSprite.prototype, {
      this.chatOpen = true; // 穿透守卫：弹窗期间整窗保持可交互
      window.__dshPetDebug.chatOpen = true;
      this.syncInputBusy();
@@ -794,10 +793,10 @@ index 5d3cec3..1dc1d9b 100644
      if (this.chatMount) this.chatMount.startHear();
    },
 diff --git a/runtime/electron-helper/sprite/motion.js b/runtime/electron-helper/sprite/motion.js
-index 28cfa56..c18bea1 100644
+index 4cb078c..a3a3221 100644
 --- a/runtime/electron-helper/sprite/motion.js
 +++ b/runtime/electron-helper/sprite/motion.js
-@@ -4,44 +4,284 @@
+@@ -4,47 +4,284 @@
   * PetSprite 由 sprite.js 定义，本文件只往原型上挂方法，必须在其后加载。
   * 每条驱动只管自己的帧句柄与世代号；停止由调用方决定，互不 import。
   * @module dsh-pet/runtime/electron-helper/sprite-motion
@@ -842,9 +841,9 @@ index 28cfa56..c18bea1 100644
      const pm = this.pendingMove;
      if (!pm || this.moveRef !== null) return;
      this.pendingMove = null;
-     const { startRatio, startYRatio, targetRatio, leadSec, tailSec } = pm;
+-    const { startRatio, startYRatio, targetRatio, targetYRatio = startYRatio, leadSec, tailSec } = pm;
 -    const duration = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 10.09;
--    const travelWindow = Math.max(0.1, duration - leadSec - tailSec);
++    const { startRatio, startYRatio, targetRatio, leadSec, tailSec } = pm;
 +    const targetYRatio = pm.targetYRatio === undefined ? startYRatio : pm.targetYRatio;
 +    const travelSec = Number(pm.travelSec) > 0 ? Number(pm.travelSec) : null;
 +    // 不加速动画（2026-11-09 定稿：用户明确否决倍速，2 倍速"又快又笨"）
@@ -882,17 +881,22 @@ index 28cfa56..c18bea1 100644
      const step = () => {
        if (this.moveToken !== token) return;
 -      const t = el.currentTime || 0;
+-      const current = S.sampleTimedMove({
+-        startXRatio: startRatio,
+-        startYRatio,
+-        targetXRatio: targetRatio,
+-        targetYRatio,
+-        elapsedSec: t,
+-        durationSec: duration,
+-        leadSec,
+-        tailSec,
+-      });
+-      // 移动的是窗口（宠物包围盒跟随）；本体在窗口内的偏移由 sendBounds 按钳制情况算
+-      this.sendBounds(current.x * W - this.halfW, current.y * H - this.halfH);
+-      if (!current.done) {
 +      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
 +      const t = useClock ? (now - clockStart) / 1000 : Math.max(0, (Number(el.currentTime) || 0) - animStart);
-       let ratioX;
--      if (t <= leadSec) ratioX = startRatio;
--      else if (t >= duration - tailSec) ratioX = targetRatio;
--      // 按规划落点插值而不是 dir × 距离：minDist/maxDist 为负时符号必须保留，
--      // 否则规划往左、驱动往右，走完再跳回原本的方向。
--      else ratioX = startRatio + (targetRatio - startRatio) * ((t - leadSec) / travelWindow);
--      // 移动的是窗口（宠物包围盒跟随）；本体在窗口内的偏移由 sendBounds 按钳制情况算
--      this.sendBounds(ratioX * W - this.halfW, startYRatio * H - this.halfH);
--      if (t < duration - tailSec) {
++      let ratioX;
 +      let ratioY;
 +      if (t <= leadSec) {
 +        ratioX = startRatio;
@@ -912,8 +916,7 @@ index 28cfa56..c18bea1 100644
          this.moveRef = requestAnimationFrame(step);
        } else {
          this.moveRef = null;
--        this.customPos = { rx: targetRatio, ry: startYRatio };
-+        this.customPos = { rx: targetRatio, ry: targetYRatio };
+         this.customPos = { rx: targetRatio, ry: targetYRatio };
 +        // 收势：到位后**先让动画继续演 tailSec 秒**再切待机（以前是立刻切，收势永远看不到）
 +        const pinAfterTail = () => {
 +        // [PATCH 0013] 到位后**钉在待机动画**，不让随机漫游链接手。
@@ -1094,7 +1097,7 @@ index 28cfa56..c18bea1 100644
      if (this.moveRef !== null) {
        cancelAnimationFrame(this.moveRef);
        this.moveRef = null;
-@@ -214,25 +454,36 @@ Object.assign(PetSprite.prototype, {
+@@ -217,25 +454,36 @@ Object.assign(PetSprite.prototype, {
    /**
     * 位置指令：把宠物中心挪到归一化坐标 (rx, ry)，与 customPos 同一套语义。
     * mode 三选一：instant 一帧到位；spring 走过阻尼弹簧；line 在 duration 毫秒里直线走完
@@ -1133,7 +1136,7 @@ index 28cfa56..c18bea1 100644
      }
      const token = ++this.posFollowToken;
 diff --git a/runtime/electron-helper/sprite/playback.js b/runtime/electron-helper/sprite/playback.js
-index a8c44b3..ecdc70c 100644
+index f9be597..082eea0 100644
 --- a/runtime/electron-helper/sprite/playback.js
 +++ b/runtime/electron-helper/sprite/playback.js
 @@ -257,13 +257,18 @@ Object.assign(PetSprite.prototype, {
@@ -1156,7 +1159,7 @@ index a8c44b3..ecdc70c 100644
      } else if (k === 'turn') {
        next = S.pick(animations.turn, this.anim);
      } else if (k === 'move') {
-@@ -439,11 +444,20 @@ Object.assign(PetSprite.prototype, {
+@@ -440,11 +445,20 @@ Object.assign(PetSprite.prototype, {
        margin: mp.margin, // 同 position() 的 marginX/marginY：配置值不再乘 scale
        halfW: this.halfW,
        sideAllow: this.sideAllow,
@@ -1315,57 +1318,93 @@ index b5e9e3a..5938cd8 100644
 -  return { ok: true, petId, name, facing };
 +  return { ok: true, petId, name, facing, ...(noMove === undefined ? {} : { noMove }) };
  }
+diff --git a/src/host/motion-cue.test.ts b/src/host/motion-cue.test.ts
+index 059746a..27e9c9a 100644
+--- a/src/host/motion-cue.test.ts
++++ b/src/host/motion-cue.test.ts
+@@ -195,35 +195,35 @@ describe('decidePosition —— 可选移动动画 anim', () => {
+         random: () => roll,
+       });
+       assert.equal(d.ok && d.anim, expected, `roll=${roll}`);
+     }
+   });
+ 
+-  test('动作池按宠物所属条目解析：其他条目的动作名不算数', () => {
++  test('跨池具体动画名原样放行（readAllConfig 浅合并下交由渲染端兜底）', () => {
+     const own = decidePosition({
+       cfg: cfgWithMoves,
+       requested: 'pack1',
+       x: 0.5,
+       y: 0.35,
+       mode: 'line',
+       anim: '打包专属走路',
+     });
+     assert.equal(own.ok && own.anim, '打包专属走路');
+-    const other = decidePosition({
++    const crossPool = decidePosition({
+       cfg: cfgWithMoves,
+       requested: 'pack1',
+       x: 0.5,
+       y: 0.35,
+       mode: 'line',
+-      anim: '螃蟹走路',
++      anim: '开心小跑',
+     });
+-    assert.equal(reasonOf(other), 'bad-request');
++    assert.equal(crossPool.ok && crossPool.anim, '开心小跑');
+   });
+ 
+-  test('未知名称、非字符串、空串与空池 → bad-request', () => {
+-    for (const bad of ['不存在', '', 'Random', 1, true, null, {}]) {
++  test('非字符串、空串与 random 遇到空池 → bad-request；具体非空字符串交由渲染端校验', () => {
++    for (const bad of ['', '   ', 1, true, null, {}]) {
+       const d = decidePosition({
+         cfg: cfgWithMoves,
+         requested: 'main',
+         x: 0.5,
+         y: 0.35,
+         mode: 'line',
 diff --git a/src/host/motion-cue.ts b/src/host/motion-cue.ts
-index fb161b2..136f6eb 100644
+index 6eaef5d..7b6c37f 100644
 --- a/src/host/motion-cue.ts
 +++ b/src/host/motion-cue.ts
-@@ -21,13 +21,28 @@ export type PositionMode = 'instant' | 'spring' | 'line';
- 
- /** 合法模式集合：校验与错误信息共用一份。 */
- export const POSITION_MODES: readonly PositionMode[] = ['instant', 'spring', 'line'];
- 
- /** 位置决策结论：通过则给出最终要写进 S 的内容（`duration` 为 `null` = 该模式不用时间）。 */
- export type PositionDecision =
--  | { ok: true; petId: string; x: number; y: number; mode: PositionMode; duration: number | null }
-+  | {
-+      ok: true;
-+      petId: string;
-+      x: number;
-+      y: number;
-+      mode: PositionMode;
-+      duration: number | null;
-+      /** [PATCH] 本次位移期间要播的动画名（可选）。给了就边播边挪。 */
-+      anim?: string;
+@@ -28,14 +28,20 @@ export type PositionDecision =
+       ok: true;
+       petId: string;
+       x: number;
+       y: number;
+       mode: PositionMode;
+       duration: number | null;
+-      /** 已解析为具体动作名；只有 line 模式且请求带 anim 时存在。 */
++      /** [PATCH] 本次位移期间要播的动画名（可选；line 模式生效，已解析 `random`）。 */
+       anim?: string;
 +      /** [PATCH] 位移期间循环播放该动画（长距离/Agent 导航用） */
 +      loop?: boolean;
 +      /** [PATCH] true = 相对位移：dx/dy 是归一化比例增量，渲染端按实时位置换算绝对目标 */
 +      relative?: true;
 +      dx?: number;
 +      dy?: number;
-+    }
+     }
    | { ok: false; reason: MotionFailure; message: string };
  
  /** 抛掷决策结论。 */
  export type ThrowDecision =
    { ok: true; petId: string; angle: number; power: number } | { ok: false; reason: MotionFailure; message: string };
- 
-@@ -75,17 +90,52 @@ export function decidePosition(args: {
+@@ -113,21 +119,49 @@ export function decidePosition(args: {
    x: unknown;
    y: unknown;
    /** 必填：`instant` / `spring` / `line` */
    mode?: unknown;
    /** 仅 `line` 模式必填：行程时间（毫秒），非负有限数，`0` = 立即到位 */
    duration?: unknown;
+-  /** 可选：`animations.moves.actions` 的名称，或 `random`；仅 line 模式有效 */
 +  /**
-+   * [PATCH] 位移期间同步播放的动画名（可选）。
-+   *
-+   * 为什么加：0.4.7 的走路系统只插值 X（`client/pet/motion/walk.ts` 里 Y 恒取起始值），
-+   * 竖向/斜向根本播不出走路动画，只能"漂移"。旧加强版（0.3.8 fork）有 `moveByAnimation`，
-+   * 能边播动画边把 X/Y 都插值过去 —— 这里在 `/position` 上补一个 `anim` 字段复现那条路：
-+   * 渲染端照常线性插值（两轴都动），同时播这段动画。
-+   * 不给就完全是原行为。
++   * [PATCH] 位移期间同步播放的动画名（可选）；传 `'random'` 会从当前宠物 `animations.moves.actions` 抽取。
++   * 仅 `mode=line` 支持；带 `anim` 时位移时长由视频/实测窗口决定，忽略 `duration`。
 +   */
-+  anim?: unknown;
+   anim?: unknown;
+   /** 随机源，缺省 `Math.random`；只影响 `anim: 'random'` */
+   random?: () => number;
 +  /** [PATCH] true = 动画循环播放、位移按"距离÷速度"控时（长距离/Agent 导航） */
 +  loop?: unknown;
 +  /**
@@ -1405,86 +1444,121 @@ index fb161b2..136f6eb 100644
    if (mode === null) {
      return { ok: false, reason: 'bad-request', message: 'mode 必须是 instant / spring / line' };
    }
-   let duration: number | null = null;
-@@ -97,26 +147,73 @@ export function decidePosition(args: {
+   const hasAnim = args.anim !== undefined;
+@@ -143,44 +177,73 @@ export function decidePosition(args: {
      duration = d;
    }
  
    const pet = resolvePet(args.cfg, args.requested);
    if (!pet.ok) return pet;
  
--  return { ok: true, petId: pet.petId, x: clamp01(x), y: clamp01(y), mode, duration };
-+  // [PATCH] anim 可选：只校验"非空字符串"，名字有效性交给渲染端。
-+  // 为什么不在这一层查动画池：这里的 cfg 来自 readAllConfig（文件层浅合并），
-+  // 用户配置覆盖了 pets 却不含 animations，查出来永远是空池 —— 会把合法名字全判成非法。
-+  // 渲染端对不存在的名字本来就有失败路径（点播回执 failed / 视频 error），不必在这里猜。
-+  let anim: string | undefined;
-+  if (args.anim !== undefined && args.anim !== null) {
++  // [PATCH] anim 可选：
++  //   · 'random' 复用上游 resolveMoveAnimation 从 moves.actions 抽取具体动作名；
++  //   · 具体非空字符串允许跨池名称（如 开心小跑 / 侧身急躁跑 / 原地漂浮踏步），
++  //     因 readAllConfig 为文件层浅合并，用户覆盖 pets 却不含 animations 时池可能为空，
++  //     名字有效性交给渲染端播放回执兜底。
+   let anim: string | undefined;
+   if (hasAnim) {
+-    const selected = resolveMoveAnimation(pet.conf, args.anim, args.random ?? Math.random);
+-    if (!selected.ok) return { ok: false, reason: 'bad-request', message: selected.message };
+-    anim = selected.name;
 +    if (typeof args.anim !== 'string' || args.anim.trim() === '') {
-+      return { ok: false, reason: 'bad-request', message: 'anim 必须是非空字符串' };
++      return { ok: false, reason: 'bad-request', message: 'anim 必须是非空的移动动作名或 random' };
 +    }
-+    anim = args.anim.trim();
-+  }
-+
++    const trimmed = args.anim.trim();
++    if (trimmed === 'random') {
++      const selected = resolveMoveAnimation(pet.conf, trimmed, args.random ?? Math.random);
++      if (!selected.ok) return { ok: false, reason: 'bad-request', message: selected.message };
++      anim = selected.name;
++    } else {
++      anim = trimmed;
++    }
+   }
+ 
 +  // [PATCH] loop 可选布尔：只在显式 true 时生效（缺省 = 现有一次性播放行为）
 +  let loop: boolean | undefined;
 +  if (args.loop === true) loop = true;
-+
-+  return {
-+    ok: true,
-+    petId: pet.petId,
-+    x: clamp01(x),
-+    y: clamp01(y),
-+    mode,
-+    duration,
+   return {
+     ok: true,
+     petId: pet.petId,
+     x: clamp01(x),
+     y: clamp01(y),
+     mode,
+     duration,
 +    ...(relative ? { relative: true as const, dx: relDx as number, dy: relDy as number } : {}),
-+    ...(anim === undefined ? {} : { anim }),
+     ...(anim === undefined ? {} : { anim }),
 +    ...(loop === undefined ? {} : { loop }),
-+  };
+   };
  }
  
  /**
-  * 决策结论 → 写进 S 叶子的载荷。非 `line` 模式不带 `duration`：叶子形状本身就是语义（有
-  * `duration` 就是「按时间走直线」），也省得前端去读一个恒为 `0` 的字段。
+  * 决策结论 → 写进 S 叶子的载荷。非 `line` 模式不带 `duration`；带 `anim` 时也不带
+  * `duration`（时长由视频决定）。叶子形状本身就是语义。
   */
  export const positionLeafData = (d: {
    x: number;
    y: number;
    mode: PositionMode;
    duration: number | null;
--}): Record<string, unknown> =>
--  d.duration === null ? { x: d.x, y: d.y, mode: d.mode } : { x: d.x, y: d.y, mode: d.mode, duration: d.duration };
 +  /** [PATCH] 位移期间同步播的动画名（可选） */
-+  anim?: string;
+   anim?: string;
 +  /** [PATCH] 位移期间循环播放该动画（长距离/Agent 导航用） */
 +  loop?: boolean;
 +  /** [PATCH] true = 相对位移（按实时位置加 dx/dy） */
 +  relative?: true;
 +  dx?: number;
 +  dy?: number;
-+}): Record<string, unknown> => {
-+  const extra = {
-+    ...(d.anim === undefined ? {} : { anim: d.anim }),
-+    ...(d.loop === undefined ? {} : { loop: d.loop }),
-+  };
-+  if (d.relative === true && typeof d.dx === 'number' && typeof d.dy === 'number') {
-+    // 相对位移：叶子只带增量，渲染端自己换算绝对目标（不需要调用方知道当前位置）
-+    return d.duration === null
-+      ? { dx: d.dx, dy: d.dy, mode: d.mode, ...extra }
-+      : { dx: d.dx, dy: d.dy, mode: d.mode, duration: d.duration, ...extra };
-+  }
-+  return d.duration === null
-+    ? { x: d.x, y: d.y, mode: d.mode, ...extra }
-+    : { x: d.x, y: d.y, mode: d.mode, duration: d.duration, ...extra };
-+};
+ }): Record<string, unknown> => {
+-  const leaf: Record<string, unknown> = { x: d.x, y: d.y, mode: d.mode };
++  const leaf: Record<string, unknown> =
++    d.relative === true && typeof d.dx === 'number' && typeof d.dy === 'number'
++      ? { dx: d.dx, dy: d.dy, mode: d.mode }
++      : { x: d.x, y: d.y, mode: d.mode };
+   if (d.anim !== undefined) leaf.anim = d.anim;
+   else if (d.duration !== null) leaf.duration = d.duration;
++  if (d.loop === true) leaf.loop = true;
+   return leaf;
+ };
  
  /**
   * 把外部给的抛掷请求核对成一个结论。
   *
-  * `angle` 单位度，`0` = 正右、逆时针为正（屏幕坐标 y 向下，所以「往上抛」写 90）；这里不做角度
-  * 归一化——前端换算成 vx/vy 时 sin/cos 对任意实数都成立。`power` 是力度倍率（`1.0` = 1200 px/s
+diff --git a/src/host/routes/motion.test.ts b/src/host/routes/motion.test.ts
+index d61e8d3..5caf3e3 100644
+--- a/src/host/routes/motion.test.ts
++++ b/src/host/routes/motion.test.ts
+@@ -67,23 +67,27 @@ describe('/position —— 可选移动动画路由', () => {
+     const { deps, writes } = makeDeps();
+     const body = bodyOf(await handleMotionRoutes(deps, post({ x: 0.5, y: 0.35, mode: 'spring' })));
+     assert.deepEqual(body, { ok: true, x: 0.5, y: 0.35 });
+     assert.deepEqual(writes, [{ petId: 'main', leaf: 'position', data: { x: 0.5, y: 0.35, mode: 'spring' } }]);
+   });
+ 
+-  test('anim 配 instant / 未知动作名 → bad-request，且不写叶子', async () => {
++  test('anim 配 instant / 空串 → bad-request，且不写叶子；跨池具体名放行交由渲染端处理', async () => {
+     for (const payload of [
+       { x: 0.5, y: 0.35, mode: 'instant', anim: '螃蟹走路' },
+-      { x: 0.5, y: 0.35, mode: 'line', anim: '不存在' },
++      { x: 0.5, y: 0.35, mode: 'line', anim: '   ' },
+     ]) {
+       const { deps, writes } = makeDeps();
+       const body = bodyOf(await handleMotionRoutes(deps, post(payload)));
+       assert.equal(body.ok, false);
+       assert.equal(body.reason, 'bad-request');
+       assert.deepEqual(writes, []);
+     }
++    const { deps, writes } = makeDeps();
++    const cross = bodyOf(await handleMotionRoutes(deps, post({ x: 0.5, y: 0.35, mode: 'line', anim: '开心小跑' })));
++    assert.deepEqual(cross, { ok: true, x: 0.5, y: 0.35, anim: '开心小跑' });
++    assert.deepEqual(writes, [{ petId: 'main', leaf: 'position', data: { x: 0.5, y: 0.35, mode: 'line', anim: '开心小跑' } }]);
+   });
+ 
+   test('random 写入并返回具体动作名，而不是 random 字面量', async () => {
+     const { deps, writes } = makeDeps();
+     const body = bodyOf(await handleMotionRoutes(deps, post({ x: 0.5, y: 0.35, mode: 'line', anim: 'random' })));
+     assert.equal(body.ok, true);
 diff --git a/src/host/routes/motion.ts b/src/host/routes/motion.ts
-index a937aa6..3fe1d0d 100644
+index 2392763..99f1813 100644
 --- a/src/host/routes/motion.ts
 +++ b/src/host/routes/motion.ts
 @@ -39,12 +39,14 @@ export async function handleMotionRoutes(deps: PetRouteDeps, input: RouteInput):
@@ -1516,15 +1590,15 @@ index a937aa6..3fe1d0d 100644
        // 配置读取失败等（安装损坏）→ 显式失败，不静默
        return failResult('generate-error', e instanceof Error ? e.message : String(e));
      }
-@@ -88,22 +91,29 @@ export async function handleMotionRoutes(deps: PetRouteDeps, input: RouteInput):
+@@ -88,23 +91,33 @@ export async function handleMotionRoutes(deps: PetRouteDeps, input: RouteInput):
            cfg,
            requested,
            x: o.x,
            y: o.y,
            mode: o.mode,
            duration: o.duration,
-+          // [PATCH] 可选：位移期间同步播的动画（竖向/斜向靠它才有动作，见 motion-cue.ts）
-+          anim: o.anim,
++          // [PATCH] 可选：位移期间同步播的动画（竖向/斜向靠它才有动作，支持 random 或跨池名）
+           anim: o.anim,
 +          // [PATCH] 可选：循环播放该动画（长距离 / Agent 导航）
 +          loop: o.loop,
 +          // [PATCH] 可选：相对位移增量（-1~1），渲染端按实时位置换算
@@ -1539,8 +1613,12 @@ index a937aa6..3fe1d0d 100644
          // 叶子按模式收敛成最小形状：非 line 模式不带 duration（见 positionLeafData）
          state.writePet(d.petId, 'position', positionLeafData(d));
          // 回夹取后的实际生效值：调用方不必自己算边界，也不会误以为越界值被照单全收
--        return okResult({ ok: true, x: d.x, y: d.y });
-+        return okResult(d.relative === true ? { ok: true, dx: d.dx, dy: d.dy } : { ok: true, x: d.x, y: d.y });
+-        return okResult({ ok: true, x: d.x, y: d.y, ...(d.anim === undefined ? {} : { anim: d.anim }) });
++        return okResult(
++          d.relative === true
++            ? { ok: true, dx: d.dx, dy: d.dy, ...(d.anim === undefined ? {} : { anim: d.anim }) }
++            : { ok: true, x: d.x, y: d.y, ...(d.anim === undefined ? {} : { anim: d.anim }) },
++        );
        }
        const d = decideThrow({ cfg, requested, angle: o.angle, power: o.power });
        if (!d.ok) return failResult(d.reason, d.message);
@@ -1763,7 +1841,7 @@ index 3940a81..711c4fd 100644
    // 随机动作分类：noMirror 分类照样可点播，播放端朝右时强制朝左（见 isNoMirrorAnimation）
    const cats = (animations.categories ?? []).filter((c) => c.actions.length > 0);
 diff --git a/src/shared/state.ts b/src/shared/state.ts
-index 92542ce..fb36c5b 100644
+index 77f6377..c4d01f7 100644
 --- a/src/shared/state.ts
 +++ b/src/shared/state.ts
 @@ -324,25 +324,27 @@ export type PetFacing = 'left' | 'right';
@@ -1796,14 +1874,14 @@ index 92542ce..fb36c5b 100644
  /** 占用锁叶子的形态：`{ locked: true, expiresAt }` = 正被第三方占用，`{ locked: false }` = 没有占用。 */
  export type LockState = { locked: true; expiresAt: number } | { locked: false };
  
-@@ -389,24 +391,64 @@ export function readSleep(leaf: StateLeaf): SleepState | null {
- /** 位置指令的运动模式（三选一）。与宿主半侧的同名联合体是两份，改动时两边要一起改。 */
- export type PositionMode = 'instant' | 'spring' | 'line';
+@@ -393,28 +395,74 @@ export type PositionMode = 'instant' | 'spring' | 'line';
+ export type PositionCue = { x: number; y: number; mode: PositionMode; duration: number; anim?: string };
  
- /** 类型收窄：位置指令叶子 → `{ x, y, mode, duration }`（形状非法 → null，消费端跳过这一拍）。
+ /** 类型收窄：位置指令叶子 → `PositionCue`（形状非法 → null，消费端跳过这一拍）。
   *  这是指令不是状态上报：宿主写、前端读来挪宠物，前端不往回写。
-  *  x/y 是宠物中心的归一化坐标（0~1，宿主写入前已夹取）；duration 只有 line 模式才有，其余恒为 0。 */
--export function readPosition(leaf: StateLeaf): { x: number; y: number; mode: PositionMode; duration: number } | null {
+  *  x/y 是宠物中心的归一化坐标（0~1，宿主写入前已夹取）；duration 只有普通 line 才有，其余恒为 0。
+  *  anim 已被宿主解析为具体移动动作名，叶子里的 `random` 不再合法。 */
+-export function readPosition(leaf: StateLeaf): PositionCue | null {
 +export function readPosition(leaf: StateLeaf): {
 +  x: number;
 +  y: number;
@@ -1816,7 +1894,7 @@ index 92542ce..fb36c5b 100644
 +  dy?: number;
 +} | null {
    if (!leaf.data || typeof leaf.data !== 'object') return null;
--  const d = leaf.data as { x?: unknown; y?: unknown; mode?: unknown; duration?: unknown };
+-  const d = leaf.data as { x?: unknown; y?: unknown; mode?: unknown; duration?: unknown; anim?: unknown };
 +  const d = leaf.data as {
 +    x?: unknown;
 +    y?: unknown;
@@ -1828,38 +1906,51 @@ index 92542ce..fb36c5b 100644
 +    loop?: unknown;
 +  };
 +  if (d.mode !== 'instant' && d.mode !== 'spring' && d.mode !== 'line') return null;
++  const rawAnim = d.anim;
++  let anim: string | undefined;
++  if (rawAnim !== undefined) {
++    if (typeof rawAnim !== 'string' || rawAnim.trim() === '' || rawAnim === 'random') return null;
++    anim = rawAnim.trim();
++  }
++  const loop = d.loop === true ? true : undefined;
++  const extra = {
++    ...(anim === undefined ? {} : { anim }),
++    ...(loop === undefined ? {} : { loop }),
++  };
 +  // [PATCH] 相对位移分支：只要 dx/dy 成对且有限，不要求 x/y
 +  const relDx = typeof d.dx === 'number' && Number.isFinite(d.dx) ? d.dx : undefined;
 +  const relDy = typeof d.dy === 'number' && Number.isFinite(d.dy) ? d.dy : undefined;
 +  if (relDx !== undefined && relDy !== undefined) {
-+    const relAnim = typeof d.anim === 'string' && d.anim.trim() !== '' ? d.anim.trim() : undefined;
-+    const relLoop = d.loop === true ? true : undefined;
-+    const relExtra = {
-+      ...(relAnim === undefined ? {} : { anim: relAnim }),
-+      ...(relLoop === undefined ? {} : { loop: relLoop }),
-+    };
 +    if (d.mode === 'line') {
++      if (anim !== undefined && d.duration === undefined) {
++        return { x: 0, y: 0, dx: relDx, dy: relDy, mode: 'line', duration: 0, ...extra };
++      }
 +      if (typeof d.duration !== 'number' || !Number.isFinite(d.duration) || d.duration < 0) return null;
-+      return { x: 0, y: 0, dx: relDx, dy: relDy, mode: 'line', duration: d.duration, ...relExtra };
++      return { x: 0, y: 0, dx: relDx, dy: relDy, mode: 'line', duration: d.duration, ...extra };
 +    }
-+    return { x: 0, y: 0, dx: relDx, dy: relDy, mode: d.mode, duration: 0, ...relExtra };
++    if (anim !== undefined) return null;
++    return { x: 0, y: 0, dx: relDx, dy: relDy, mode: d.mode, duration: 0, ...extra };
 +  }
    if (typeof d.x !== 'number' || !Number.isFinite(d.x)) return null;
    if (typeof d.y !== 'number' || !Number.isFinite(d.y)) return null;
 -  if (d.mode !== 'instant' && d.mode !== 'spring' && d.mode !== 'line') return null;
-+  // [PATCH] 可选 anim：位移期间同步播的动画（竖向/斜向靠它才不会"只漂移不动作"）。
-+  // 非法值（非字符串 / 空串）当作没给 —— 位置指令本身仍然有效，不该因为配错动画就整条丢掉。
-+  const anim = typeof d.anim === 'string' && d.anim.trim() !== '' ? d.anim.trim() : undefined;
-+  // [PATCH] 可选 loop：长距离移动时循环播放动画
-+  const loop = d.loop === true ? true : undefined;
+-  if (d.anim !== undefined) {
+-    if (d.mode !== 'line' || typeof d.anim !== 'string' || d.anim === '' || d.anim === 'random') return null;
+-    return { x: d.x, y: d.y, mode: 'line', duration: 0, anim: d.anim };
++  if (anim !== undefined) {
++    if (d.mode !== 'line') return null;
++    if (d.duration === undefined) return { x: d.x, y: d.y, mode: 'line', duration: 0, ...extra };
++    if (typeof d.duration !== 'number' || !Number.isFinite(d.duration) || d.duration < 0) return null;
++    return { x: d.x, y: d.y, mode: 'line', duration: d.duration, ...extra };
+   }
    if (d.mode === 'line') {
      // line 缺 duration（或非法）就是形状非法：宿主一定会写，写错宁可跳过这一拍，也不替它猜一个时间
      if (typeof d.duration !== 'number' || !Number.isFinite(d.duration) || d.duration < 0) return null;
 -    return { x: d.x, y: d.y, mode: 'line', duration: d.duration };
-+    return { x: d.x, y: d.y, mode: 'line', duration: d.duration, ...(anim === undefined ? {} : { anim }), ...(loop === undefined ? {} : { loop }) };
++    return { x: d.x, y: d.y, mode: 'line', duration: d.duration, ...extra };
    }
 -  return { x: d.x, y: d.y, mode: d.mode, duration: 0 };
-+  return { x: d.x, y: d.y, mode: d.mode, duration: 0, ...(anim === undefined ? {} : { anim }), ...(loop === undefined ? {} : { loop }) };
++  return { x: d.x, y: d.y, mode: d.mode, duration: 0, ...extra };
  }
  
  /** 类型收窄：抛掷指令叶子 → `{ angle, power }`（形状非法 → null，消费端跳过这一拍）。

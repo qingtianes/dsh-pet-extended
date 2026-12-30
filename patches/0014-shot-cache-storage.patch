@@ -1,6 +1,6 @@
 # Patch 0014 —— 「卸载与存储」里显示读图截图缓存
 #
-# 上游版本：dsh-pet 0.4.14
+# 上游版本：dsh-pet 0.4.15
 # 背景：读图能力（pet_screenshot）会把整屏截图落在 %TEMP%\dsh-pet-shots，
 #       虽然已按「保留最近 3 张 + 1 小时过期」自动清理，但用户在本机的
 #       「设置 → 卸载与存储」里应能看到这条路径、也能手动删。
@@ -8,26 +8,26 @@
 #       zh/en 文案各加 storage.shotCache。
 
 diff --git a/src/client/settings/locales/en.ts b/src/client/settings/locales/en.ts
-index 2e52955..53feabf 100644
+index 38c1b1b..f8aba73 100644
 --- a/src/client/settings/locales/en.ts
 +++ b/src/client/settings/locales/en.ts
-@@ -161,12 +161,15 @@ export const en: Record<Key, string> = {
-   chatAnimationToggleHint:
-     'When on, the chat request carries the list of playable animations (every action under animations.categories): if the model judges that the line really performs one, the pet acts it out on the spot; otherwise it replies in text only. Tokens: every message carries the whole list; off appends nothing. Global default for all pets (a pet pack can override it in its own config file).',
-   confineToggle: 'Lock to the current screen',
-   confineToggleHint:
-     'Multi-monitor: when on, the pet stays inside the screen it is currently on — a thrown pet bounces only inside the screen it was released on (screen seams act as walls, so it never flies to the neighbouring monitor), and autonomous wandering only walks within the screen it is currently on (a step that would cross the seam is simply cancelled). Turn this off to let it cross screens as usual. Desktop only — the browser overlay always stays inside the viewport anyway.',
+@@ -149,12 +149,15 @@ export const en: Record<Key, string> = {
+   alwaysOnTopToggleHint:
+     'When on, desktop pets stay above other windows; when off, other windows can cover them normally.',
+   showInTaskbarToggle: 'Show in taskbar',
+   showInTaskbarToggleHint:
+     'Show desktop pet windows in the taskbar. Windows 10 capture apps need the taskbar button to capture them; leave this off unless you need it.',
    trayToggle: 'System tray',
 +  chatBoxToggle: 'Always-on chat box',
 +  chatBoxToggleHint:
 +    'Keeps a draggable standalone chat input window floating on your desktop; clicking its top-right × closes it and turns this switch off. Desktop mode only.',
    trayToggleHint:
-     'Shows a tray icon (notification area on Windows, menu bar on macOS) once desktop mode is running. It lists every pet in the config and toggles each one between desktop and web/none — including pets that are currently off the desktop and therefore have no window to right-click. With it off, bringing a pet back to the desktop requires opening the browser (the settings page, or right-clicking a web pet there). Windows already folds third-party icons into the "hidden icons" overflow. Desktop mode only.',
+     'Show a system tray icon for switching each pet’s display position. If no pet is shown on the desktop, the tray will not start after restarting DSH; restore at least one pet under “Display”.',
    voiceTitle: 'Voice',
-   voiceHint:
-     'Four switches plus a voice: each kind of speech has its own switch and none of them depends on another. All off by default; written to the user config on "Save" (never written immediately).',
+   voiceHint: 'Each of the four speech types has its own switch; all share the voice and volume.',
    voiceEnabled: 'Speak manual whispers',
-@@ -341,12 +344,13 @@ export const en: Record<Key, string> = {
+   voiceEnabledHint: 'Read manual whispers and chat replies aloud.',
+@@ -293,12 +296,13 @@ export const en: Record<Key, string> = {
      'Plugin user data: custom config main-config.jsonc, chat memory memory.json, custom animation assets main-animation/, file pets pet/',
    'storage.electron':
      'Electron runtime used by the desktop pet (large; re-downloaded automatically the next time desktop mode starts)',
@@ -42,26 +42,26 @@ index 2e52955..53feabf 100644
      '1. Quit DSH first (the desktop pet exits with it); do not delete these files while the pet is running.',
    uninstallStep2: '2. Remove the plugin itself (run in a terminal; this also drops it from the profile bundle layer):',
 diff --git a/src/client/settings/locales/zh.ts b/src/client/settings/locales/zh.ts
-index 5523cf2..7c7fccd 100644
+index 5d55c11..a8c321c 100644
 --- a/src/client/settings/locales/zh.ts
 +++ b/src/client/settings/locales/zh.ts
-@@ -154,12 +154,14 @@ export const zh = {
-   chatAnimationToggleHint:
-     '开启后，对话时会把可表演的动作清单（animations.categories 下的全部动作）交给模型：模型认为这句话确实在演某个动作时，宠物当场演出来；没有合适的就只回文字。token：每条消息都要附整张动作清单，关掉则一个名字都不附。全局默认，所有宠物共用（pet pack 可在自己种类文件里覆盖）。',
-   confineToggle: '锁定在当前屏幕',
-   confineToggleHint:
-     '多屏用户：开了之后宠物只在当前所在那块屏幕内活动——甩出去的宠物只在松手时所在那块屏内弹（屏缝当墙，不飞到隔壁屏），自主漫游也只在当前所在那块屏内走（越出屏缝的那一步直接取消）。关掉则照常跨屏飞行 / 跨屏行走。只影响桌面模式——浏览器 overlay 本来就只在视口内活动。',
+@@ -143,12 +143,14 @@ export const zh = {
+   alwaysOnTopToggle: '窗口置顶',
+   alwaysOnTopToggleHint: '开启时位于其他窗口上方；关闭后可被正常遮挡。',
+   showInTaskbarToggle: '显示任务栏',
+   showInTaskbarToggleHint:
+     '在任务栏显示桌宠窗口。Windows 10 的直播/录屏软件需要任务栏按钮才能捕获桌宠；没有这类需求时无需开启。',
    trayToggle: '系统托盘',
 +  chatBoxToggle: '桌面常驻对话框',
 +  chatBoxToggleHint: '在桌面上常驻一个可拖动的独立对话输入框；点右上角的 × 可直接关闭并同步关掉此开关。仅影响桌面模式。',
    trayToggleHint:
-     '桌面模式启动后在通知区域（macOS 为菜单栏）常驻一个图标，列出配置里的全部宠物，勾选就能切换显示位置——包括当前不在桌面、没有窗口可右键的那些。关掉之后要把宠物叫回桌面，只能开浏览器用设置页，或在网页端那只宠物身上右键。Windows 本来就会把它折叠进「隐藏的图标」面板。仅影响桌面模式。',
+     '在系统托盘显示图标，可切换各宠物的显示位置。所有宠物都不在桌面显示时，重启 DSH 后托盘不会启动；请在「显示位置」里恢复至少一只宠物。',
    voiceTitle: '语音播报',
-   voiceHint:
-     '桌宠出声的四个开关与音色：每类语音各一个开关，互不从属。默认全关，随「保存」写入用户配置（不做即时写入）。',
+   voiceHint: '四类语音各有开关，共用音色与音量。',
    voiceEnabled: '手动播报',
-@@ -314,12 +316,13 @@ export const zh = {
-   storageHint: '插件在本机落下的全部位置。删缓存不影响使用（会自动重下/重建）；删「插件用户数据」会丢配置与对话记忆。',
+   voiceEnabledHint: '朗读手动触发的碎碎念与对话回复。',
+@@ -280,12 +282,13 @@ export const zh = {
+   storageHint: '本机数据位置；删除用户数据会丢失配置与记忆。',
    'storage.userData':
      '插件用户数据：自定义配置 main-config.jsonc、对话记忆 memory.json、自定义动画素材 main-animation/、文件宠物 pet/',
    'storage.electron': '桌面宠物用的 Electron 运行时（体积较大；删除后下次启用桌面模式会自动重新下载）',

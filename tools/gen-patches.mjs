@@ -27,7 +27,7 @@ function argValue(flag, fallback) {
   return idx >= 0 && process.argv[idx + 1] ? process.argv[idx + 1] : fallback
 }
 
-const PRISTINE = argValue('--pristine', process.env.DSH_PET_PRISTINE || path.join(REPO_ROOT, '_work', 'pristine-0.4.14'))
+const PRISTINE = argValue('--pristine', process.env.DSH_PET_PRISTINE || path.join(REPO_ROOT, '_work', 'pristine-0.4.15'))
 const PATCHED = argValue('--patched', process.env.DSH_PET_PATCHED || path.join(REPO_ROOT, 'upstream'))
 const OUT_DIR = argValue('--out', path.join(REPO_ROOT, 'patches'))
 
@@ -39,7 +39,7 @@ const PATCHES = [
     files: ['src/host/bridge-client.ts', 'src/host/plugin/chat-memory.ts', 'src/host/routes/chat.ts'],
     header: `# Patch 0002 —— 把对话交给「绑定的那个会话」（桥）
 #
-# 上游版本：dsh-pet 0.4.14
+# 上游版本：dsh-pet 0.4.15
 # 落点：src/host/bridge-client.ts（新增）
 #       src/host/plugin/chat-memory.ts（改对话生成分支，兼容 0.4.14 读写拆锁与长期记忆召回）
 #       src/host/routes/chat.ts（透传原始图片 rawImage）
@@ -88,7 +88,7 @@ const PATCHES = [
     ],
     header: `# Patch 0003 —— 设置页「连接 DSH」：人能一键连上自己的小鱼
 #
-# 上游版本：dsh-pet 0.4.14
+# 上游版本：dsh-pet 0.4.15
 #
 # 落点：
 #   src/standalone/server/bridge-handler.ts   （新增）保存/读取桥连接
@@ -132,7 +132,7 @@ const PATCHES = [
     ],
     header: `# Patch 0004 —— 独立模式接上 11 家第三方 TTS（含阿里云百炼克隆音色，融合 0.4.14 多槽注册表）
 #
-# 上游版本：dsh-pet 0.4.14
+# 上游版本：dsh-pet 0.4.15
 #
 # 为什么：上游 0.4.14 内置了 Edge 与 DeepSeek 两家，但仍没有阿里云百炼克隆音色与
 # 其余第三方 HTTP TTS；独立模式不加载外部插件，需将自定义 TTS 同步进多槽注册表。
@@ -165,7 +165,7 @@ const PATCHES = [
     ],
     header: `# Patch 0005 —— 设置页「语音朗读」「语音识别」后端接口（保存即热生效）
 #
-# 上游版本：dsh-pet 0.4.14
+# 上游版本：dsh-pet 0.4.15
 #
 # 为什么：0004/0006 把 11 家第三方 TTS 与 3 家第三方 STT 接进了多槽注册表，
 # 但用户只能手写 voice.json / speech.json —— 这里补上设置页对应的读写与热生效接口。
@@ -199,7 +199,7 @@ const PATCHES = [
     ],
     header: `# Patch 0006 —— 独立模式接上 3 家第三方语音识别（STT，融合 0.4.14 多槽注册表）
 #
-# 上游版本：dsh-pet 0.4.14
+# 上游版本：dsh-pet 0.4.15
 #
 # 为什么必须打补丁：上游的识别来自「宿主自带的 speechToText」，而那只有 DSH 插件模式才有。
 # 独立模式里 BUILTIN_SPEECH_ID='dsh' 实际上不存在 —— 录音识别完全不通；
@@ -237,7 +237,7 @@ const PATCHES = [
     ],
     header: `# Patch 0007 —— 用「所连 DSH 的识别」当桥 STT（bridge-dsh 多槽实现）+ 对话方式可选
 #
-# 上游版本：dsh-pet 0.4.14
+# 上游版本：dsh-pet 0.4.15
 #
 # 两件事：
 #
@@ -265,13 +265,14 @@ const PATCHES = [
     files: [
       'src/standalone/settings-page/script/provider-tables.ts',
       'src/standalone/settings-page/script/globals.ts',
+      'src/standalone/settings-page/globals.test.ts',
       'src/standalone/settings-page/script/widgets.ts',
       'src/standalone/settings-page/script/boot.ts',
       'src/standalone/settings-page/style.ts',
     ],
     header: `# Patch 0008 —— 把语音与对话开关并进上游设置卡片（保留 0.4.14 余额/环境/记忆/DeepSeek 音色）
 #
-# 上游版本：dsh-pet 0.4.14
+# 上游版本：dsh-pet 0.4.15
 #
 # 之前的做法是另开「语音朗读」「语音识别」两张独立卡片 —— 结构是错的：
 # 上游**本来就有**「语音」卡片（globals.ts 的 voiceCard），那才是补语音输出的地方。
@@ -302,7 +303,7 @@ const PATCHES = [
     ],
     header: `# Patch 0009 —— 渲染端就绪报到 + 启动即自愈连桥 + 语音/识别多槽路由接线
 #
-# 上游版本：dsh-pet 0.4.14
+# 上游版本：dsh-pet 0.4.15
 #
 # 解决的现象：桌宠刚启动那十几秒，桥推来的气泡看不到。
 #   原因不是丢包 —— HTTP 能回 200，但 Electron 窗口还在加载、渲染端画不出来，
@@ -333,7 +334,7 @@ const PATCHES = [
     files: ['runtime/electron-helper/main/bridge.js', 'src/shared/chat/send.ts'],
     header: `# Patch 0010 —— 渲染端 /chat 请求超时从 45s 放宽到 185s
 #
-# 上游版本：dsh-pet 0.4.14
+# 上游版本：dsh-pet 0.4.15
 #
 # 现象：从桌宠对话框发消息，界面报「出错」（日志 'bridge request timeout'），
 #       但实际对话已经通了、气泡随后也出来了 —— 看起来自相矛盾。
@@ -354,7 +355,7 @@ const PATCHES = [
     files: ['src/host/routes/poke.ts', 'src/host/routes/index.ts', 'src/host/routes/local-resources.ts', 'runtime/electron-helper/sprite/input.js'],
     header: `# Patch 0012 —— 戳一下（三连戳）+ 宿主 /poke 与本地资源代理
 #
-# 上游版本：dsh-pet 0.4.14
+# 上游版本：dsh-pet 0.4.15
 # 行为（复刻旧加强版）：
 #   · 5 秒内连戳 3 次才算"被戳了"（单击/双击只播点击回应动画）
 #   · 触发 → 渲染端 POST 宿主 /poke → 宿主转发 DSH 桥 POST /pet-bridge/poke
@@ -369,10 +370,12 @@ const PATCHES = [
     file: '0013-move-anim-timeline.patch',
     files: [
       'src/host/motion-cue.ts',
+      'src/host/motion-cue.test.ts',
       'src/host/anim.ts',
       'src/client/chat/actions.ts',
       'src/shared/chat/dialog.ts',
       'src/host/routes/motion.ts',
+      'src/host/routes/motion.test.ts',
       'src/shared/state.ts',
       'src/shared/menu/tree.ts',
       'runtime/electron-helper/main/ipc.js',
@@ -384,7 +387,7 @@ const PATCHES = [
     ],
     header: `# Patch 0013 —— 移动按动画时间轴驱动（复刻 2026-11-09 定稿的移动系统）
 #
-# 上游版本：dsh-pet 0.4.14
+# 上游版本：dsh-pet 0.4.15
 # 背景：上游走路系统只插值 X（walk.ts 里 Y 恒取起始值），竖向/斜向只能"漂移"。
 #       旧加强版的做法是 moveByAnimation：位移按【动画元素的时间轴】推进，
 #       起手原地 → 迈步段推进 → 收势到位，两者同时结束。
@@ -434,7 +437,7 @@ const PATCHES = [
     ],
     header: `# Patch 0014 —— 「卸载与存储」里显示读图截图缓存
 #
-# 上游版本：dsh-pet 0.4.14
+# 上游版本：dsh-pet 0.4.15
 # 背景：读图能力（pet_screenshot）会把整屏截图落在 %TEMP%\\dsh-pet-shots，
 #       虽然已按「保留最近 3 张 + 1 小时过期」自动清理，但用户在本机的
 #       「设置 → 卸载与存储」里应能看到这条路径、也能手动删。
@@ -455,7 +458,7 @@ const PATCHES = [
     ],
     header: `# Patch 0015 —— 聊天弹窗「截取屏幕」范围与常驻对话框做成全局开关
 #
-# 上游版本：dsh-pet 0.4.14
+# 上游版本：dsh-pet 0.4.15
 # 需求（主人 2026-11-12）：桌宠设置 →「全局开关」卡片里加一项，跟「默认对话对象」同一张卡；
 #   多屏用户截全桌面，单屏/低配用户可切回只截当前屏。
 # 落点：
@@ -495,7 +498,7 @@ const PATCHES = [
     ],
     header: `# Patch 0016 —— 桌面常驻对话框（独立窗口）
 #
-# 上游版本：dsh-pet 0.4.14
+# 上游版本：dsh-pet 0.4.15
 # 需求（主人 2026-11-13）：
 #   1. 桌面上常驻一个对话输入框：可拖动、可关闭、外观与右键「对话」那个弹窗一致。
 #      它是**独立窗口**（不是挂在宠物窗口里的 DOM）—— 挂宠物身上会跟着宠物跑。
@@ -543,7 +546,7 @@ const PATCHES = [
     ],
     header: `# Patch 0017 —— 气泡按可用高度动态限行（--pet-bub-lines）+ 长文本折行保护
 #
-# 上游版本：dsh-pet 0.4.14
+# 上游版本：dsh-pet 0.4.15
 # 症状（主人 2026-11-17 截图）：她说的话一多、尤其带一条长 URL 时，整段文字
 #   比气泡白底还宽，一行行「跑出对话框」，链接那行最严重。短句不带长链接就正常。
 # 根因：对话回复/碎碎念/工作状态文本被塞进 .pet-bub-row（display:flex）。
@@ -574,7 +577,7 @@ const PATCHES = [
     files: ['scripts/build-desktop-core.mjs'],
     header: `# Patch 0018 —— 补齐上游缺失的 build-desktop-core 脚本
 #
-# 上游版本：dsh-pet 0.4.14
+# 上游版本：dsh-pet 0.4.15
 #
 # 症状：npm 包里 package.json 有 "build:desktop-core": "node scripts/build-desktop-core.mjs"，
 #   但 scripts 目录只有 ensure-electron.mjs，没有 build-desktop-core.mjs。
@@ -605,7 +608,7 @@ const PATCHES = [
     ],
     header: `# Patch 0019 —— 补回两个漏网文件的修复
 #
-# 上游版本：dsh-pet 0.4.14
+# 上游版本：dsh-pet 0.4.15
 #
 # 症状：这两个文件的改动不在任何补丁里，全新安装后修复静默消失：
 #   · constants.js      __dshPetDebug.errors 无上限，长期运行（尤其渲染端
@@ -632,7 +635,7 @@ const PATCHES = [
     files: ['tsdown.config.mjs', 'tsconfig.json'],
     header: `# Patch 0020 —— 补齐上游 tarball 漏发的构建配置
 #
-# 上游版本：dsh-pet 0.4.14
+# 上游版本：dsh-pet 0.4.15
 #
 # 症状：npm pack 出来的 tarball 顶层只有 LICENSE / package.json / README.md /
 #   cordis.patch.yml，没有任何构建配置。按 README 执行 npx tsdown 会直接报：
@@ -662,7 +665,7 @@ const PATCHES = [
     files: ['runtime/electron-helper/shared-core.js'],
     header: `# Patch 0021 —— 打包产物 runtime/electron-helper/shared-core.js（含右键对话收窗与 185s 超时）
 #
-# 上游版本：dsh-pet 0.4.14
+# 上游版本：dsh-pet 0.4.15
 # 落点：runtime/electron-helper/shared-core.js
 #       （由 src/shared 打包出的 classic script，Electron 直接加载它；
 #         源码侧改动在补丁 0013 的 src/shared/chat/dialog.ts + sprite/menu.js）
@@ -727,7 +730,7 @@ const PATCHES = [
     ],
     header: `# Patch 0022 —— 系统托盘驻留图标新增「回到初始位置」入口
 #
-# 上游版本：dsh-pet 0.4.14
+# 上游版本：dsh-pet 0.4.15
 # 需求：防止用户把桌宠拖丢到屏幕外、多屏拔屏后找不回，或被别的窗口遮挡时找不到右键菜单。
 #       原版只在宠物本体的右键菜单里有「回到初始位置」（goHome），走丢时根本点不到宠物本体。
 #
@@ -757,7 +760,7 @@ const PATCHES = [
     ],
     header: `# Patch 0023 —— 独立打包应用（dsh-pet.exe / lib/app.js）完整支持加强版路由与固定首选端口
 #
-# 上游版本：dsh-pet 0.4.14
+# 上游版本：dsh-pet 0.4.15
 # 为什么需要：
 #   上游发布的绿色独立包（dsh-pet-win-x64.zip / mac / linux）入口是 lib/app.js（src/app/main.ts + router.ts），
 #   不经过 lib/standalone.js 的 listener.ts，且包内不带 node_modules。

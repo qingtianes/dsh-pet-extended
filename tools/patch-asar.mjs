@@ -16,8 +16,8 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 
-const TARGET_VERSION = '0.4.14'
-const FALLBACK_EXTENDED_MARKER = '0.4.14-ext.7'
+const TARGET_VERSION = '0.4.15'
+const FALLBACK_EXTENDED_MARKER = '0.4.15-ext.1'
 const BLOCK_SIZE = 4 * 1024 * 1024
 
 function resolveExtendedMarker(srcDir) {
@@ -43,7 +43,7 @@ function resolveAsarPath(targetDir) {
   }
   const direct = check(abs)
   if (direct) return direct
-  // 兼容多了一层外层解压目录的情况（如 dsh-pet-win-x64/dsh-pet-0.4.14-win-x64）
+  // 兼容多了一层外层解压目录的情况（如 dsh-pet-win-x64/dsh-pet-0.4.15-win-x64）
   if (fs.existsSync(abs) && fs.statSync(abs).isDirectory()) {
     for (const ent of fs.readdirSync(abs, { withFileTypes: true })) {
       if (!ent.isDirectory()) continue

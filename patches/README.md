@@ -4,7 +4,7 @@
 
 ---
 
-## 现有补丁（21 个，适配 `dsh-pet@0.4.14`，按序 apply）
+## 现有补丁（21 个，适配 `dsh-pet@0.4.15`，按序 apply）
 
 | 文件 | 内容 |
 |---|---|
@@ -43,8 +43,8 @@
 
 ```powershell
 # 1. 取上游源码（npm 包自带 src/，不用 clone 仓库）
-npm pack dsh-pet@0.4.14 --registry=https://registry.npmmirror.com
-tar -xzf dsh-pet-0.4.14.tgz            # 得到 package/
+npm pack dsh-pet@0.4.15 --registry=https://registry.npmmirror.com
+tar -xzf dsh-pet-0.4.15.tgz            # 得到 package/
 
 # 2. 进源码目录
 cd package
@@ -145,4 +145,4 @@ node plugin/test/bridge-e2e.mjs     # 12/12
 
 ---
 
-*最后更新：2026-12-17（适配 0.4.14 共 21 个补丁，新增 `0022` 托盘复位与 `0023` 官方绿色包应用模式支持）*
+*最后更新：2026-12-30（适配 0.4.15 共 21 个补丁，新增 `0022` 托盘复位与 `0023` 官方绿色包应用模式支持）*

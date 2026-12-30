@@ -4,19 +4,19 @@
   报告哪些补丁、哪些文件对不上。只在临时目录里操作，不碰 upstream/ 开发树。
 
 .DESCRIPTION
-  1. 对照组：先在干净的旧版（默认 0.4.14）上打一遍，必须全部干净，否则说明方法本身有问题。
+  1. 对照组：先在干净的旧版（默认 0.4.15）上打一遍，必须全部干净，否则说明方法本身有问题。
   2. 普通模式（--reject）：只看上下文能不能对上，统计被拒的 hunk。
   3. 三方合并（--3way）：先提交旧版再提交新版，借补丁 index 行里的原始 blob 自动合并，
      统计剩下需要手工解决的冲突块（<<<<<<<）。
   shared-core.js 是构建产物，它的冲突不用手工解，搬迁后重新构建即可。
 
 .EXAMPLE
-  pwsh -File tools\check-upstream-rebase.ps1 -NewVersion 0.4.14
-  pwsh -File tools\check-upstream-rebase.ps1 -NewVersion 0.4.14 -Keep   # 保留临时目录，方便看冲突
+  pwsh -File tools\check-upstream-rebase.ps1 -NewVersion 0.4.15
+  pwsh -File tools\check-upstream-rebase.ps1 -NewVersion 0.4.15 -Keep   # 保留临时目录，方便看冲突
 #>
 param(
   [Parameter(Mandatory)][string]$NewVersion,
-  [string]$BaseVersion = '0.4.14',
+  [string]$BaseVersion = '0.4.15',
   [string]$WorkDir = (Join-Path $env:TEMP "dsh-pet-rebase-$NewVersion"),
   [switch]$Keep
 )

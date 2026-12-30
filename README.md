@@ -1,15 +1,19 @@
 # dsh-pet-extended
 
-给官方原版桌宠 **[`PC2005-cloud/dsh-pet`](https://github.com/PC2005-cloud/dsh-pet)（v0.4.14）** 打造的加强补丁集（共 **21 个补丁**）与 **Windows 单文件免环境补丁器**。
+给官方原版桌宠 **[`PC2005-cloud/dsh-pet`](https://github.com/PC2005-cloud/dsh-pet)（v0.4.15）** 打造的加强补丁集（共 **21 个补丁**）与 **Windows 单文件免环境补丁器**。
+
+> [!IMPORTANT]
+> **适用范围：仅支持官方独立桌面版桌宠（绿色包 `dsh-pet.exe` / `dsh-pet.app` / `standalone` 模式），不支持 DSH 网页版 `dsh-pet` 插件。**
+> 网页端（浏览器内挂着的 `dsh-pet` 插件）不包含本仓库的桥接卡片、13 家 TTS、6 选 STT、常驻聊天框与托盘复位等加强能力。
 
 > **先搞懂三边关系（10 秒看懂）**
 > 本项目**不是**完整桌宠安装包，也不再分发原版任何动画素材（尊重上游素材许可）；它是一个**纯代码层加强补丁**，需搭配以下两个独立仓库使用：
 >
 > | 编号 | 项目仓库 | 装在哪 | 作用 |
 > |---|---|---|---|
-> | **①** | **[PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet)**（官方原版 v0.4.14 绿色包） | 你的电脑（任意目录解压） | 提供 Electron 桌面本体与全部原版动画素材 |
-> | **②** | **[qingtianes/dsh-pet-extended](https://github.com/qingtianes/dsh-pet-extended)**（本仓库） | 覆盖到 ① 的代码层 | 给原版桌宠加上 DSH 桥接、13 家 TTS、6 选 STT、常驻聊天框、托盘复位等能力 |
-> | **③** | **[qingtianes/dsh-pet-bridge](https://github.com/qingtianes/dsh-pet-bridge)**（DSH 桥接插件，可选） | 跑着会话的 DSH（本机或 NAS/服务器） | 把桌宠接入你现有的 DSH / QQBot 会话，共享同一份记忆并注册 7 个桌宠工具 |
+> | **①** | **[PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet)**（官方独立桌面版 v0.4.15 绿色包） | 你的电脑（任意目录解压） | 提供 Electron 桌面本体与全部原版动画素材 |
+> | **②** | **[qingtianes/dsh-pet-extended](https://github.com/qingtianes/dsh-pet-extended)**（本仓库） | 覆盖到 ① 的代码层 | 给独立桌面版桌宠加上 DSH 桥接、13 家 TTS、6 选 STT、常驻聊天框、托盘复位等能力 |
+> | **③** | **[qingtianes/dsh-pet-bridge](https://github.com/qingtianes/dsh-pet-bridge)**（DSH 桥接插件，可选） | 跑着会话的 DSH（本机或 NAS/服务器，`desktop` / `web` profile 均可） | 把**独立桌面版**桌宠接入你现有的 DSH / QQBot 会话，共享同一份记忆并注册 7 个桌宠工具 |
 >
 > - **只想用更丰富的语音 / 聊天框 / 动作修复？** 装 **① + ②** 即可独立运行。
 > - **想让桌面上的她就是你 QQ / DSH 里养的那条鱼？** 再给 DSH 装上 **③** 并配对。
@@ -36,8 +40,8 @@
 
 适合网络不稳或不想装开发环境的 Windows 用户，**全程离线打补丁、1 秒完成、自动备份原版、随时一键还原**：
 
-1. **下载并解压官方原版绿色包**：前往 [PC2005-cloud/dsh-pet Releases (v0.4.14)](https://github.com/PC2005-cloud/dsh-pet/releases/tag/v0.4.14) 下载 `dsh-pet-win-x64.zip`，解压到任意目录（例如 `D:\dsh-pet-0.4.14-win-x64`）。
-2. **下载单文件补丁器**：前往本仓库 [Releases](https://github.com/qingtianes/dsh-pet-extended/releases) 下载 `dsh-pet-extended-patcher-0.4.14.exe`（仅 ~1.7 MB）。
+1. **下载并解压官方原版绿色包**：前往 [PC2005-cloud/dsh-pet Releases (v0.4.15)](https://github.com/PC2005-cloud/dsh-pet/releases/tag/v0.4.15) 下载 `dsh-pet-win-x64.zip`，解压到任意目录（例如 `D:\dsh-pet-0.4.15-win-x64`）。
+2. **下载单文件补丁器**：前往本仓库 [Releases](https://github.com/qingtianes/dsh-pet-extended/releases) 下载 `dsh-pet-extended-patcher-0.4.15.exe`（仅 ~1.7 MB）。
 3. **选目录打补丁**：双击补丁器 → 点「选择目录…」选中刚解压的目录 → 点 **「安装 / 更新加强补丁」**（如 DSH 跑在 NAS / 另一台机器，顺手勾选生成局域网桥接启动脚本）。
 4. **启动桌宠**：双击目录里的 `dsh-pet.exe`（跨机桥接用 `启动桌宠-允许局域网桥接.cmd`）。
 
@@ -60,11 +64,11 @@ node tools/patch-asar.mjs restore /path/to/dsh-pet.app
 
 ### 方式三：开发者源码打补丁（21 个标准 `.patch`）
 
-不是 fork、不魔改上游仓库 —— 按序 `git apply` 到干净的 `dsh-pet@0.4.14` 源码上即可：
+不是 fork、不魔改上游仓库 —— 按序 `git apply` 到干净的 `dsh-pet@0.4.15` 源码上即可：
 
 ```bash
-# 1. 取上游 0.4.14 源码（npm 包自带完整 TS 源码）
-npm pack dsh-pet@0.4.14 && tar -xzf dsh-pet-0.4.14.tgz && cd package
+# 1. 取上游 0.4.15 源码（npm 包自带完整 TS 源码）
+npm pack dsh-pet@0.4.15 && tar -xzf dsh-pet-0.4.15.tgz && cd package
 
 # 2. 按序打 21 个补丁
 for p in ../patches/00*.patch; do git apply "$p"; done
@@ -96,7 +100,7 @@ DSH_HOME=<你的数据目录> node lib/standalone.js --port 18755
 
 ---
 
-## 补丁清单（21 个，适配 `dsh-pet@0.4.14`）
+## 补丁清单（21 个，适配 `dsh-pet@0.4.15`）
 
 | # | 补丁 | 内容 |
 |---|---|---|
@@ -127,8 +131,8 @@ DSH_HOME=<你的数据目录> node lib/standalone.js --port 18755
 
 ## 自检与构建补丁器
 
-- **补丁整树自检**：`node tools/gen-patches.mjs` 会把全部 21 个补丁打到干净的 `0.4.14` 基线上并逐文件比对（`src/`、`runtime/`、`scripts/` 与顶层配置 0 差异）。
-- **本地打包 Windows 补丁器 EXE**：`pwsh -File tools/patcher/build-patcher.ps1 -Version 0.4.14`（输出至 `dist/`，不入 Git，支持 GitHub Actions 自动发版）。
+- **补丁整树自检**：`node tools/gen-patches.mjs` 会把全部 21 个补丁打到干净的 `0.4.15` 基线上并逐文件比对（`src/`、`runtime/`、`scripts/` 与顶层配置 0 差异）。
+- **本地打包 Windows 补丁器 EXE**：`pwsh -File tools/patcher/build-patcher.ps1 -Version 0.4.15`（输出至 `dist/`，不入 Git，支持 GitHub Actions 自动发版）。
 
 ## 致谢与许可
 

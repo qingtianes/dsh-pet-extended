@@ -1,6 +1,6 @@
 # Patch 0002 —— 把对话交给「绑定的那个会话」（桥）
 #
-# 上游版本：dsh-pet 0.4.14
+# 上游版本：dsh-pet 0.4.15
 # 落点：src/host/bridge-client.ts（新增）
 #       src/host/plugin/chat-memory.ts（改对话生成分支，兼容 0.4.14 读写拆锁与长期记忆召回）
 #       src/host/routes/chat.ts（透传原始图片 rawImage）
@@ -207,26 +207,26 @@ index 0000000..9060e78
 +  }
 +}
 diff --git a/src/host/plugin/chat-memory.ts b/src/host/plugin/chat-memory.ts
-index 3bb2d19..5425874 100644
+index 2d21d8f..2b80b1d 100644
 --- a/src/host/plugin/chat-memory.ts
 +++ b/src/host/plugin/chat-memory.ts
-@@ -19,12 +19,15 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
- import { composeSystemPrompt, petPersona } from '../persona.ts';
+@@ -20,12 +20,15 @@ import { composeSystemPrompt, petPersona } from '../persona.ts';
  import { festivalOf } from '../time-context.ts';
  import { findPetInstance, readAllConfig, removeRoundsByTs, sliceMemoryRounds } from '../config.ts';
  import type { PetImageRef } from '../image-attachment.ts';
  import { limitPool, matchMeme, pickMeme, readMemePool, type MemeEntry } from '../memes.ts';
- import { generateWhisper } from '../whisper.ts';
+ import { generateWhisperReply } from '../whisper-provider.ts';
+ import { generateWhisper, SLEEP_TALK_INSTRUCTION, type WhisperTrigger } from '../whisper.ts';
 +// [PATCH 0002] 桥连接：把这一轮交给绑定的会话
 +import { readBridgeConfig, chatViaBridge, CHAT_TIMEOUT_MS as BRIDGE_CHAT_TIMEOUT_MS } from '../bridge-client.ts';
 +import { readDialogMode } from '../dialog-mode.ts';
  import { createMemoryOrphans } from './memory-orphans.ts';
  import { configuredModel } from '../model-selection.ts';
- import { SLEEP_TALK_INSTRUCTION } from '../whisper.ts';
  import { pickVoiceSurface, type VoiceTarget } from '../surface.ts';
  import type { HostSetup } from './setup.ts';
  import type { HostContext } from './context.ts';
-@@ -454,12 +457,14 @@ export function createChatMemory(deps: ChatMemoryInput) {
+ import {
+@@ -471,12 +474,14 @@ export function createChatMemory(deps: ChatMemoryInput) {
  
    /** 与某只宠物对话：读上下文 → 召回 → 生成 → 写回 → 通知；生成期间历史被删则丢弃本轮写回。 */
    const chatWithPet = async (
@@ -241,7 +241,7 @@ index 3bb2d19..5425874 100644
    > => {
      // 环境（城市 + 天气）在锁外查：它是网络往返。
      const env = await currentEnvironment();
-@@ -481,50 +486,59 @@ export function createChatMemory(deps: ChatMemoryInput) {
+@@ -490,50 +495,59 @@ export function createChatMemory(deps: ChatMemoryInput) {
      if (image !== undefined) {
        log.info(
          `[dsh-pet] 对话附带图片 pet=${petId}，${image.width}x${image.height}，${image.bytes} 字节` +
@@ -337,7 +337,7 @@ index 3bb2d19..5425874 100644
      const persisted = await writeTurn({
        petId,
        entryKey: found.entry,
-@@ -535,23 +549,23 @@ export function createChatMemory(deps: ChatMemoryInput) {
+@@ -544,23 +558,23 @@ export function createChatMemory(deps: ChatMemoryInput) {
          ...(generated.action !== undefined ? { action: generated.action } : {}),
        },
        ...(image === undefined ? {} : { image }),

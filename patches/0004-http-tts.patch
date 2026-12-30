@@ -1,6 +1,6 @@
 # Patch 0004 —— 独立模式接上 11 家第三方 TTS（含阿里云百炼克隆音色，融合 0.4.14 多槽注册表）
 #
-# 上游版本：dsh-pet 0.4.14
+# 上游版本：dsh-pet 0.4.15
 #
 # 为什么：上游 0.4.14 内置了 Edge 与 DeepSeek 两家，但仍没有阿里云百炼克隆音色与
 # 其余第三方 HTTP TTS；独立模式不加载外部插件，需将自定义 TTS 同步进多槽注册表。
@@ -23,34 +23,34 @@
 # 应用：git apply 0004-http-tts.patch && npx tsdown
 
 diff --git a/package.json b/package.json
-index cf899c2..59d56ad 100644
+index f5dbdae..781fd60 100644
 --- a/package.json
 +++ b/package.json
 @@ -1,9 +1,10 @@
  {
    "name": "dsh-pet",
-   "version": "0.4.14",
-+  "dshPetExtended": "0.4.14-ext.7",
+   "version": "0.4.15",
++  "dshPetExtended": "0.4.15-ext.1",
    "description": "吃白饭的蓝色大肥鱼，赖在 DeepSeek Harness 里不走了。平时爱玩魔方、爱吃各种零食、偶尔打个盹，闲不住就在桌面上溜达两圈，被你拖来甩去也照旧赖着；你忙起来它跟着忙前忙后，也会帮你打理余额钱包，闲下来爱碎碎念，还乐意陪你唠两句。",
    "icon": "assets/logo.png",
    "keywords": [
      "dsh",
      "dsh-plugin",
      "deepseek-harness",
-@@ -106,12 +107,13 @@
-   "dependencies": {
+@@ -108,12 +109,13 @@
      "@andresaya/edge-tts": "^1.9.1",
      "@anthropic-ai/sdk": "0.135.0",
      "@electron-internal/extract-zip": "^1.0.5",
      "@electron/get": "^5.1.0",
      "openai": "7.39.0",
+     "tar": "7.5.22",
 +    "ws": "^8.18.0",
      "zod": "4.6.7"
    },
    "dsh": {
-     "bundle": {
-       "patch": "./cordis.patch.yml"
-     },
+     "dataDirsVersion": 2,
+     "dataDirs": [
+       {
 diff --git a/src/host/config-concurrency.test.ts b/src/host/config-concurrency.test.ts
 index 5b3273b..5b613d3 100644
 --- a/src/host/config-concurrency.test.ts
