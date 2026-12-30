@@ -168,10 +168,10 @@ index 1c555f6..3313e87 100644
    <h2>AI 设置</h2>
    <p>AI 模型与密钥的配置页需要令牌，请<strong>右键桌宠 →「打开 AI 设置」</strong>，会直接打开已授权的页面。</p>
 diff --git a/src/app/router.test.ts b/src/app/router.test.ts
-index a540389..cacb691 100644
+index a540389..5a0d7b4 100644
 --- a/src/app/router.test.ts
 +++ b/src/app/router.test.ts
-@@ -196,6 +196,113 @@ test('设置页对话面板脚本：产物缺失时 → 404 并提示重新构
+@@ -196,6 +196,116 @@ test('设置页对话面板脚本：产物缺失时 → 404 并提示重新构
      assert.equal(response.status, 404);
      assert.match(await response.text(), /重新构建/);
    } finally {
@@ -275,12 +275,15 @@ index a540389..cacb691 100644
 +      assert.equal(json.bytes, Buffer.byteLength(bigPayload));
 +    }
 +
-+    // 5. Settings HTML footer exposes both upstream base version and extended patch version
++    // 5. Settings HTML footer exposes both upstream base version and extended patch version,
++    //    and unified Save bar (#topbar-actions / #pet-save) is pinned inside .topbar rather than buried mid-scroll
 +    const shellRes = await fetch(server.base + '/standalone-ai/');
 +    assert.equal(shellRes.status, 200);
 +    const shellHtml = await shellRes.text();
 +    assert.match(shellHtml, /id="pet-version-foot"/);
 +    assert.match(shellHtml, /本体 v0\.4\.14 · 加强版 ext\.\d+/);
++    assert.match(shellHtml, /<div class="topbar">[\s\S]*?id="topbar-actions"[\s\S]*?id="pet-save"[\s\S]*?<\/div><\/div>/);
++    assert.doesNotMatch(shellHtml, /<div id="pet-cards">[\s\S]*?<div class="footer">[\s\S]*?id="pet-save"/);
 +  } finally {
 +    await server.close();
 +  }

@@ -1289,10 +1289,10 @@ index eff13ef..1f5bff8 100644
    '})();',
  ].join('\n');
 diff --git a/src/standalone/settings-page/chrome.ts b/src/standalone/settings-page/chrome.ts
-index 2e5e1e1..25d7fd8 100644
+index 2e5e1e1..f81ebc8 100644
 --- a/src/standalone/settings-page/chrome.ts
 +++ b/src/standalone/settings-page/chrome.ts
-@@ -6,33 +6,77 @@
+@@ -6,33 +6,76 @@
   * 图标走设置页自己的公开资源路径（/standalone-ai/icon.png），内容读自包内 assets/logo.png，
   * 不复制第二份图；不能用插件路由 /logo——浏览器取 favicon 不带 Origin 也不带令牌，会被判成文件来源而 403。
   * 导航项以 `data-tab` 声明，脚本按约定找 `panel-<tab>`，新增分区只需照此加一对按钮与面板。
@@ -1349,12 +1349,13 @@ index 2e5e1e1..25d7fd8 100644
 +<div class="sideFoot"><div>独立模式</div><div class="sideVer" id="pet-version-foot">${SETTINGS_VERSION_LABEL}</div></div>
  </aside>
  <div class="main">
- <div class="topbar"><h1 class="pageTitle" id="page-title">对话</h1><span class="dirty" id="dirty" hidden>有未保存的改动</span></div>
+-<div class="topbar"><h1 class="pageTitle" id="page-title">对话</h1><span class="dirty" id="dirty" hidden>有未保存的改动</span></div>
++<div class="topbar"><h1 class="pageTitle" id="page-title">对话</h1><div class="topbarActions" id="topbar-actions" hidden><p class="status topbarStatus" id="pet-status" role="status" aria-live="polite"></p><span class="dirty" id="dirty" hidden>● 有未保存的改动</span><button class="btn primary" id="pet-save" type="button" disabled title="保存全部配置 (Ctrl+S)">保存</button></div></div>
  <div class="options">
  <section class="panel" id="panel-config" role="tabpanel" aria-labelledby="tab-config" hidden>
  <div class="scroll">
  <div id="pet-cards"><p class="empty">正在读取本机配置…</p></div>
- <div class="footer"><p class="status" id="pet-status" role="status" aria-live="polite"></p><button class="btn primary" id="pet-save" type="button" disabled>保存</button></div>
+-<div class="footer"><p class="status" id="pet-status" role="status" aria-live="polite"></p><button class="btn primary" id="pet-save" type="button" disabled>保存</button></div>
 +<div class="card" id="bridge-card"><div class="cardHead"><h2 class="cardTitle">连接 DSH 桥插件</h2></div>
 +<p class="cardHint">如需使用：先去 GitHub（<a id="bridge-repo-url" href="#" target="_blank" rel="noreferrer">github.com/qingtianes/dsh-pet-bridge</a>）下载桥插件，装到目标 DSH 里，再回这里连上。<br>目的是让桌宠接上你养的那条鱼 —— 你说的话进到 DSH / QQ 那个对话，回复也从那边回来，同一份记忆。</p>
 +<div class="statusRow"><span class="statusDot isWarn" id="bridge-dot" aria-hidden="true"></span><p class="status" id="bridge-state" role="status" aria-live="polite">正在检查连接…</p></div><div class="statusRow"><span class="statusDot" id="bridge-tool-dot"></span><p class="status" id="bridge-tool-state" role="status" aria-live="polite">工具通道：检查中…</p></div>
@@ -1371,7 +1372,7 @@ index 2e5e1e1..25d7fd8 100644
  <div class="field"><span class="fieldLabel" id="service-label">服务商</span><div id="service-host"></div><p class="fieldHint" id="service-note">选定后自动填好协议与地址，密钥和模型按服务分开保存，换服务不会互相覆盖。自定义服务商没有余额接口。</p></div>
  <div class="field"><span class="fieldLabel" id="protocol-label">接口协议</span><div id="protocol-host"></div></div>
  <div class="field"><label for="baseUrl">接口地址（Base URL）</label><input id="baseUrl" name="baseUrl" type="url" placeholder="https://example.com/v1" maxlength="2048" spellcheck="false" aria-describedby="endpoint-note"><p class="fieldHint" id="endpoint-note">服务商提供的基础接口地址，支持 HTTP 与 HTTPS，通常以 /v1 结尾。不要把密钥放进地址。</p></div>
-@@ -40,13 +84,13 @@ export const settingsPage = `<!doctype html>
+@@ -40,13 +83,13 @@ export const settingsPage = `<!doctype html>
  <div class="field"><label for="apiKey"><span id="key-label">API 密钥</span> <span class="hintInline" id="key-state">尚未读取</span></label><input id="apiKey" name="apiKey" type="password" autocomplete="new-password" maxlength="8192" placeholder="留空保留已保存的密钥" aria-describedby="key-note"><div class="keyActions" id="key-actions" hidden><button id="key-delete" class="btn ghost" type="button">删除已保存的密钥</button></div><p id="key-note" class="fieldHint">密钥只写入本机配置，不会回显。留空会保留这个服务商已保存的那把；要彻底删除请点上面的按钮。</p></div>
  <div class="field"><label for="deepseekApiKey">DeepSeek 语音密钥 <span class="hintInline" id="deepseek-key-state">尚未读取</span></label><input id="deepseekApiKey" name="deepseekApiKey" type="password" autocomplete="new-password" maxlength="4096" placeholder="留空保留已保存的密钥" aria-describedby="deepseek-key-note"><div class="keyActions" id="deepseek-key-actions" hidden><button id="deepseek-key-delete" class="btn ghost" type="button">删除已保存的语音密钥</button></div><p id="deepseek-key-note" class="fieldHint">只给 DeepSeek 语音合成与识别用，和上面的对话密钥分开存——对话走别家服务商时也能单独用 DeepSeek 语音。留空则依次沿用「服务商选 DeepSeek 官方时的那把密钥」，最后才回落 DSH 凭据。</p></div>
  <div class="field"><p class="fieldHint" id="balance-note">余额查询默认跟随上方服务商，用的就是这家已保存的那把密钥；想单独指定别家，在「余额」卡里选（即配置 <code>main.balanceProvider</code>）。自定义服务商没有余额接口。</p><div class="testRow"><button id="balance-btn" class="btn ghost" type="button" disabled>查询余额</button><span id="balance-result" class="status" role="status" aria-live="polite"></span></div></div>
@@ -1387,40 +1388,96 @@ index 2e5e1e1..25d7fd8 100644
  <div class="pet-chat-host" id="pet-chat-root"></div>
  </section>
 diff --git a/src/standalone/settings-page/script/ai.ts b/src/standalone/settings-page/script/ai.ts
-index 68c6976..a20eaf0 100644
+index 68c6976..34d2310 100644
 --- a/src/standalone/settings-page/script/ai.ts
 +++ b/src/standalone/settings-page/script/ai.ts
-@@ -267,13 +267,14 @@ function wireTest(testBtn, testResult) {
+@@ -263,44 +263,57 @@ function wireTest(testBtn, testResult) {
+     } finally {
+       testBtn.disabled = false;
+     }
+   });
  }
  
++async function submitAiSettings(form, save, status) {
++  if (!form || !form.reportValidity()) return false;
++  // 按钮可能已被移除（统一成一个顶栏保存按钮）：所有访问都容忍 null
++  if (save) save.disabled = true;
++  setStatus(status, '正在保存到本机…');
++  // 只提交当前服务商这一栏：别家的密钥与 profile 原样留在配置里。
++  const keys = {};
++  const typed = byId('apiKey').value;
++  if (typed) keys[serviceInfo(currentService).keyName] = typed;
++  const profiles = {};
++  profiles[currentService] = {
++    protocol: protocolSelect ? protocolSelect.getValue() : 'openai-compatible',
++    baseUrl: byId('baseUrl').value.trim(),
++    model: byId('model').value.trim(),
++  };
++  const input = {
++    service: currentService,
++    keys: keys,
++    profiles: profiles,
++    deepseekApiKey: byId('deepseekApiKey').value,
++  };
++  byId('apiKey').value = '';
++  byId('deepseekApiKey').value = '';
++  try {
++    populateAi(await aiRequest('POST', input));
++    setStatus(status, '已保存到本机。', 'ok');
++    return true;
++  } catch (error) {
++    const msg = error && error.message ? error.message : String(error);
++    setStatus(status, msg, 'error');
++    const topStatus = byId('pet-status');
++    if (topStatus) setStatus(topStatus, msg, 'error');
++    return false;
++  } finally {
++    if (save) save.disabled = false;
++  }
++}
++
  function wireSave(form, save, status) {
++  form.addEventListener('input', () => {
++    markDirty(true);
++  });
    form.addEventListener('submit', async (event) => {
      event.preventDefault();
-     if (!form.reportValidity()) return;
+-    if (!form.reportValidity()) return;
 -    save.disabled = true;
-+    // 按钮可能已被移除（统一成一个保存按钮）：所有访问都容忍 null
-+    if (save) save.disabled = true;
-     setStatus(status, '正在保存到本机…');
-     // 只提交当前服务商这一栏：别家的密钥与 profile 原样留在配置里。
-     const keys = {};
-     const typed = byId('apiKey').value;
-     if (typed) keys[serviceInfo(currentService).keyName] = typed;
-     const profiles = {};
-@@ -293,13 +294,13 @@ function wireSave(form, save, status) {
-     try {
-       populateAi(await aiRequest('POST', input));
-       setStatus(status, '已保存到本机。', 'ok');
-     } catch (error) {
-       setStatus(status, error && error.message ? error.message : String(error), 'error');
-     } finally {
+-    setStatus(status, '正在保存到本机…');
+-    // 只提交当前服务商这一栏：别家的密钥与 profile 原样留在配置里。
+-    const keys = {};
+-    const typed = byId('apiKey').value;
+-    if (typed) keys[serviceInfo(currentService).keyName] = typed;
+-    const profiles = {};
+-    profiles[currentService] = {
+-      protocol: protocolSelect ? protocolSelect.getValue() : 'openai-compatible',
+-      baseUrl: byId('baseUrl').value.trim(),
+-      model: byId('model').value.trim(),
+-    };
+-    const input = {
+-      service: currentService,
+-      keys: keys,
+-      profiles: profiles,
+-      deepseekApiKey: byId('deepseekApiKey').value,
+-    };
+-    byId('apiKey').value = '';
+-    byId('deepseekApiKey').value = '';
+-    try {
+-      populateAi(await aiRequest('POST', input));
+-      setStatus(status, '已保存到本机。', 'ok');
+-    } catch (error) {
+-      setStatus(status, error && error.message ? error.message : String(error), 'error');
+-    } finally {
 -      save.disabled = false;
-+      if (save) save.disabled = false;
-     }
+-    }
++    await submitAiSettings(form, save, status);
    });
  }
  
  function wireAiPanel() {
    wireModelPicker();
+   const status = byId('status');
 diff --git a/src/standalone/settings-page/script/bridge.ts b/src/standalone/settings-page/script/bridge.ts
 new file mode 100644
 index 0000000..c6068b7
