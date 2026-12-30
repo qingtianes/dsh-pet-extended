@@ -20,7 +20,7 @@
 #   0016  runtime/electron-helper/preload.js       暴露 petBridge.onResetPosition
 
 diff --git a/runtime/electron-helper/main/tray.js b/runtime/electron-helper/main/tray.js
-index c6895ce..4f82945 100644
+index c6895ce..8980cfb 100644
 --- a/runtime/electron-helper/main/tray.js
 +++ b/runtime/electron-helper/main/tray.js
 @@ -23,12 +23,13 @@ const autostart = require('./autostart.js');
@@ -37,7 +37,7 @@ index c6895ce..4f82945 100644
    Tray,
    Menu,
    nativeImage,
-@@ -36,12 +37,13 @@ function createTray({
+@@ -36,21 +37,48 @@ function createTray({
    callbackUrl,
    isBridge,
    appMode,
@@ -51,7 +51,43 @@ index c6895ce..4f82945 100644
    /** 翻转「桌面位」：both↔web、desktop↔none——浏览器位保持不动，因此不制造新的单向门 */
    const toggleDisplay = (display) =>
      display === 'both' ? 'web' : display === 'web' ? 'both' : display === 'desktop' ? 'none' : 'desktop';
-@@ -194,15 +196,19 @@ function createTray({
+ 
+-  let tray = null;
++  /** 从包根 package.json 读取本体版本与加强补丁版本（兼容绿色包 app.asar 与源码树）。 */
++  function readVersionLabel() {
++    const candidates = [
++      path.join(helperDir, '..', '..', 'package.json'),
++      path.join(__dirname, '..', '..', '..', 'package.json'),
++    ];
++    for (let i = 0; i < candidates.length; i += 1) {
++      try {
++        const pkg = JSON.parse(fs.readFileSync(candidates[i], 'utf8'));
++        if (pkg && pkg.name === 'dsh-pet' && typeof pkg.version === 'string') {
++          const ver = pkg.version.trim();
++          const ext = typeof pkg.dshPetExtended === 'string' ? pkg.dshPetExtended.trim() : '';
++          if (ext) {
++            const shortExt = ext.indexOf(ver + '-') === 0 ? ext.slice(ver.length + 1) : ext;
++            return '本体 v' + ver + ' · 加强版 ' + shortExt;
++          }
++          return '本体 v' + ver;
++        }
++      } catch {
++        /* 尝试下一候选路径 */
++      }
++    }
++    return '本体 v0.4.14';
++  }
++
++  const versionLabel = readVersionLabel();
+ 
++  let tray = null;
+   // 本地数据目录由宿主按程序根算好后经环境变量传来；没设说明当前形态不提供切换（DSH 内的插件）。
+   const localDataDir = process.env.DSH_PET_LOCAL_DATA_DIR || '';
+   // 标记存在即本地配置启用；开关没有第二份状态。
+   const dataLocationMarker = localDataDir ? path.join(localDataDir, '.enabled') : '';
+ 
+   /**
+@@ -194,15 +222,19 @@ function createTray({
        }
        // 交给宿主停机：它会先停本进程再退，所以这条请求不用等结果
        hostRequest('POST', petRoute + '/quit').catch((e) => {
@@ -72,6 +108,36 @@ index c6895ce..4f82945 100644
                label: '本地配置',
                type: 'checkbox',
                checked: fs.existsSync(dataLocationMarker),
+@@ -227,12 +259,14 @@ function createTray({
+         label: pet.name || pet.id,
+         type: 'checkbox',
+         checked: isDesktopDisplay(pet.display),
+         click: () => traySetPetDisplay(pet.id, toggleDisplay(pet.display)),
+       })),
+       ...(appItems.length ? [{ type: 'separator' }, ...appItems] : []),
++      { type: 'separator' },
++      { label: versionLabel, enabled: false },
+     ]);
+   }
+ 
+   /**
+    * 建托盘：列出配置里全部宠物（含 display 为 web/none 的——它们当前勾是空的，点一下就能送回来，
+    * 这是托盘相对宠物右键菜单的增量）。勾 = 当前 display 含 desktop/both。
+@@ -243,13 +277,13 @@ function createTray({
+       for (let i = 0; isBridge && !callbackUrl() && i < 100; i += 1) {
+         await new Promise((r) => setTimeout(r, 20));
+       }
+       const menu = await buildMenu();
+       if (menu === null) return;
+       tray = new Tray(trayIcon());
+-      tray.setToolTip('dsh-pet 桌面宠物');
++      tray.setToolTip('dsh-pet 桌面宠物（' + versionLabel + '）');
+       tray.setContextMenu(menu);
+       // Windows 上 setContextMenu 只接管右键，左键默认什么都不做（macOS 相反：左键即弹菜单）
+       if (platform.leftClickPopsMenu) tray.on('click', () => tray.popUpContextMenu());
+     } catch (e) {
+       console.error('[dsh-pet-desktop-helper] tray init failed:', String(e && e.message ? e.message : e));
+     }
 diff --git a/runtime/electron-helper/renderer.js b/runtime/electron-helper/renderer.js
 index f59bb81..023f108 100644
 --- a/runtime/electron-helper/renderer.js
@@ -105,10 +171,22 @@ index f59bb81..023f108 100644
  // 第二道守卫（issue #403）：位置没变就不重发 setContentBounds。窗口骑在两块缩放不同的屏上时，
  // 系统会在带内翻转 backing scale，每次翻转都发一次 resize；而 position() 会原样再发一遍同一个
 diff --git a/src/host/desktop-tray.test.ts b/src/host/desktop-tray.test.ts
-index 4d2efd0..a88993d 100644
+index 4d2efd0..0f47e94 100644
 --- a/src/host/desktop-tray.test.ts
 +++ b/src/host/desktop-tray.test.ts
-@@ -31,12 +31,13 @@ const { createTray } = createRequire(import.meta.url)('../../runtime/electron-he
+@@ -20,31 +20,36 @@ interface TrayModule {
+ 
+ /** 一条菜单项：只断言用到的字段。 */
+ interface MenuItem {
+   label: string;
+   type?: string;
+   checked?: boolean;
++  enabled?: boolean;
+   click?: () => void;
+ }
+ 
+ const { createTray } = createRequire(import.meta.url)('../../runtime/electron-helper/main/tray.js') as TrayModule;
+ 
  /** 造一套假依赖：记录宿主请求、菜单模板与退出调用。 */
  function harness(options: {
    appMode?: boolean;
@@ -121,8 +199,20 @@ index 4d2efd0..a88993d 100644
    const bodies: string[] = [];
    const quits: string[] = [];
    const menus: MenuItem[][] = [];
++  const tooltips: string[] = [];
  
-@@ -71,12 +72,13 @@ function harness(options: {
+   class FakeTray {
+-    setToolTip(): void {}
++    setToolTip(tip: string): void {
++      tooltips.push(tip);
++    }
+     setContextMenu(menu: unknown): void {
+       menus.push((menu as { template: MenuItem[] }).template);
+     }
+     on(): void {}
+     popUpContextMenu(): void {}
+     destroy(): void {}
+@@ -71,16 +76,17 @@ function harness(options: {
      callbackUrl: () => 'http://127.0.0.1:1/bridge',
      isBridge: options.isBridge ?? false,
      appMode: options.appMode ?? false,
@@ -133,10 +223,15 @@ index 4d2efd0..a88993d 100644
    };
  
    const tray = createTray(deps);
-   return { tray, requests, bodies, quits, menus };
+-  return { tray, requests, bodies, quits, menus };
++  return { tray, requests, bodies, quits, menus, tooltips };
  }
  
-@@ -187,6 +189,38 @@ describe('createTray —— 重建后刷新', () => {
+ /** 取最后一次构建出来的菜单模板。 */
+ function lastMenu(menus: MenuItem[][]): MenuItem[] {
+   const menu = menus[menus.length - 1];
+   assert.ok(menu, '托盘应已构建出菜单');
+@@ -187,6 +193,53 @@ describe('createTray —— 重建后刷新', () => {
    test('没建托盘时 refresh 什么都不做（托盘开关关掉的情况）', async () => {
      const { tray, menus } = harness({ pets: [] });
      await tray.refresh();
@@ -173,5 +268,20 @@ index 4d2efd0..a88993d 100644
 +      lastMenu(menus).some((entry) => entry.label === '回到初始位置'),
 +      false,
 +    );
++  });
++});
++
++describe('createTray —— 本体与加强补丁版本展示', () => {
++  test('托盘悬浮提示与菜单底部只读项同步显示本体版本与加强补丁版本', async () => {
++    const { tray, menus, tooltips } = harness({
++      pets: [{ label: 'a', id: 'a', display: 'desktop' }],
++    });
++    await tray.start();
++    assert.equal(tooltips.length, 1);
++    assert.match(tooltips[0] ?? '', /本体 v0\.4\.14 · 加强版 ext\.\d+/);
++    const verItem = lastMenu(menus).find((entry) => typeof entry.label === 'string' && entry.label.includes('本体 v0.4.14'));
++    assert.ok(verItem, '托盘右键菜单应含只读版本行');
++    assert.equal(verItem.enabled, false, '版本行必须为只读灰字（enabled: false）');
++    assert.match(verItem.label, /本体 v0\.4\.14 · 加强版 ext\.\d+/);
 +  });
 +});

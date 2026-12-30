@@ -15,10 +15,24 @@
 #   · tsdown.config.mjs（在 0020 中）app 入口 noExternal 加入 ws，使 lib/app.js 零 node_modules 也可运行百炼 WS TTS。
 
 diff --git a/src/app/main.ts b/src/app/main.ts
-index 1c555f6..70c9ad9 100644
+index 1c555f6..3313e87 100644
 --- a/src/app/main.ts
 +++ b/src/app/main.ts
-@@ -19,12 +19,13 @@ import { DATA_DIR_ENV, LOCAL_DATA_DIR_ENV, resolveStartupDataDir } from '../host
+@@ -4,12 +4,13 @@
+  * 依赖宿主半侧的 apply()、standalone 的配置与安全模块，以及 runtime/electron-helper/main.js。
+  * 始终成立：端口先于 Helper 就位（它在 ready 前就要用配置地址），令牌只经请求头与环境变量传递。
+  * @module dsh-pet/src/app/main
+  */
+ 
+ import { createRequire } from 'node:module';
++import { readFileSync } from 'node:fs';
+ import { dirname, join, resolve } from 'node:path';
+ import { fileURLToPath } from 'node:url';
+ 
+ import { flattenPetList, readAllConfig } from '../host/config.ts';
+ import { localDataDir } from '../host/dsh-home.ts';
+ import { shouldForceXWayland } from '../host/helper/electron.ts';
+@@ -19,12 +20,13 @@ import { DATA_DIR_ENV, LOCAL_DATA_DIR_ENV, resolveStartupDataDir } from '../host
  import { createFileLogger, setDefaultLogger } from '../host/log-file.ts';
  import { createStandaloneAi } from '../standalone/ai-provider.ts';
  import { packageVersion } from '../standalone/check.ts';
@@ -32,7 +46,7 @@ index 1c555f6..70c9ad9 100644
  import { ROUTE_SEGMENT } from '../shared/constants.ts';
  
  /**
-@@ -146,16 +147,38 @@ async function boot(): Promise<void> {
+@@ -146,16 +148,38 @@ async function boot(): Promise<void> {
      logger,
      routes,
      ai,
@@ -73,7 +87,7 @@ index 1c555f6..70c9ad9 100644
    process.env.DSH_PET_IN_PROCESS = '1';
    process.env.DSH_PET_APP_MODE = '1';
    // 独立模式点首项打开的是本机 AI 设置页，不是 DSH 站点：形态必须显式标成 standalone。
-@@ -201,12 +224,13 @@ async function boot(): Promise<void> {
+@@ -201,12 +225,13 @@ async function boot(): Promise<void> {
      // 退出前把最后一批日志刷出去（定时器最多 1s，这里显式补一次）
      void logger.flush();
      logger.dispose();
@@ -87,11 +101,77 @@ index 1c555f6..70c9ad9 100644
  /**
   * 桌面可见宠物清单（[{id,size}]）。
   * 与 `src/host/index.ts` 的 isDesktopVisible 同口径：display 含 desktop/both 才建窗。
+@@ -222,35 +247,50 @@ function desktopPets(): Array<{ id: string; size: number }> {
+   } catch (error) {
+     log(`读配置失败（回落单窗）：${error instanceof Error ? error.message : String(error)}`);
+     return [];
+   }
+ }
+ 
++function readExtendedVersion(root: string): string {
++  try {
++    const parsed = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { dshPetExtended?: unknown };
++    return typeof parsed.dshPetExtended === 'string' ? parsed.dshPetExtended.trim() : '';
++  } catch {
++    return '';
++  }
++}
++
+ /** 状态接口与落地页共用的数据源；配置读不出来时如实显示 0 只，不让页面 500。 */
+ function status(port: number): Record<string, unknown> {
+   const paths = configPathsFor(packageRoot, dshHomeDir(), dataRoot);
+   let pets: Array<Record<string, unknown>> = [];
+   try {
+     pets = flattenPetList(readAllConfig(paths));
+   } catch {
+     /* 落地页/状态接口不该因配置坏掉而 500：下面如实显示 0 只 */
+   }
++  const extVer = readExtendedVersion(packageRoot);
+   return {
+     name: 'dsh-pet-app',
+     version: packageVersion(packageRoot),
++    ...(extVer ? { extendedVersion: extVer } : {}),
+     pid: process.pid,
+     port,
+     pluginRoot: packageRoot,
+     configFile: paths.userFile,
+     pets: pets.map((pet) => ({ id: pet.id, name: pet.name, display: pet.display })),
+   };
+ }
+ 
+ /** 落地页：配置项只能改文件，可视化配置在 /standalone-ai/（需令牌）。 */
+ function landingPage(port: number): string {
+   const info = status(port);
++  const ver = String(info.version ?? '');
++  const ext = typeof info.extendedVersion === 'string' ? info.extendedVersion : '';
++  const shortExt = ext && ext.startsWith(`${ver}-`) ? ext.slice(ver.length + 1) : ext;
++  const verLine = shortExt ? `本体 v${ver} · 加强版 ${shortExt}` : `版本 ${ver}`;
+   const pets = (info.pets as Array<Record<string, unknown>>) ?? [];
+   const petLines = pets.length
+     ? pets
+         .map((pet) => `<li>${escapeHtml(String(pet.name ?? pet.id))}（${escapeHtml(String(pet.display))}）</li>`)
+         .join('')
+     : '<li>（未读到宠物，检查配置文件）</li>';
+@@ -262,13 +302,13 @@ function landingPage(port: number): string {
+   h1{font-size:20px;margin:0 0 4px} .sub{color:#656d76;margin-bottom:20px}
+   h2{font-size:14px;margin:22px 0 6px} code{background:#f6f8fa;border:1px solid #d0d7de;border-radius:6px;padding:1px 6px;font-size:12px}
+   ul{margin:6px 0;padding-left:20px} a{color:#0969da}
+ </style></head>
+ <body><main>
+   <h1>dsh-pet 桌宠</h1>
+-  <div class="sub">版本 ${escapeHtml(String(info.version))} · 端口 ${port}</div>
++  <div class="sub">${escapeHtml(verLine)} · 端口 ${port}</div>
+   <h2>宠物</h2><ul>${petLines}</ul>
+   <h2>配置文件</h2>
+   <p><code>${escapeHtml(String(info.configFile))}</code></p>
+   <p>改完配置后从托盘退出、重新打开应用即可生效（本模式没有「重载配置」菜单）。</p>
+   <h2>AI 设置</h2>
+   <p>AI 模型与密钥的配置页需要令牌，请<strong>右键桌宠 →「打开 AI 设置」</strong>，会直接打开已授权的页面。</p>
 diff --git a/src/app/router.test.ts b/src/app/router.test.ts
-index a540389..6602bd8 100644
+index a540389..cacb691 100644
 --- a/src/app/router.test.ts
 +++ b/src/app/router.test.ts
-@@ -196,6 +196,106 @@ test('设置页对话面板脚本：产物缺失时 → 404 并提示重新构
+@@ -196,6 +196,113 @@ test('设置页对话面板脚本：产物缺失时 → 404 并提示重新构
      assert.equal(response.status, 404);
      assert.match(await response.text(), /重新构建/);
    } finally {
@@ -194,6 +274,13 @@ index a540389..6602bd8 100644
 +      assert.equal(json.ok, true);
 +      assert.equal(json.bytes, Buffer.byteLength(bigPayload));
 +    }
++
++    // 5. Settings HTML footer exposes both upstream base version and extended patch version
++    const shellRes = await fetch(server.base + '/standalone-ai/');
++    assert.equal(shellRes.status, 200);
++    const shellHtml = await shellRes.text();
++    assert.match(shellHtml, /id="pet-version-foot"/);
++    assert.match(shellHtml, /本体 v0\.4\.14 · 加强版 ext\.\d+/);
 +  } finally {
 +    await server.close();
 +  }

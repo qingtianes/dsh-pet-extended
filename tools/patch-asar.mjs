@@ -17,8 +17,18 @@ import crypto from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 
 const TARGET_VERSION = '0.4.14'
-const EXTENDED_MARKER = '0.4.14-ext'
+const FALLBACK_EXTENDED_MARKER = '0.4.14-ext.6'
 const BLOCK_SIZE = 4 * 1024 * 1024
+
+function resolveExtendedMarker(srcDir) {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(srcDir, 'package.json'), 'utf8'))
+    if (pkg && typeof pkg.dshPetExtended === 'string' && pkg.dshPetExtended.trim() !== '') {
+      return pkg.dshPetExtended.trim()
+    }
+  } catch {}
+  return FALLBACK_EXTENDED_MARKER
+}
 
 function resolveAsarPath(targetDir) {
   const abs = path.resolve(targetDir)
@@ -326,7 +336,7 @@ for (const f of walkDir(path.join(sourceDir, 'runtime', 'electron-helper'), 'run
 }
 
 const origPkg = JSON.parse(readAsarEntry(backupPath, 'package.json').toString('utf8'))
-origPkg.dshPetExtended = EXTENDED_MARKER
+origPkg.dshPetExtended = resolveExtendedMarker(sourceDir)
 map.set('package.json', { fromOrig: false, bytes: Buffer.from(JSON.stringify(origPkg), 'utf8') })
 
 const tmpPath = `${asarPath}.tmp`

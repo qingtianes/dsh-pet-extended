@@ -18,7 +18,7 @@ namespace DshPetExtendedPatcher
     internal static class Program
     {
         public const string TARGET_UPSTREAM_VERSION = "0.4.14";
-        public const string EXTENDED_MARKER = "0.4.14-ext";
+        public const string EXTENDED_MARKER = "0.4.14-ext.6";
         public const string PAYLOAD_RESOURCE_NAME = "dsh-pet-extended-payload.zip";
 
         [DllImport("user32.dll")]
@@ -674,6 +674,8 @@ namespace DshPetExtendedPatcher
 
             log("3/5 载入内嵌加强补丁代码层（不含任何素材文件）…");
             int overlayCount = 0;
+            string payloadMarker = Program.EXTENDED_MARKER;
+            JavaScriptSerializer ser = AsarCodec.CreateSerializer();
             using (Stream resStream = Assembly.GetExecutingAssembly().GetManifestResourceStream(Program.PAYLOAD_RESOURCE_NAME))
             {
                 if (resStream == null)
@@ -684,7 +686,24 @@ namespace DshPetExtendedPatcher
                     {
                         if (string.IsNullOrEmpty(ze.Name)) continue;
                         string rel = ze.FullName.Replace('\\', '/').TrimStart('/');
-                        if (rel == "package.json") continue; // Preserve app.asar's main=runtime/bootstrap.mjs
+                        if (rel == "package.json")
+                        {
+                            try
+                            {
+                                using (MemoryStream pms = new MemoryStream())
+                                {
+                                    using (Stream zs = ze.Open()) zs.CopyTo(pms);
+                                    Dictionary<string, object> metaPkg = ser.Deserialize<Dictionary<string, object>>(Encoding.UTF8.GetString(pms.ToArray()));
+                                    if (metaPkg != null && metaPkg.ContainsKey("dshPetExtended"))
+                                    {
+                                        string m = Convert.ToString(metaPkg["dshPetExtended"]).Trim();
+                                        if (!string.IsNullOrEmpty(m)) payloadMarker = m;
+                                    }
+                                }
+                            }
+                            catch { }
+                            continue; // Preserve app.asar's main=runtime/bootstrap.mjs
+                        }
                         using (MemoryStream ms = new MemoryStream())
                         {
                             using (Stream zs = ze.Open()) zs.CopyTo(ms);
@@ -701,9 +720,8 @@ namespace DshPetExtendedPatcher
 
             // Stamp dshPetExtended marker in package.json while preserving original main=runtime/bootstrap.mjs
             byte[] origPkgBytes = AsarCodec.ReadFileBytes(info.BackupPath, "package.json");
-            JavaScriptSerializer ser = AsarCodec.CreateSerializer();
             Dictionary<string, object> pkgObj = ser.Deserialize<Dictionary<string, object>>(Encoding.UTF8.GetString(origPkgBytes));
-            pkgObj["dshPetExtended"] = Program.EXTENDED_MARKER;
+            pkgObj["dshPetExtended"] = payloadMarker;
             byte[] newPkgBytes = Encoding.UTF8.GetBytes(ser.Serialize(pkgObj));
             AsarFileEntry pkgEntry = new AsarFileEntry();
             pkgEntry.FromOriginal = false;
@@ -721,7 +739,7 @@ namespace DshPetExtendedPatcher
                 long verifyStart;
                 AsarCodec.ReadHeader(tmpAsar, out verifyStart);
                 byte[] checkPkg = AsarCodec.ReadFileBytes(tmpAsar, "package.json");
-                if (checkPkg == null || !Encoding.UTF8.GetString(checkPkg).Contains(Program.EXTENDED_MARKER))
+                if (checkPkg == null || !Encoding.UTF8.GetString(checkPkg).Contains(payloadMarker))
                     throw new InvalidDataException("新封装的 app.asar 校验失败");
 
                 File.Copy(tmpAsar, info.AsarPath, true);
@@ -794,7 +812,7 @@ namespace DshPetExtendedPatcher
 
         public MainForm()
         {
-            Text = "dsh-pet-extended 加强补丁安装器 (适配原版 dsh-pet " + Program.TARGET_UPSTREAM_VERSION + ")";
+            Text = "dsh-pet-extended 加强补丁安装器 (" + Program.EXTENDED_MARKER + " · 适配原版 dsh-pet " + Program.TARGET_UPSTREAM_VERSION + ")";
             ClientSize = new Size(720, 540);
             MinimumSize = new Size(700, 510);
             StartPosition = FormStartPosition.CenterScreen;

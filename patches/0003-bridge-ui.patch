@@ -942,11 +942,19 @@ index 0000000..9d397b0
 +  )
 +}
 diff --git a/src/standalone/server/listener.ts b/src/standalone/server/listener.ts
-index 51e5cbf..c760cfa 100644
+index 51e5cbf..877ba8f 100644
 --- a/src/standalone/server/listener.ts
 +++ b/src/standalone/server/listener.ts
-@@ -9,27 +9,42 @@ import { createRequestSecurity, rejectRequest, secureResponse, type RequestSecur
+@@ -4,45 +4,100 @@
+  * 不做业务判断；处理器返回什么就写什么。
+  * 必须始终成立：处理器抛错一律归一成 500，绝不把栈信息回给客户端。
+  * @module dsh-pet/src/standalone/server/listener
+  */
+ import { createRequestSecurity, rejectRequest, secureResponse, type RequestSecurity } from '../request-security.ts';
  import { createServer, type IncomingMessage, type Server as HttpServer, type ServerResponse } from 'node:http';
++import { readFileSync } from 'node:fs';
++import { dirname, join } from 'node:path';
++import { fileURLToPath } from 'node:url';
  import { timingSafeEqual } from 'node:crypto';
  import { settingsPage, settingsScript, settingsStyle } from '../settings-page.ts';
  import { readChatPanelScript } from '../chat-panel-asset.ts';
@@ -957,6 +965,33 @@ index 51e5cbf..c760cfa 100644
 +const MAX_MEDIA_REQUEST_BYTES = 10 * 1024 * 1024;
 +const MEDIA_BODY_TIMEOUT_MS = 30_000;
 +const MEDIA_ROUTE_RE = /^\/dsh-pet-\d+\/(?:chat|voice\/hear)(?:\/|$)/;
++
++function readPetPackageVersions(): { version: string; extendedVersion: string } {
++  let dir = dirname(fileURLToPath(import.meta.url));
++  for (let i = 0; i < 5; i += 1) {
++    try {
++      const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as {
++        name?: unknown;
++        version?: unknown;
++        dshPetExtended?: unknown;
++      };
++      if (pkg && pkg.name === 'dsh-pet' && typeof pkg.version === 'string') {
++        return {
++          version: pkg.version.trim(),
++          extendedVersion: typeof pkg.dshPetExtended === 'string' ? pkg.dshPetExtended.trim() : '',
++        };
++      }
++    } catch {
++      /* 向上查找包根 */
++    }
++    const parent = dirname(dir);
++    if (parent === dir) break;
++    dir = parent;
++  }
++  return { version: '0.4.14', extendedVersion: '' };
++}
++
++const PET_VERSIONS = readPetPackageVersions();
  import { type StandaloneLogger } from '../context.ts';
  import { DEFAULT_STANDALONE_PORT, PORT_SCAN_LIMIT } from './options.ts';
  import type { StandaloneServer, StandaloneServerOptions } from './options.ts';
@@ -989,7 +1024,31 @@ index 51e5cbf..c760cfa 100644
        res.writeHead(204);
        res.end();
        return;
-@@ -112,12 +127,32 @@ function dispatch(
+     }
+     if (pathname === '/' || pathname === '/health') {
+       if (method !== 'GET' && method !== 'HEAD') {
+         rejectRequest(res, 405, '仅支持 GET');
+         return;
+       }
+-      sendJson(res, 200, options.status?.() ?? { name: 'dsh-pet-standalone' }, true);
++      const rawStatus = options.status?.() ?? { name: 'dsh-pet-standalone' };
++      const statusBody =
++        rawStatus !== null && typeof rawStatus === 'object' && 'plugin' in rawStatus
++          ? {
++              ...(rawStatus as Record<string, unknown>),
++              version:
++                ((rawStatus as { plugin?: { version?: string } }).plugin?.version) || PET_VERSIONS.version,
++              ...(PET_VERSIONS.extendedVersion ? { extendedVersion: PET_VERSIONS.extendedVersion } : {}),
++            }
++          : rawStatus;
++      sendJson(res, 200, statusBody, true);
+       return;
+     }
+     if (pathname === '/shutdown') {
+       if (method !== 'POST') {
+         rejectRequest(res, 405, '停机请使用 POST');
+         return;
+@@ -112,12 +167,32 @@ function dispatch(
        return;
      }
      if (pathname === '/standalone-ai/models') {
@@ -1022,7 +1081,7 @@ index 51e5cbf..c760cfa 100644
      }
      const route = options.routes.find((candidate) => matches(candidate, pathname));
      if (!route) {
-@@ -160,22 +195,44 @@ export function createRequestListener(
+@@ -160,22 +235,44 @@ export function createRequestListener(
      // 不记录路径、片段、查询、正文与鉴权头，避免把令牌写进日志。
      options.logger.debug('收到本机 HTTP 请求');
      const hasBody = req.headers['transfer-encoding'] !== undefined || Number(req.headers['content-length'] ?? 0) > 0;
@@ -1069,7 +1128,7 @@ index 51e5cbf..c760cfa 100644
      try {
        await new Promise<void>((accept, reject) => {
          const onError = (error: Error): void => {
-@@ -185,18 +242,22 @@ async function bindFirstFree(server: HttpServer, preferred: number, logger: Stan
+@@ -185,18 +282,22 @@ async function bindFirstFree(server: HttpServer, preferred: number, logger: Stan
          const onListening = (): void => {
            server.off('error', onError);
            accept();
@@ -1093,7 +1152,7 @@ index 51e5cbf..c760cfa 100644
      }
    }
    throw new Error(`从 ${preferred} 起连续 ${PORT_SCAN_LIMIT} 个端口都被占用`);
-@@ -208,13 +269,13 @@ async function bindFirstFree(server: HttpServer, preferred: number, logger: Stan
+@@ -208,13 +309,13 @@ async function bindFirstFree(server: HttpServer, preferred: number, logger: Stan
   * @returns 已监听的服务。
   * @throws 连续多个端口都被占用时抛出。
   */
@@ -1230,10 +1289,66 @@ index eff13ef..1f5bff8 100644
    '})();',
  ].join('\n');
 diff --git a/src/standalone/settings-page/chrome.ts b/src/standalone/settings-page/chrome.ts
-index 2e5e1e1..5a30750 100644
+index 2e5e1e1..25d7fd8 100644
 --- a/src/standalone/settings-page/chrome.ts
 +++ b/src/standalone/settings-page/chrome.ts
-@@ -27,12 +27,22 @@ export const settingsPage = `<!doctype html>
+@@ -6,33 +6,77 @@
+  * 图标走设置页自己的公开资源路径（/standalone-ai/icon.png），内容读自包内 assets/logo.png，
+  * 不复制第二份图；不能用插件路由 /logo——浏览器取 favicon 不带 Origin 也不带令牌，会被判成文件来源而 403。
+  * 导航项以 `data-tab` 声明，脚本按约定找 `panel-<tab>`，新增分区只需照此加一对按钮与面板。
+  * @module dsh-pet/src/standalone/settings-page/chrome
+  */
+ 
++import { readFileSync } from 'node:fs';
++import { dirname, join } from 'node:path';
++import { fileURLToPath } from 'node:url';
++
++function readSettingsVersionLabel(): string {
++  let dir = dirname(fileURLToPath(import.meta.url));
++  for (let i = 0; i < 5; i += 1) {
++    try {
++      const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as {
++        name?: unknown;
++        version?: unknown;
++        dshPetExtended?: unknown;
++      };
++      if (pkg && pkg.name === 'dsh-pet' && typeof pkg.version === 'string') {
++        const ver = pkg.version.trim();
++        const ext = typeof pkg.dshPetExtended === 'string' ? pkg.dshPetExtended.trim() : '';
++        if (ext !== '') {
++          const shortExt = ext.startsWith(`${ver}-`) ? ext.slice(ver.length + 1) : ext;
++          return `本体 v${ver} · 加强版 ${shortExt}`;
++        }
++        return `本体 v${ver}`;
++      }
++    } catch {
++      /* 向上继续找包根 package.json */
++    }
++    const parent = dirname(dir);
++    if (parent === dir) break;
++    dir = parent;
++  }
++  return '本体 v0.4.14';
++}
++
++const SETTINGS_VERSION_LABEL = readSettingsVersionLabel();
++
+ /** 设置页 HTML。 */
+ export const settingsPage = `<!doctype html>
+ <html lang="zh-CN"><head><meta charset="utf-8"><base href="/"><meta name="viewport" content="width=device-width,initial-scale=1">
+ <title>桌宠设置</title><link rel="icon" type="image/png" href="/standalone-ai/icon.png"><link rel="stylesheet" href="/standalone-ai/settings.css">
+ <script src="/standalone-ai/settings.js" defer></script><script src="/standalone-ai/chat-panel.js" defer></script></head><body>
+ <main class="shell">
+ <aside class="side">
+ <div class="brand"><img class="brandLogo" src="/standalone-ai/icon.png" alt=""><span>桌宠</span></div>
+ <nav class="nav" aria-label="设置分区"><div class="navList" role="tablist">
+ <button type="button" class="navCell" role="tab" id="tab-chat" data-tab="chat" data-title="对话" aria-controls="panel-chat" aria-selected="true"><svg class="navGlyph" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3.4h10a1.1 1.1 0 0 1 1.1 1.1v5.6A1.1 1.1 0 0 1 13 11.2H8.2L5 13.6v-2.4H3a1.1 1.1 0 0 1-1.1-1.1V4.5A1.1 1.1 0 0 1 3 3.4Z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/></svg><span class="navLabel">对话</span></button>
+ <button type="button" class="navCell" role="tab" id="tab-config" data-tab="config" data-title="配置" aria-controls="panel-config" aria-selected="false"><svg class="navGlyph" viewBox="0 0 16 16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><path d="M2.6 4.6h10.8M2.6 11.4h10.8"/><circle cx="6.2" cy="4.6" r="1.6" fill="currentColor" stroke="none"/><circle cx="9.8" cy="11.4" r="1.6" fill="currentColor" stroke="none"/></g></svg><span class="navLabel">配置</span></button>
+ </div></nav>
+-<div class="sideFoot">独立模式</div>
++<div class="sideFoot"><div>独立模式</div><div class="sideVer" id="pet-version-foot">${SETTINGS_VERSION_LABEL}</div></div>
+ </aside>
+ <div class="main">
  <div class="topbar"><h1 class="pageTitle" id="page-title">对话</h1><span class="dirty" id="dirty" hidden>有未保存的改动</span></div>
  <div class="options">
  <section class="panel" id="panel-config" role="tabpanel" aria-labelledby="tab-config" hidden>
@@ -1256,7 +1371,7 @@ index 2e5e1e1..5a30750 100644
  <div class="field"><span class="fieldLabel" id="service-label">服务商</span><div id="service-host"></div><p class="fieldHint" id="service-note">选定后自动填好协议与地址，密钥和模型按服务分开保存，换服务不会互相覆盖。自定义服务商没有余额接口。</p></div>
  <div class="field"><span class="fieldLabel" id="protocol-label">接口协议</span><div id="protocol-host"></div></div>
  <div class="field"><label for="baseUrl">接口地址（Base URL）</label><input id="baseUrl" name="baseUrl" type="url" placeholder="https://example.com/v1" maxlength="2048" spellcheck="false" aria-describedby="endpoint-note"><p class="fieldHint" id="endpoint-note">服务商提供的基础接口地址，支持 HTTP 与 HTTPS，通常以 /v1 结尾。不要把密钥放进地址。</p></div>
-@@ -40,13 +50,13 @@ export const settingsPage = `<!doctype html>
+@@ -40,13 +84,13 @@ export const settingsPage = `<!doctype html>
  <div class="field"><label for="apiKey"><span id="key-label">API 密钥</span> <span class="hintInline" id="key-state">尚未读取</span></label><input id="apiKey" name="apiKey" type="password" autocomplete="new-password" maxlength="8192" placeholder="留空保留已保存的密钥" aria-describedby="key-note"><div class="keyActions" id="key-actions" hidden><button id="key-delete" class="btn ghost" type="button">删除已保存的密钥</button></div><p id="key-note" class="fieldHint">密钥只写入本机配置，不会回显。留空会保留这个服务商已保存的那把；要彻底删除请点上面的按钮。</p></div>
  <div class="field"><label for="deepseekApiKey">DeepSeek 语音密钥 <span class="hintInline" id="deepseek-key-state">尚未读取</span></label><input id="deepseekApiKey" name="deepseekApiKey" type="password" autocomplete="new-password" maxlength="4096" placeholder="留空保留已保存的密钥" aria-describedby="deepseek-key-note"><div class="keyActions" id="deepseek-key-actions" hidden><button id="deepseek-key-delete" class="btn ghost" type="button">删除已保存的语音密钥</button></div><p id="deepseek-key-note" class="fieldHint">只给 DeepSeek 语音合成与识别用，和上面的对话密钥分开存——对话走别家服务商时也能单独用 DeepSeek 语音。留空则依次沿用「服务商选 DeepSeek 官方时的那把密钥」，最后才回落 DSH 凭据。</p></div>
  <div class="field"><p class="fieldHint" id="balance-note">余额查询默认跟随上方服务商，用的就是这家已保存的那把密钥；想单独指定别家，在「余额」卡里选（即配置 <code>main.balanceProvider</code>）。自定义服务商没有余额接口。</p><div class="testRow"><button id="balance-btn" class="btn ghost" type="button" disabled>查询余额</button><span id="balance-result" class="status" role="status" aria-live="polite"></span></div></div>

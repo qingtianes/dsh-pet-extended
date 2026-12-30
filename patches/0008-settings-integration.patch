@@ -779,10 +779,24 @@ index c051e9e..a807e30 100644
    ].concat(kids || []));
  }
 diff --git a/src/standalone/settings-page/style.ts b/src/standalone/settings-page/style.ts
-index 8f54914..c566d3f 100644
+index 8f54914..b3a5dec 100644
 --- a/src/standalone/settings-page/style.ts
 +++ b/src/standalone/settings-page/style.ts
-@@ -169,9 +169,31 @@ input:disabled,select:disabled,textarea:disabled{background:var(--dsw-static-neu
+@@ -58,12 +58,13 @@ a{color:var(--dsw-static-blue-500)}
+ .navCell{display:flex;align-items:center;gap:9px;height:36px;padding:0 10px;border:0;border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:13px;line-height:20px;text-align:left;cursor:pointer}
+ .navCell:hover{background:var(--dsw-alias-interactive-bg-hover)}
+ .navCell[aria-selected=true]{background:var(--dsw-specific-sidebar-nav-item-active);color:var(--dsw-alias-label-primary);font-weight:500}
+ .navGlyph{flex:none;width:16px;height:16px;display:block}
+ .navLabel{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ .sideFoot{flex:none;margin-top:10px;padding:9px 10px 2px;border-top:1px solid var(--dsw-alias-border-l1);font-size:11px;line-height:1.5;color:var(--dsw-alias-label-tertiary)}
++.sideVer{margin-top:2px;font-family:ui-monospace,"SF Mono",Consolas,monospace;font-size:10.5px;opacity:.9;word-break:break-all}
+ .main{display:flex;flex-direction:column;min-width:0;min-height:0}
+ .topbar{flex:none;display:flex;align-items:center;justify-content:space-between;gap:16px;height:56px;padding:0 30px;background:var(--dsw-alias-bg-layer-2);border-bottom:1px solid var(--dsw-alias-border-l1)}
+ .pageTitle{margin:0;font-size:15px;font-weight:600;line-height:24px;color:var(--dsw-alias-label-primary)}
+ .dirty{font-size:12px;color:var(--dsw-alias-label-tertiary)}
+ .options{display:flex;flex:1;flex-direction:column;min-width:0;min-height:0}
+ .panel{display:flex;flex:1;flex-direction:column;min-height:0;overflow:hidden}
+@@ -169,9 +170,31 @@ input:disabled,select:disabled,textarea:disabled{background:var(--dsw-static-neu
    .navLabel{flex:none}
    .sideFoot{display:none}
    .topbar{height:48px;padding:0 16px}

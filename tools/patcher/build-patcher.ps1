@@ -54,6 +54,8 @@ try {
   }
   # Copy entire runtime/electron-helper/**
   Copy-Item -Path (Join-Path $UpstreamDir 'runtime\electron-helper\*') -Destination (Join-Path $payloadTree 'runtime\electron-helper') -Recurse -Force
+  # Copy package.json as version metadata (Patcher.cs reads dshPetExtended from it without overwriting app.asar's main field)
+  Copy-Item -LiteralPath (Join-Path $UpstreamDir 'package.json') -Destination (Join-Path $payloadTree 'package.json') -Force
 
   Add-Type -AssemblyName System.IO.Compression.FileSystem
   [IO.Compression.ZipFile]::CreateFromDirectory($payloadTree, $payloadZip, [IO.Compression.CompressionLevel]::Optimal, $false)
