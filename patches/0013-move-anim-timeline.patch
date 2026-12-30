@@ -149,7 +149,7 @@ index c2b0d97..754b0f1 100644
      /* 轻量轮询失败静默：下一拍再试 */
      return false;
 diff --git a/runtime/electron-helper/main/ipc.js b/runtime/electron-helper/main/ipc.js
-index 25b4ffe..518adc2 100644
+index 25b4ffe..9cf6cba 100644
 --- a/runtime/electron-helper/main/ipc.js
 +++ b/runtime/electron-helper/main/ipc.js
 @@ -6,22 +6,25 @@ const { decideWindowIgnore } = require('../pointer-target.js');
@@ -179,7 +179,7 @@ index 25b4ffe..518adc2 100644
      if (!win || win.isDestroyed()) return;
      const x = Number(bounds?.x);
      const y = Number(bounds?.y);
-@@ -128,12 +131,246 @@ function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute }) {
+@@ -128,12 +131,252 @@ function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute }) {
      petWindows.syncWindowShape?.(win);
    });
  
@@ -363,10 +363,7 @@ index 25b4ffe..518adc2 100644
 +   */
 +  ipcMain.handle('pet:chatbox-probe-hear', async () => {
 +    const base = process.env.DSH_PET_CONFIG_URL || '';
-+    if (base === '') return { supported: false };
-+    const target = hearTarget();
-+    if (!target) return { supported: false };
-+    const url = target.url;
++    if (base === '' && typeof hostRequest !== 'function') return { supported: false };
 +    // 16kHz 单声道 20ms 静音 WAV
 +    const samples = 320;
 +    const buf = Buffer.alloc(44 + samples * 2);
@@ -383,14 +380,23 @@ index 25b4ffe..518adc2 100644
 +    buf.writeUInt16LE(16, 34);
 +    buf.write('data', 36);
 +    buf.writeUInt32LE(samples * 2, 40);
++    const payloadStr = JSON.stringify({ audio: buf.toString('base64'), language: 'zh' });
 +    try {
-+      const res = await fetch(url, {
-+        method: 'POST',
-+        headers: Object.assign({ 'content-type': 'application/json' }, target.headers),
-+        body: JSON.stringify({ audio: buf.toString('base64'), language: 'zh' }),
-+        signal: AbortSignal.timeout(20000),
-+      });
-+      const json = await res.json().catch(() => null);
++      let json = null;
++      if (typeof hostRequest === 'function') {
++        const resp = await hostRequest('POST', petRoute + '/voice/hear', payloadStr);
++        json = resp && resp.body ? JSON.parse(resp.body) : null;
++      } else {
++        const target = hearTarget();
++        if (!target) return { supported: false };
++        const res = await fetch(target.url, {
++          method: 'POST',
++          headers: Object.assign({ 'content-type': 'application/json' }, target.headers),
++          body: payloadStr,
++          signal: AbortSignal.timeout(20000),
++        });
++        json = await res.json().catch(() => null);
++      }
 +      if (!json || typeof json !== 'object') return { supported: false };
 +      if (json.ok === true) return { supported: true };
 +      // 0.4.14 未配识别服务时回 bad-request（provider is required / not found），与 unsupported 一并视为无能力
@@ -426,7 +432,7 @@ index 25b4ffe..518adc2 100644
      win.focus();
      win.webContents.focus();
    });
-@@ -199,29 +436,89 @@ function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute }) {
+@@ -199,29 +442,89 @@ function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute }) {
      focusDesktopApp(scheme).catch((error) => {
        console.warn('[dsh-pet-desktop-helper] focus host failed:', error && error.message);
      });

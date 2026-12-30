@@ -5,10 +5,11 @@
  * 跑法：node test-features.mjs
  */
 import { readFileSync, writeFileSync, existsSync } from 'node:fs'
+import path from 'node:path'
 import { chromium } from 'playwright'
 
-const PET = 'http://127.0.0.1:18755'
-const HOME = 'F:/dsh-pet-extended/test-home'
+const PET = process.env.DSH_PET_URL || 'http://127.0.0.1:18755'
+const HOME = process.env.DSH_HOME || path.resolve(import.meta.dirname, '..', 'test-home')
 const rt = JSON.parse(readFileSync(`${HOME}/dsh-pet/standalone-runtime.json`, 'utf8'))
 const TOKEN = rt.token
 

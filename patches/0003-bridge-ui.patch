@@ -942,7 +942,7 @@ index 0000000..9d397b0
 +  )
 +}
 diff --git a/src/standalone/server/listener.ts b/src/standalone/server/listener.ts
-index 51e5cbf..bed8918 100644
+index 51e5cbf..c760cfa 100644
 --- a/src/standalone/server/listener.ts
 +++ b/src/standalone/server/listener.ts
 @@ -9,27 +9,42 @@ import { createRequestSecurity, rejectRequest, secureResponse, type RequestSecur
@@ -1093,6 +1093,21 @@ index 51e5cbf..bed8918 100644
      }
    }
    throw new Error(`从 ${preferred} 起连续 ${PORT_SCAN_LIMIT} 个端口都被占用`);
+@@ -208,13 +269,13 @@ async function bindFirstFree(server: HttpServer, preferred: number, logger: Stan
+  * @returns 已监听的服务。
+  * @throws 连续多个端口都被占用时抛出。
+  */
+ export async function listenStandaloneServer(options: StandaloneServerOptions): Promise<StandaloneServer> {
+   const security = options.security;
+   const server = createServer(createRequestListener(options, security));
+-  server.requestTimeout = 10000;
++  server.requestTimeout = 35000;
+   server.headersTimeout = 10000;
+   server.on('clientError', (_error, socket) => socket.destroy());
+   const port = await bindFirstFree(server, options.port ?? DEFAULT_STANDALONE_PORT, options.logger);
+   options.logger.info(`独立模式服务已监听 http://127.0.0.1:${port}/`);
+   return {
+     port,
 diff --git a/src/standalone/server/respond.ts b/src/standalone/server/respond.ts
 index 1c37acd..42462f1 100644
 --- a/src/standalone/server/respond.ts

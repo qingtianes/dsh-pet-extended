@@ -784,7 +784,7 @@ index 0000000..40b5224
 +
 +input.focus();
 diff --git a/runtime/electron-helper/main.js b/runtime/electron-helper/main.js
-index f50eae8..9e348ad 100644
+index f50eae8..9131148 100644
 --- a/runtime/electron-helper/main.js
 +++ b/runtime/electron-helper/main.js
 @@ -30,12 +30,13 @@ const {
@@ -808,7 +808,7 @@ index f50eae8..9e348ad 100644
    shouldReassertTopmost,
    topmostLevel,
    taskbarWatchdogEnabled: taskbarWatchdogEnabledFromEnv(process.env.DSH_PET_TASKBAR_WATCHDOG),
-+  hostRequest: bridge.hostRequest,
++  hostRequest: BRIDGE || APP_MODE ? bridge.hostRequest : null,
 +  petRoute: PET_ROUTE,
  });
  /** 托盘：显示开关与退出入口。 */
@@ -830,7 +830,7 @@ index f50eae8..9e348ad 100644
  // tray.destroy() 自身已判空、兜错并置 null，这里只补「tray 还没建好」的空函数占位。
  destroyTrayIcon = tray.destroy;
  
-@@ -324,23 +328,39 @@ app.whenReady().then(() => {
+@@ -324,23 +328,46 @@ app.whenReady().then(() => {
    if (TRAY_PLATFORM.hideDock && app.dock) app.dock.hide();
  
    // 托盘：不 await（建窗与建托盘互不依赖），内部自己等 bridge 回调服务就绪
@@ -864,7 +864,14 @@ index f50eae8..9e348ad 100644
    powerMonitor.on('unlock-screen', reassertTaskbar);
  
 -  registerIpc({ ipcMain, petWindows, shell, openTarget: OPEN_TARGET, petRoute: PET_ROUTE });
-+  registerIpc({ ipcMain, petWindows, shell, openTarget: OPEN_TARGET, petRoute: PET_ROUTE, hostRequest: bridge.hostRequest });
++  registerIpc({
++    ipcMain,
++    petWindows,
++    shell,
++    openTarget: OPEN_TARGET,
++    petRoute: PET_ROUTE,
++    hostRequest: BRIDGE || APP_MODE ? bridge.hostRequest : null,
++  });
    createDisplaySync({ screen, petWindows, dpi });
  
    // 冒烟自检（默认关闭）：DSH_PET_SMOKE=1 时延时截图到 DSH_PET_SMOKE_OUT 后退出，
