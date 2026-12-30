@@ -18,8 +18,11 @@ namespace DshPetExtendedPatcher
     internal static class Program
     {
         public const string TARGET_UPSTREAM_VERSION = "0.4.15";
-        public const string EXTENDED_MARKER = "0.4.15-ext.1";
+        public const string EXTENDED_MARKER = "0.4.15-ext.2";
         public const string PAYLOAD_RESOURCE_NAME = "dsh-pet-extended-payload.zip";
+        public const string ICON_RESOURCE_NAME = "dsh-pet-extended.ico";
+        public const string SHORTCUT_NAME = "dsh-pet 加强版.lnk";
+        public const string ICON_FILE_NAME = "dsh-pet-extended.ico";
 
         [DllImport("user32.dll")]
         private static extern bool SetProcessDPIAware();
@@ -49,10 +52,13 @@ namespace DshPetExtendedPatcher
             string cmd = (args[0] ?? "").Trim().ToLowerInvariant();
             string dir = args.Length >= 2 ? args[1] : "";
             bool createLan = false;
+            bool createShortcut = false;
             for (int i = 2; i < args.Length; i++)
             {
                 if (string.Equals(args[i], "--lan-script", StringComparison.OrdinalIgnoreCase))
                     createLan = true;
+                else if (string.Equals(args[i], "--desktop-shortcut", StringComparison.OrdinalIgnoreCase))
+                    createShortcut = true;
             }
 
             try
@@ -65,7 +71,7 @@ namespace DshPetExtendedPatcher
                 }
                 if (cmd == "--apply")
                 {
-                    PatchEngine.ApplyPatch(dir, createLan, delegate(string m) { Console.WriteLine(m); });
+                    PatchEngine.ApplyPatch(dir, createLan, createShortcut, delegate(string m) { Console.WriteLine(m); });
                     return 0;
                 }
                 if (cmd == "--restore")
@@ -73,7 +79,7 @@ namespace DshPetExtendedPatcher
                     PatchEngine.RestoreOriginal(dir, delegate(string m) { Console.WriteLine(m); });
                     return 0;
                 }
-                Console.Error.WriteLine("Usage: patcher.exe [--inspect <dir> | --apply <dir> [--lan-script] | --restore <dir>]");
+                Console.Error.WriteLine("Usage: patcher.exe [--inspect <dir> | --apply <dir> [--lan-script] [--desktop-shortcut] | --restore <dir>]");
                 return 1;
             }
             catch (Exception ex)
@@ -632,7 +638,7 @@ namespace DshPetExtendedPatcher
             }
         }
 
-        public static void ApplyPatch(string dir, bool createLanLauncher, Action<string> log)
+        public static void ApplyPatch(string dir, bool createLanLauncher, bool createDesktopShortcut, Action<string> log)
         {
             InspectResult info = InspectDirectory(dir);
             if (!info.IsValid)
@@ -751,9 +757,9 @@ namespace DshPetExtendedPatcher
                 throw;
             }
 
+            string lanCmd = Path.Combine(info.Dir, "启动桌宠-允许局域网桥接.cmd");
             if (createLanLauncher)
             {
-                string lanCmd = Path.Combine(info.Dir, "启动桌宠-允许局域网桥接.cmd");
                 string cmdContent =
                     "@echo off\r\n" +
                     "chcp 65001 >nul\r\n" +
@@ -765,7 +771,80 @@ namespace DshPetExtendedPatcher
                 log("    已生成局域网桥接启动脚本：启动桌宠-允许局域网桥接.cmd");
             }
 
-            log("5/5 安装完成！现在可以直接双击 dsh-pet.exe 启动加强版桌宠（已自动备份原版，随时可还原）。");
+            if (createDesktopShortcut)
+            {
+                try
+                {
+                    string iconPath = ExtractEmbeddedIcon(info.Dir);
+                    string targetPath = (createLanLauncher && File.Exists(lanCmd)) ? lanCmd : info.ExePath;
+                    string lnkPath = CreateDesktopShortcut(targetPath, info.Dir, iconPath, createLanLauncher);
+                    log("    已创建桌面快捷方式：" + Path.GetFileName(lnkPath) + " → " + Path.GetFileName(targetPath));
+                }
+                catch (Exception ex)
+                {
+                    log("    [提示] 创建桌面快捷方式失败（不影响补丁本身）：" + ex.Message);
+                }
+            }
+
+            log("5/5 安装完成！现在可以直接双击 dsh-pet.exe 或桌面快捷方式启动加强版桌宠（已自动备份原版，随时可还原）。");
+        }
+
+        private static string ExtractEmbeddedIcon(string targetDir)
+        {
+            using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream(Program.ICON_RESOURCE_NAME))
+            {
+                if (s == null) return "";
+                string outPath = Path.Combine(targetDir, Program.ICON_FILE_NAME);
+                using (FileStream fs = File.Create(outPath))
+                {
+                    s.CopyTo(fs);
+                }
+                return outPath;
+            }
+        }
+
+        private static string CreateDesktopShortcut(string targetPath, string workingDir, string iconPath, bool minimizeWindow)
+        {
+            string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+            string lnkPath = Path.Combine(desktop, Program.SHORTCUT_NAME);
+            Type shellType = Type.GetTypeFromProgID("WScript.Shell");
+            if (shellType == null) throw new InvalidOperationException("系统缺少 WScript.Shell");
+            object shell = Activator.CreateInstance(shellType);
+            object shortcut = shellType.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { lnkPath });
+            Type scType = shortcut.GetType();
+            scType.InvokeMember("TargetPath", BindingFlags.SetProperty, null, shortcut, new object[] { targetPath });
+            scType.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, shortcut, new object[] { workingDir });
+            scType.InvokeMember("Description", BindingFlags.SetProperty, null, shortcut, new object[] { "dsh-pet 加强版 (" + Program.EXTENDED_MARKER + ")" });
+            if (minimizeWindow)
+                scType.InvokeMember("WindowStyle", BindingFlags.SetProperty, null, shortcut, new object[] { 7 });
+            string iconLoc = (!string.IsNullOrEmpty(iconPath) && File.Exists(iconPath))
+                ? (iconPath + ",0")
+                : (Path.Combine(workingDir, "dsh-pet.exe") + ",0");
+            scType.InvokeMember("IconLocation", BindingFlags.SetProperty, null, shortcut, new object[] { iconLoc });
+            scType.InvokeMember("Save", BindingFlags.InvokeMethod, null, shortcut, null);
+            return lnkPath;
+        }
+
+        private static void RemoveDesktopShortcutIfOwned(string workingDir, Action<string> log)
+        {
+            try
+            {
+                string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+                string lnkPath = Path.Combine(desktop, Program.SHORTCUT_NAME);
+                if (!File.Exists(lnkPath)) return;
+                Type shellType = Type.GetTypeFromProgID("WScript.Shell");
+                if (shellType == null) return;
+                object shell = Activator.CreateInstance(shellType);
+                object shortcut = shellType.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { lnkPath });
+                string target = Convert.ToString(shortcut.GetType().InvokeMember("TargetPath", BindingFlags.GetProperty, null, shortcut, null)) ?? "";
+                string normDir = Path.GetFullPath(workingDir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                if (target.StartsWith(normDir, StringComparison.OrdinalIgnoreCase))
+                {
+                    File.Delete(lnkPath);
+                    log("已清理桌面快捷方式：" + Program.SHORTCUT_NAME);
+                }
+            }
+            catch { }
         }
 
         public static void RestoreOriginal(string dir, Action<string> log)
@@ -783,6 +862,7 @@ namespace DshPetExtendedPatcher
             log("正在从 resources\\app.asar.orig 还原官方原版 …");
             File.Copy(info.BackupPath, info.AsarPath, true);
             File.Delete(info.BackupPath);
+            RemoveDesktopShortcutIfOwned(info.Dir, log);
             string lanCmd = Path.Combine(info.Dir, "启动桌宠-允许局域网桥接.cmd");
             if (File.Exists(lanCmd))
             {
@@ -790,6 +870,16 @@ namespace DshPetExtendedPatcher
                 {
                     File.Delete(lanCmd);
                     log("已清理附加脚本：启动桌宠-允许局域网桥接.cmd");
+                }
+                catch { }
+            }
+            string iconFile = Path.Combine(info.Dir, Program.ICON_FILE_NAME);
+            if (File.Exists(iconFile))
+            {
+                try
+                {
+                    File.Delete(iconFile);
+                    log("已清理附加图标：" + Program.ICON_FILE_NAME);
                 }
                 catch { }
             }
@@ -803,6 +893,7 @@ namespace DshPetExtendedPatcher
         private Button btnBrowse;
         private Label lblStatus;
         private CheckBox chkLanLauncher;
+        private CheckBox chkDesktopShortcut;
         private Button btnApply;
         private Button btnRestore;
         private Button btnLaunch;
@@ -813,8 +904,8 @@ namespace DshPetExtendedPatcher
         public MainForm()
         {
             Text = "dsh-pet-extended 加强补丁安装器 (" + Program.EXTENDED_MARKER + " · 适配原版 dsh-pet " + Program.TARGET_UPSTREAM_VERSION + ")";
-            ClientSize = new Size(720, 540);
-            MinimumSize = new Size(700, 510);
+            ClientSize = new Size(720, 568);
+            MinimumSize = new Size(700, 540);
             StartPosition = FormStartPosition.CenterScreen;
             Font = new Font("Microsoft YaHei UI", 9.5f);
             BackColor = Color.FromArgb(248, 249, 252);
@@ -843,7 +934,7 @@ namespace DshPetExtendedPatcher
 
             Label sub = new Label();
             sub.Text =
-                "三边配套：原版桌宠 (dsh-pet 0.4.15) ＋ 加强补丁 (dsh-pet-extended) ＋ DSH 桥插件 (dsh-pet-bridge)\r\n" +
+                "【仅适配官方独立版绿色包 dsh-pet 0.4.15，不兼容 DSH 插件版（含网页端与桌面应用内插件模式）】\r\n" +
                 "仅覆盖纯代码层、不改动原版动画素材；首次安装自动备份 app.asar.orig，随时可一键还原官方原版。";
             sub.ForeColor = Color.FromArgb(88, 100, 118);
             sub.AutoSize = false;
@@ -907,9 +998,17 @@ namespace DshPetExtendedPatcher
             chkLanLauncher.Checked = false;
             body.Controls.Add(chkLanLauncher);
 
+            chkDesktopShortcut = new CheckBox();
+            chkDesktopShortcut.Text = "在桌面创建「dsh-pet 加强版」快捷方式（跨机勾选时自动指向局域网启动脚本，还原时自动清理）";
+            chkDesktopShortcut.Location = new Point(18, 136);
+            chkDesktopShortcut.Size = new Size(contentWidth, 24);
+            chkDesktopShortcut.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            chkDesktopShortcut.Checked = true;
+            body.Controls.Add(chkDesktopShortcut);
+
             btnApply = new Button();
             btnApply.Text = "安装 / 更新加强补丁";
-            btnApply.Location = new Point(18, 144);
+            btnApply.Location = new Point(18, 170);
             btnApply.Size = new Size(188, 36);
             btnApply.BackColor = Color.FromArgb(37, 99, 235);
             btnApply.ForeColor = Color.White;
@@ -921,7 +1020,7 @@ namespace DshPetExtendedPatcher
 
             btnRestore = new Button();
             btnRestore.Text = "还原官方原版";
-            btnRestore.Location = new Point(218, 144);
+            btnRestore.Location = new Point(218, 170);
             btnRestore.Size = new Size(134, 36);
             btnRestore.Enabled = false;
             btnRestore.Click += OnRestoreClick;
@@ -929,22 +1028,22 @@ namespace DshPetExtendedPatcher
 
             btnLaunch = new Button();
             btnLaunch.Text = "启动桌宠";
-            btnLaunch.Location = new Point(364, 144);
+            btnLaunch.Location = new Point(364, 170);
             btnLaunch.Size = new Size(112, 36);
             btnLaunch.Enabled = false;
             btnLaunch.Click += OnLaunchClick;
             body.Controls.Add(btnLaunch);
 
             progressBar = new ProgressBar();
-            progressBar.Location = new Point(18, 192);
+            progressBar.Location = new Point(18, 218);
             progressBar.Size = new Size(contentWidth, 14);
             progressBar.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             progressBar.Style = ProgressBarStyle.Continuous;
             body.Controls.Add(progressBar);
 
             txtLog = new TextBox();
-            txtLog.Location = new Point(18, 216);
-            txtLog.Size = new Size(contentWidth, body.Height - 232);
+            txtLog.Location = new Point(18, 242);
+            txtLog.Size = new Size(contentWidth, body.Height - 258);
             txtLog.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
             txtLog.Multiline = true;
             txtLog.ReadOnly = true;
@@ -1053,6 +1152,7 @@ namespace DshPetExtendedPatcher
             txtDir.Enabled = !value;
             btnBrowse.Enabled = !value;
             chkLanLauncher.Enabled = !value;
+            chkDesktopShortcut.Enabled = !value;
             btnApply.Enabled = !value;
             btnRestore.Enabled = !value;
             btnLaunch.Enabled = !value;
@@ -1064,12 +1164,13 @@ namespace DshPetExtendedPatcher
         {
             string dir = txtDir.Text;
             bool lan = chkLanLauncher.Checked;
+            bool shortcut = chkDesktopShortcut.Checked;
             SetBusy(true);
             Task.Run(delegate
             {
                 try
                 {
-                    PatchEngine.ApplyPatch(dir, lan, AppendLog);
+                    PatchEngine.ApplyPatch(dir, lan, shortcut, AppendLog);
                     BeginInvoke(new Action(delegate
                     {
                         SetBusy(false);

@@ -84,6 +84,7 @@ try {
   )
   if (Test-Path $icoPath) {
     $cscArgs += "/win32icon:$icoPath"
+    $cscArgs += "/resource:$icoPath,dsh-pet-extended.ico"
   }
   $cscArgs += $srcCs
 

@@ -1,9 +1,16 @@
 # 新用户完整安装与配对指南
 
+> [!CAUTION]
+> **仅适配官方 `dsh-pet` 独立版（绿色包 `dsh-pet.exe` / `.app` / `standalone`），不兼容 DSH 插件版（含网页端浏览器 overlay 与桌面应用内插件模式）！**
+> 桥接插件（`dsh-pet-bridge`）本身可装在 DSH `desktop` 或 `web` profile（例如 NAS），但它连接的桌宠端必须是打了本补丁的独立版。
+
+> **直达下载（务必按匹配版本安装）**
+> - ① 官方原版：**[PC2005-cloud/dsh-pet `v0.4.15` 绿色包](https://github.com/PC2005-cloud/dsh-pet/releases/tag/v0.4.15)**
+> - ② 加强补丁：**[qingtianes/dsh-pet-extended `v0.4.15-ext.2`](https://github.com/qingtianes/dsh-pet-extended/releases/tag/v0.4.15-ext.2)**
+> - ③ DSH 桥插件：**[qingtianes/dsh-pet-bridge](https://github.com/qingtianes/dsh-pet-bridge)**
+
 > 本指南覆盖 **Windows 绿色包一键打补丁（最推荐）**、**macOS / Linux 绿色包打补丁**、**开发者源码构建** 以及 **DSH 桥接插件安装与同机 / 跨机（NAS）配对**。
 > 全程无硬编码路径与 IP，适合任何新环境。
->
-> **适用范围**：加强补丁仅适配 **官方独立桌面版桌宠**（`dsh-pet.exe` / `.app` / `standalone` 模式），**不支持 DSH 网页版 `dsh-pet` 插件**。桥接插件（`dsh-pet-bridge`）本身可装在 DSH `desktop` 或 `web` profile（例如 NAS），但它连接的桌宠端必须是打了本补丁的独立桌面版。
 
 ---
 
@@ -41,13 +48,13 @@
    - 点击 **「选择目录…」**，选中第 1 步解压出来的目录（选到外层解压目录也会自动识别内层）。
    - 确认提示变为绿色的 `已识别官方原版 dsh-pet 0.4.15`。
    - **如果你要把桌宠连到 NAS / 另一台电脑的 DSH**：勾选 **「同时生成『启动桌宠-允许局域网桥接.cmd』」**（仅在本机用 DSH 则不用勾）。
-   - 点击蓝色按钮 **「安装 / 更新加强补丁」**，等待约 1 秒显示安装完成。
+   - 保持勾选 **「在桌面创建『dsh-pet 加强版』快捷方式」**（默认已勾；还原原版时会自动清理），点击蓝色按钮 **「安装 / 更新加强补丁」**，等待约 1 秒显示安装完成。
 
 ![Windows 图形界面补丁器](images/patcher-gui.png)
 
 4. **启动加强版桌宠**
-   - **单机使用 / 本机 DSH**：直接点补丁器里的 **「启动桌宠」**，或以后直接双击目录中的 **`dsh-pet.exe`**。
-   - **跨机连接 NAS / 服务器上的 DSH**：双击目录中生成的 **`启动桌宠-允许局域网桥接.cmd`**（它会以 `DSH_PET_HOST=0.0.0.0`、`DSH_PET_PORT=18755` 启动，并对非本机请求强制校验令牌）。
+   - **单机使用 / 本机 DSH**：双击桌面上的 **`dsh-pet 加强版`** 快捷方式，或直接双击目录中的 **`dsh-pet.exe`**（补丁已写入 `resources\app.asar`，两种方式都生效）。
+   - **跨机连接 NAS / 服务器上的 DSH**：双击桌面快捷方式（若安装时已同时勾选两项，它会自动指向局域网脚本）或目录中的 **`启动桌宠-允许局域网桥接.cmd`**（以 `DSH_PET_HOST=0.0.0.0`、`DSH_PET_PORT=18755` 启动，并对非本机请求强制校验令牌）。
    - **想退回官方原版？** 退出桌宠后再次打开补丁器，点击 **「还原官方原版」** 即可从 `resources\app.asar.orig` 逐字节恢复原版。
 
 ---
