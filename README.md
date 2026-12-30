@@ -4,7 +4,7 @@
 > **仅适配官方 `dsh-pet` 独立版（绿色包 `dsh-pet.exe` / `.app` / `standalone`），不兼容 DSH 插件版（含网页端浏览器 overlay 与桌面应用内插件模式）！**
 > 网页端或 DSH 桌面应用内直接安装的 `dsh-pet` 插件不包含本仓库的桥接卡片、13 家 TTS、6 选 STT、常驻聊天框与托盘复位等加强能力。
 
-给官方原版桌宠 **[`PC2005-cloud/dsh-pet`](https://github.com/PC2005-cloud/dsh-pet)（v0.4.15 独立版绿色包）** 打造的加强补丁集（共 **21 个补丁**，当前版本 **`v0.4.15-ext.2`**）与 **Windows 单文件免环境补丁器**。
+给官方原版桌宠 **[`PC2005-cloud/dsh-pet`](https://github.com/PC2005-cloud/dsh-pet)（v0.4.15 独立版绿色包）** 打造的加强补丁集（共 **21 个补丁**，当前版本 **`v0.4.15-ext.3`**）与 **Windows 单文件免环境补丁器**。
 
 > **下载与配套链接（三边版本必须对应）**
 > 本项目**不是**完整桌宠安装包，也不分发原版任何动画素材；需搭配以下独立仓库使用：
@@ -12,8 +12,8 @@
 > | 编号 | 项目仓库 | 推荐版本 / 直达下载 | 装在哪 | 作用 |
 > |---|---|---|---|---|
 > | **①** | **[PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet)** | **[v0.4.15 官方绿色包](https://github.com/PC2005-cloud/dsh-pet/releases/tag/v0.4.15)** | 你的电脑（任意目录解压） | 提供 Electron 桌面本体与全部原版动画素材 |
-> | **②** | **[qingtianes/dsh-pet-extended](https://github.com/qingtianes/dsh-pet-extended)**（本仓库） | **[v0.4.15-ext.2 补丁器 EXE](https://github.com/qingtianes/dsh-pet-extended/releases/tag/v0.4.15-ext.2)** | 覆盖到 ① 的 `resources/app.asar` | 注入 DSH 桥接、13 家 TTS、6 选 STT、常驻聊天框、托盘复位等能力，并自动创建桌面快捷方式 |
-> | **③** | **[qingtianes/dsh-pet-bridge](https://github.com/qingtianes/dsh-pet-bridge)**（可选） | 最新 `main` / 插件市场 | 跑着会话的 DSH（本机或 NAS/服务器，`desktop` / `web` profile 均可） | 把**独立版**桌宠接入现有 DSH / QQBot 会话，共享同一份记忆并注册 7 个桌宠工具 |
+> | **②** | **[qingtianes/dsh-pet-extended](https://github.com/qingtianes/dsh-pet-extended)**（本仓库） | **[v0.4.15-ext.3 补丁器 EXE](https://github.com/qingtianes/dsh-pet-extended/releases/tag/v0.4.15-ext.3)** | 覆盖到 ① 的 `resources/app.asar` | 注入 DSH 桥接、13 家 TTS、6 选 STT、常驻聊天框、托盘复位等能力，并自动创建桌面快捷方式 |
+> | **③** | **[qingtianes/dsh-pet-ext-bridge](https://github.com/qingtianes/dsh-pet-ext-bridge)**（可选） | 最新 `main` / 插件市场 | 跑着会话的 DSH（本机或 NAS/服务器，`desktop` / `web` profile 均可） | 把**独立版**桌宠接入现有 DSH / QQBot 会话，共享同一份记忆并注册 7 个桌宠工具 |
 >
 > - **只想用更丰富的语音 / 聊天框 / 动作修复？** 装 **① + ②** 即可独立运行。
 > - **想让桌面上的她就是你 QQ / DSH 里养的那条鱼？** 再给 DSH 装上 **③** 并配对。
@@ -89,9 +89,9 @@ DSH_HOME=<你的数据目录> node lib/standalone.js --port 18755
 
 1. 在跑着目标会话的 DSH 中打开 **插件管理 → 添加插件**，输入仓库地址安装：
    ```text
-   https://github.com/qingtianes/dsh-pet-bridge
+   https://github.com/qingtianes/dsh-pet-ext-bridge
    ```
-   （命令行或 NAS 也可用 `dsh plugin --profile web add https://github.com/qingtianes/dsh-pet-bridge`，安装后重启 DSH 并在插件配置里勾选要绑定的会话。）
+   （命令行或 NAS 也可用 `dsh plugin --profile web add https://github.com/qingtianes/dsh-pet-ext-bridge`，安装后重启 DSH 并在插件配置里勾选要绑定的会话。）
 2. 右键桌面桌宠 → **打开 AI 设置** → 切到 **配置** → **连接 DSH 桥插件**：
    - 同机选 **「这台电脑」** 直接点 **连接**；
    - 跨机（如 NAS）先用 `启动桌宠-允许局域网桥接.cmd` 启动桌宠，再选 **「另一台电脑 / 服务器」** 填地址并点 **连接**。

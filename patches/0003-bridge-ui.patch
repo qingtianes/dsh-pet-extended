@@ -677,7 +677,7 @@ index 0000000..a986bef
 +}
 diff --git a/src/standalone/server/bridge-repair.ts b/src/standalone/server/bridge-repair.ts
 new file mode 100644
-index 0000000..a2b39bb
+index 0000000..c9b1bbc
 --- /dev/null
 +++ b/src/standalone/server/bridge-repair.ts
 @@ -0,0 +1,179 @@
@@ -738,7 +738,7 @@ index 0000000..a2b39bb
 +    const r = await fetch(`${base}/health`, { signal: AbortSignal.timeout(timeoutMs) })
 +    if (!r.ok) return false
 +    const json = (await r.json()) as { name?: unknown }
-+    return json.name === 'dsh-pet-bridge'
++    return json.name === 'dsh-pet-ext-bridge' || json.name === 'dsh-pet-bridge'
 +  } catch {
 +    return false
 +  }
@@ -752,7 +752,7 @@ index 0000000..a2b39bb
 +    })
 +    if (!r.ok) return false
 +    const json = (await r.json()) as { name?: unknown }
-+    return json.name === 'dsh-pet-bridge'
++    return json.name === 'dsh-pet-ext-bridge' || json.name === 'dsh-pet-bridge'
 +  } catch {
 +    return false
 +  }
@@ -862,7 +862,7 @@ index 0000000..a2b39bb
 +}
 diff --git a/src/standalone/server/find-bridge.ts b/src/standalone/server/find-bridge.ts
 new file mode 100644
-index 0000000..9d397b0
+index 0000000..2aa0b0d
 --- /dev/null
 +++ b/src/standalone/server/find-bridge.ts
 @@ -0,0 +1,75 @@
@@ -900,7 +900,7 @@ index 0000000..9d397b0
 +    })
 +    if (!r.ok) return false
 +    const json = (await r.json()) as { name?: unknown }
-+    return json.name === 'dsh-pet-bridge'
++    return json.name === 'dsh-pet-ext-bridge' || json.name === 'dsh-pet-bridge'
 +  } catch {
 +    return false
 +  }
@@ -1289,7 +1289,7 @@ index eff13ef..1f5bff8 100644
    '})();',
  ].join('\n');
 diff --git a/src/standalone/settings-page/chrome.ts b/src/standalone/settings-page/chrome.ts
-index 2e5e1e1..f2a3320 100644
+index 2e5e1e1..881cd93 100644
 --- a/src/standalone/settings-page/chrome.ts
 +++ b/src/standalone/settings-page/chrome.ts
 @@ -6,33 +6,76 @@
@@ -1357,7 +1357,7 @@ index 2e5e1e1..f2a3320 100644
  <div id="pet-cards"><p class="empty">正在读取本机配置…</p></div>
 -<div class="footer"><p class="status" id="pet-status" role="status" aria-live="polite"></p><button class="btn primary" id="pet-save" type="button" disabled>保存</button></div>
 +<div class="card" id="bridge-card"><div class="cardHead"><h2 class="cardTitle">连接 DSH 桥插件</h2></div>
-+<p class="cardHint">如需使用：先去 GitHub（<a id="bridge-repo-url" href="#" target="_blank" rel="noreferrer">github.com/qingtianes/dsh-pet-bridge</a>）下载桥插件，装到目标 DSH 里，再回这里连上。<br>目的是让桌宠接上你养的那条鱼 —— 你说的话进到 DSH / QQ 那个对话，回复也从那边回来，同一份记忆。</p>
++<p class="cardHint">如需使用：先去 GitHub（<a id="bridge-repo-url" href="#" target="_blank" rel="noreferrer">github.com/qingtianes/dsh-pet-ext-bridge</a>）下载桥插件，装到目标 DSH 里，再回这里连上。<br>目的是让桌宠接上你养的那条鱼 —— 你说的话进到 DSH / QQ 那个对话，回复也从那边回来，同一份记忆。</p>
 +<div class="statusRow"><span class="statusDot isWarn" id="bridge-dot" aria-hidden="true"></span><p class="status" id="bridge-state" role="status" aria-live="polite">正在检查连接…</p></div><div class="statusRow"><span class="statusDot" id="bridge-tool-dot"></span><p class="status" id="bridge-tool-state" role="status" aria-live="polite">工具通道：检查中…</p></div>
 +<div class="field"><span class="fieldLabel" id="bridge-where-label">DSH 在哪台机器</span><div id="bridge-where-host"></div></div>
 +<div class="field" id="bridge-remote-host" hidden><label for="bridge-host">地址</label><input id="bridge-host" type="text" maxlength="200" spellcheck="false" placeholder="192.168.1.100 或 your-domain.com" aria-describedby="bridge-host-note"><p class="fieldHint" id="bridge-host-note">局域网填内网 IP；用域名就填域名（域名会自动走 https）。</p></div>
@@ -1480,7 +1480,7 @@ index 68c6976..34d2310 100644
    const status = byId('status');
 diff --git a/src/standalone/settings-page/script/bridge.ts b/src/standalone/settings-page/script/bridge.ts
 new file mode 100644
-index 0000000..c6068b7
+index 0000000..73706fa
 --- /dev/null
 +++ b/src/standalone/settings-page/script/bridge.ts
 @@ -0,0 +1,457 @@
@@ -1519,7 +1519,7 @@ index 0000000..c6068b7
 +    var codeLink = document.getElementById('bridge-code-link');
 +    var pairUrlEl = document.getElementById('bridge-pair-url');
 +    var repoUrlEl = document.getElementById('bridge-repo-url');
-+    if (repoUrlEl) repoUrlEl.href = 'https://github.com/qingtianes/dsh-pet-bridge';
++    if (repoUrlEl) repoUrlEl.href = 'https://github.com/qingtianes/dsh-pet-ext-bridge';
 +    var connectBtn = document.getElementById('bridge-connect');
 +    var disconnectBtn = document.getElementById('bridge-disconnect');
 +    var savePrefBtn = document.getElementById('bridge-save-pref');

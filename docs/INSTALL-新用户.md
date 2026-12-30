@@ -2,12 +2,12 @@
 
 > [!CAUTION]
 > **仅适配官方 `dsh-pet` 独立版（绿色包 `dsh-pet.exe` / `.app` / `standalone`），不兼容 DSH 插件版（含网页端浏览器 overlay 与桌面应用内插件模式）！**
-> 桥接插件（`dsh-pet-bridge`）本身可装在 DSH `desktop` 或 `web` profile（例如 NAS），但它连接的桌宠端必须是打了本补丁的独立版。
+> 桥接插件（`dsh-pet-ext-bridge`）本身可装在 DSH `desktop` 或 `web` profile（例如 NAS），但它连接的桌宠端必须是打了本补丁的独立版。
 
 > **直达下载（务必按匹配版本安装）**
 > - ① 官方原版：**[PC2005-cloud/dsh-pet `v0.4.15` 绿色包](https://github.com/PC2005-cloud/dsh-pet/releases/tag/v0.4.15)**
-> - ② 加强补丁：**[qingtianes/dsh-pet-extended `v0.4.15-ext.2`](https://github.com/qingtianes/dsh-pet-extended/releases/tag/v0.4.15-ext.2)**
-> - ③ DSH 桥插件：**[qingtianes/dsh-pet-bridge](https://github.com/qingtianes/dsh-pet-bridge)**
+> - ② 加强补丁：**[qingtianes/dsh-pet-extended `v0.4.15-ext.3`](https://github.com/qingtianes/dsh-pet-extended/releases/tag/v0.4.15-ext.3)**
+> - ③ DSH 桥插件：**[qingtianes/dsh-pet-ext-bridge](https://github.com/qingtianes/dsh-pet-ext-bridge)**
 
 > 本指南覆盖 **Windows 绿色包一键打补丁（最推荐）**、**macOS / Linux 绿色包打补丁**、**开发者源码构建** 以及 **DSH 桥接插件安装与同机 / 跨机（NAS）配对**。
 > 全程无硬编码路径与 IP，适合任何新环境。
@@ -22,7 +22,7 @@
 |---|---|---|---|
 | **① 官方原版桌宠** | [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet)（`v0.4.15`） | **你的电脑**（任意目录） | 桌宠本体（Electron 运行时 + 全部原版动画素材） |
 | **② 加强补丁** | [qingtianes/dsh-pet-extended](https://github.com/qingtianes/dsh-pet-extended) | **作用于 ① 的目录** | 给原版桌宠注入 DSH 桥接、13 家 TTS、6 选 STT、常驻聊天框、托盘复位等能力；**不改动也不分发素材** |
-| **③ DSH 桥接插件** | [qingtianes/dsh-pet-bridge](https://github.com/qingtianes/dsh-pet-bridge) | **跑着会话的 DSH**（本机或 NAS/服务器） | 把桌宠连上你在 DSH / QQ 里养的同一个会话，并注册 7 个桌宠工具 |
+| **③ DSH 桥接插件** | [qingtianes/dsh-pet-ext-bridge](https://github.com/qingtianes/dsh-pet-ext-bridge) | **跑着会话的 DSH**（本机或 NAS/服务器） | 把桌宠连上你在 DSH / QQ 里养的同一个会话，并注册 7 个桌宠工具 |
 
 ![桌宠加强生态三件套分工与部署架构](images/architecture.png)
 
@@ -108,21 +108,21 @@ node lib/standalone.js --port 18755
 
 ## 三、安装 DSH 桥接插件（DSH 侧，仅需接通 DSH / QQBot 时执行）
 
-> 桥插件仓库：**[qingtianes/dsh-pet-bridge](https://github.com/qingtianes/dsh-pet-bridge)**
+> 桥插件仓库：**[qingtianes/dsh-pet-ext-bridge](https://github.com/qingtianes/dsh-pet-ext-bridge)**
 > 本机 DSH 与跨机 NAS / 服务器上的 DSH 安装方式完全相同。
 
 ### 1. 一键安装插件
 
 - **图形界面（推荐）**：打开 DSH 网页端 → **插件管理** → 点击 **「添加插件」** → 输入：
   ```text
-  https://github.com/qingtianes/dsh-pet-bridge
+  https://github.com/qingtianes/dsh-pet-ext-bridge
   ```
   点击 **「安装」**，等待完成。
 - **命令行（服务器 / NAS / 终端）**：`<profile>` 按你实际使用的模式填 `web` 或 `desktop`：
   ```bash
-  dsh plugin --profile web add https://github.com/qingtianes/dsh-pet-bridge
+  dsh plugin --profile web add https://github.com/qingtianes/dsh-pet-ext-bridge
   ```
-  *(如果目标机器访问 GitHub 较慢，可先 `git clone https://github.com/qingtianes/dsh-pet-bridge.git ./dsh-pet-bridge`，再执行 `dsh plugin --profile web add ./dsh-pet-bridge`。)*
+  *(如果目标机器访问 GitHub 较慢，可先 `git clone https://github.com/qingtianes/dsh-pet-ext-bridge.git ./dsh-pet-ext-bridge`，再执行 `dsh plugin --profile web add ./dsh-pet-ext-bridge`。)*
 
 ### 2. 重启 DSH 并验证加载
 
@@ -130,12 +130,12 @@ node lib/standalone.js --port 18755
 
 ```bash
 curl http://127.0.0.1:<DSH端口>/pet-bridge/health
-# 期望返回：{"ok":true,"name":"dsh-pet-bridge",...}
+# 期望返回：{"ok":true,"name":"dsh-pet-ext-bridge",...}
 ```
 
 ### 3. 在 DSH 中绑定目标会话
 
-1. 打开 DSH 网页端 → **插件管理 / 设置 → `dsh-pet-bridge`**。
+1. 打开 DSH 网页端 → **插件管理 / 设置 → `dsh-pet-ext-bridge`**。
 2. 勾选你要绑定的会话（例如你的 QQBot 会话）并保存；若为**跨机部署**，把插件配置里的 `petUrl` 设为 `http://<你电脑的局域网IP>:18755/dsh-pet-7340`（同机填 `http://127.0.0.1:18755/dsh-pet-7340`）。
 3. 改完配置后如未立即生效，重启一次 DSH 最稳妥。
 
@@ -192,6 +192,6 @@ curl http://127.0.0.1:<DSH端口>/pet-bridge/health
 |---|---|---|
 | 补丁器提示「桌宠正在运行」 | `dsh-pet.exe` 占用着 `resources\app.asar` | 先右键系统托盘桌宠图标 → **「退出」**，再点安装或还原 |
 | 补丁器提示「版本不匹配」 | 下载的不是官方 `v0.4.15` 绿色包 | 下载 `v0.4.15` 绿色包，或等本仓库发布对应新版的补丁器 |
-| `/pet-bridge/health` 返回 404 | 桥插件装完未重启 DSH，或手工拷贝漏写 `dsh.profile.bundles` | 用 DSH 面板/命令重装并重启 DSH；手工安装需确认 `package.json` 的 `dsh.profile.bundles` 含 `"dsh-pet-bridge"` |
+| `/pet-bridge/health` 返回 404 | 桥插件装完未重启 DSH，或手工拷贝漏写 `dsh.profile.bundles` | 用 DSH 面板/命令重装并重启 DSH；手工安装需确认 `package.json` 的 `dsh.profile.bundles` 含 `"dsh-pet-ext-bridge"` |
 | 桌宠能发话，但「工具通道」亮红灯 | 跨机场景下未用局域网脚本启动桌宠，或桥配置 `petUrl` IP/端口不对，或防火墙拦了 `18755` | 用 `启动桌宠-允许局域网桥接.cmd` 启动，核对桥侧 `petUrl` 为 `http://<PC局域网IP>:18755/dsh-pet-7340` 并放行局域网入站 18755 |
 | 401 `pairing-required` | 桥侧更换了配对凭证或未完成握手 | 在桌宠设置页重新点一次「连接」（必要时勾手动填配对码，从 `/pet-bridge/pair` 抄 6 位码） |

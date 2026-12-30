@@ -18,7 +18,7 @@ namespace DshPetExtendedPatcher
     internal static class Program
     {
         public const string TARGET_UPSTREAM_VERSION = "0.4.15";
-        public const string EXTENDED_MARKER = "0.4.15-ext.2";
+        public const string EXTENDED_MARKER = "0.4.15-ext.3";
         public const string PAYLOAD_RESOURCE_NAME = "dsh-pet-extended-payload.zip";
         public const string ICON_RESOURCE_NAME = "dsh-pet-extended.ico";
         public const string SHORTCUT_NAME = "dsh-pet 加强版.lnk";
@@ -949,7 +949,7 @@ namespace DshPetExtendedPatcher
             links.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             links.Controls.Add(MakeLink("① 官方原版绿色包下载", "https://github.com/PC2005-cloud/dsh-pet/releases/tag/v0.4.15"));
             links.Controls.Add(MakeLink("② 加强补丁仓库 (dsh-pet-extended)", "https://github.com/qingtianes/dsh-pet-extended"));
-            links.Controls.Add(MakeLink("③ DSH 桥插件 (dsh-pet-bridge)", "https://github.com/qingtianes/dsh-pet-bridge"));
+            links.Controls.Add(MakeLink("③ DSH 桥插件 (dsh-pet-ext-bridge)", "https://github.com/qingtianes/dsh-pet-ext-bridge"));
             header.Controls.Add(links);
 
             Panel divider = new Panel();
