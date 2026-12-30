@@ -80,8 +80,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $tag = $env:GITHUB_REF_NAME
           $sha = $env:EXE_SHA256.Trim().ToLowerInvariant()
-          $body = gh release view $tag --repo $env:GITHUB_REPOSITORY --json body --jq .body
-          if ($null -eq $body) { $body = '' }
+          $relObj = (gh release view $tag --repo $env:GITHUB_REPOSITORY --json body | Out-String) | ConvertFrom-Json
+          $body = if ($null -ne $relObj -and $null -ne $relObj.body) { [string]$relObj.body } else { '' }
           $pattern = '(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F])'
           if ($body -match $pattern) {
             $updated = [regex]::Replace($body, $pattern, $sha)
