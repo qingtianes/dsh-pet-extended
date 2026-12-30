@@ -775,6 +775,32 @@ const PATCHES = [
 #   · tsdown.config.mjs（在 0020 中）app 入口 noExternal 加入 ws，使 lib/app.js 零 node_modules 也可运行百炼 WS TTS。
 `,
   },
+  {
+    id: '0024',
+    file: '0024-position-picker-multimonitor-bounds.patch',
+    files: ['runtime/electron-helper/main/position-picker.js'],
+    header: `# Patch 0024 —— 修复 Windows 多屏下「指定位置」选点窗被钳制到主屏尺寸
+#
+# 上游版本：dsh-pet 0.4.15
+#
+# 现象：多显示器 Windows 环境下点击「指定位置」选点，点击主屏空白处桌宠却跑到副屏，
+#       且主屏下方区域点不到选点窗（取消无反应或点透到桌面）。
+#
+# 根因：runtime/electron-helper/main/position-picker.js 在 new BrowserWindow(...) 里传了
+#       enableLargerThanScreen: true，但该参数在 Windows 下不生效。
+#       创建窗口时尺寸被钳制为主屏尺寸（如 2560x1392），而 hull 为多屏并集（如 6840x1920, y=-489），
+#       导致选点页用 event.clientX / window.innerWidth 计算出错误归一化比例（如 1280/2560 而非 1280/6840），
+#       且超出主屏高度下沿（y > -489+1392）的区域根本不在选点窗内。
+#
+# 修法：在 new BrowserWindow(...) 之后及 ready-to-show 显示前后检查实际 getBounds()，
+#       若与 hull 不一致则显式调用 win.setBounds(hull) 铺满整个工作区并集。
+#
+# 验证：Electron 43.3.0 / win32 10.0.26300 四屏实测（hull = {x:0, y:-489, width:6840, height:1920}）：
+#       修复前 window bounds/innerWidth = 2560x1392；
+#       修复后 bounds/content/innerWidth/innerHeight 全部为 6840x1920 (screenX=0, screenY=-489)，
+#       模拟点击主屏 (1280, 600) 映射回 (1280.0, 600.0)。
+`,
+  },
 ]
 
 const onlyIdx = process.argv.indexOf('--only')

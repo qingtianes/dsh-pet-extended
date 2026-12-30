@@ -4,7 +4,7 @@
 
 ---
 
-## 现有补丁（21 个，适配 `dsh-pet@0.4.15`，按序 apply）
+## 现有补丁（22 个，适配 `dsh-pet@0.4.15`，按序 apply）
 
 | 文件 | 内容 |
 |---|---|
@@ -29,13 +29,14 @@
 | `0021-shared-core-bundle.patch` | 把 `shared-core.js`（Electron 实际加载的打包产物）纳入补丁 |
 | `0022-tray-reset-position.patch` | 系统托盘驻留图标新增「回到初始位置」入口（防桌宠走丢找不到） |
 | `0023-app-mode-support.patch` | 独立应用模式（官方绿色包 `dsh-pet.exe`）挂载全部加强路由、首选端口 18755、`DSH_PET_HOST` 与运行状态文件 |
+| `0024-position-picker-multimonitor-bounds.patch` | 修复 Windows 多屏下「指定位置」选点窗被钳制到主屏尺寸导致点击坐标偏移与下沿不可点 |
 
 > **编号说明**：`0001` 已由上游 `0.4.14` 修复并移除；`0011` 不存在，其内容已合并进 `0013`（见 `docs/HANDBOOK.md`）。
 >
 > **规则**：同一个文件只出现在最早那个补丁里（如 `setup.ts` 在 0004、`listener.ts` 在 0003），
 > 后面新增功能的补丁只带新文件。这样按序 `git apply` 才不会冲突。
 >
-> **当前覆盖**：21 个补丁覆盖全部 96 个改动/新增文件，整树自检校验 `src/`、`runtime/`、`scripts/` 与顶层配置 0 差异。
+> **当前覆盖**：22 个补丁覆盖全部 100 个改动/新增文件，整树自检校验 `src/`、`runtime/`、`scripts/` 与顶层配置 0 差异。
 
 ---
 
@@ -49,7 +50,7 @@ tar -xzf dsh-pet-0.4.15.tgz            # 得到 package/
 # 2. 进源码目录
 cd package
 
-# 3. 按顺序打补丁（21 个）
+# 3. 按顺序打补丁（22 个）
 Get-ChildItem ..\patches\*.patch | Sort-Object Name | ForEach-Object {
   git apply --check $_.FullName
   if ($LASTEXITCODE -eq 0) { git apply $_.FullName } else { Write-Host "冲突: $($_.Name)" -ForegroundColor Red }
@@ -145,4 +146,4 @@ node plugin/test/bridge-e2e.mjs     # 12/12
 
 ---
 
-*最后更新：2026-12-30（适配 0.4.15 共 21 个补丁，新增 `0022` 托盘复位与 `0023` 官方绿色包应用模式支持）*
+*最后更新：2026-12-30（适配 0.4.15 共 22 个补丁，新增 `0024` 修复 Windows 多屏「指定位置」选点窗钳制）*

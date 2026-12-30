@@ -18,7 +18,7 @@ namespace DshPetExtendedPatcher
     internal static class Program
     {
         public const string TARGET_UPSTREAM_VERSION = "0.4.15";
-        public const string EXTENDED_MARKER = "0.4.15-ext.3";
+        public const string EXTENDED_MARKER = "0.4.15-ext.4";
         public const string PAYLOAD_RESOURCE_NAME = "dsh-pet-extended-payload.zip";
         public const string ICON_RESOURCE_NAME = "dsh-pet-extended.ico";
         public const string SHORTCUT_NAME = "dsh-pet 加强版.lnk";

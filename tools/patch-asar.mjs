@@ -17,7 +17,7 @@ import crypto from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 
 const TARGET_VERSION = '0.4.15'
-const FALLBACK_EXTENDED_MARKER = '0.4.15-ext.3'
+const FALLBACK_EXTENDED_MARKER = '0.4.15-ext.4'
 const BLOCK_SIZE = 4 * 1024 * 1024
 
 function resolveExtendedMarker(srcDir) {

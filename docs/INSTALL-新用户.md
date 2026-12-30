@@ -6,7 +6,7 @@
 
 > **直达下载（务必按匹配版本安装）**
 > - ① 官方原版：**[PC2005-cloud/dsh-pet `v0.4.15` 绿色包](https://github.com/PC2005-cloud/dsh-pet/releases/tag/v0.4.15)**
-> - ② 加强补丁：**[qingtianes/dsh-pet-extended `v0.4.15-ext.3`](https://github.com/qingtianes/dsh-pet-extended/releases/tag/v0.4.15-ext.3)**
+> - ② 加强补丁：**[qingtianes/dsh-pet-extended `v0.4.15-ext.4`](https://github.com/qingtianes/dsh-pet-extended/releases/tag/v0.4.15-ext.4)**
 > - ③ DSH 桥插件：**[qingtianes/dsh-pet-ext-bridge](https://github.com/qingtianes/dsh-pet-ext-bridge)**
 
 > 本指南覆盖 **Windows 绿色包一键打补丁（最推荐）**、**macOS / Linux 绿色包打补丁**、**开发者源码构建** 以及 **DSH 桥接插件安装与同机 / 跨机（NAS）配对**。
@@ -77,7 +77,7 @@ node tools/patch-asar.mjs restore /path/to/dsh-pet.app
 
 ---
 
-### 方式 C：开发者源码打补丁（21 个 `.patch` + 两步构建）
+### 方式 C：开发者源码打补丁（22 个 `.patch` + 两步构建）
 
 适合需要二次开发或习惯 CLI 独立模式的用户：
 
@@ -87,7 +87,7 @@ npm pack dsh-pet@0.4.15 --registry=https://registry.npmmirror.com
 tar -xzf dsh-pet-0.4.15.tgz          # 得到 package/ 目录
 cd package
 
-# 2. 按序打 21 个补丁（请保持 LF 行尾，仓库 .gitattributes 已锁定）
+# 2. 按序打 22 个补丁（请保持 LF 行尾，仓库 .gitattributes 已锁定）
 Get-ChildItem <本仓库>\patches\00*.patch | Sort-Object Name | ForEach-Object {
   git apply --check $_.FullName
   if ($LASTEXITCODE -eq 0) { git apply $_.FullName }
